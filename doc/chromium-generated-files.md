@@ -69,12 +69,19 @@ deliberately:
   tries are built with the system ICU4C instead of its prebuilt WebAssembly module. Kept as source:
   pxfm's constants (computed once with SageMath, Sollya and Mathematica). skrifa's autohint styles
   were edited by hand after they were generated (`pub(super)`): its script is patched to match.
+  Since 160.0.8191.0 also harfrust_capi's `include/hr.h` (the C API header Blink includes), made
+  with cbindgen from the crate's sources at its published commit: byte-identical (cbindgen
+  0.29.4). Its other headers (made by cbindgen and HarfRust's `gen-hb-compat-header.py`) aren't
+  included by Chromium, so they stay as they are.
 - Since 159, Chromium checks in its own ICU4X baked data (`third_party/rust/icu4x_data`, made by
   its `tools/crates/icu4x_datagen` with its ICU data filters and patches), and the vendored
   `icu_*_data` crates are empty placeholders. Linux's part (`src/data/common/`, `src/lib.rs`,
   `sources.gni`) is regenerated with `dev-util/chromium-icu4x-datagen` (that tool, built without
   ICU4X's own compiled data) from CLDR's JSON 49.0.0, ICU's export data 79.1rc, Unicode 18.0.0's
   UCD and emoji data, IANA's tzdata 2026e and the segmenter's LSTM models v0.1.0: byte-identical.
+  Since 160.0.8191.0 the tool also compiles Chromium's own transliterator rule sets
+  (`third_party/rust/icu4x_data/transliterators/`, source) into that data
+  (`chromium-icu4x-datagen:160`).
   The other platforms' data (Android, ChromeOS, iOS, …) isn't built.
 - OpenH264rs' `sources.gni` (since 159) is regenerated with its `tools/gen_sources_gni.rs`:
   byte-identical.

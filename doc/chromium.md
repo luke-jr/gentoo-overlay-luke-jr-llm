@@ -31,11 +31,12 @@ masked) keeps the previous set and its packages.
    `dev-lang/rustc-dev`, unmerge it: Crubit no longer uses it.
 3. Google's Linux Stable needs only `amd64`. For Early Stable and the bleeding-edge `_p<N>_pre`
    builds, accept `~amd64` for `www-client/chromium` and the overlay packages they build with (their
-   newer versions are `~amd64`). The Beta (`SLOT="beta"`) has no keywords: accept it with `**`
-   (e.g. `=www-client/chromium-160* **` in `package.accept_keywords`; there is none while the Beta is the Early Stable),
-   and the same for the overlay package versions only it builds with (for 160: `=dev-build/gn-0.2627 **`,
-   `=dev-util/chromium-node-modules-160.0 **`, `=dev-util/chromium-rust-crates-160.0 **` and
-   the `dev-util/crubit` build for your Rust, e.g. `=dev-util/crubit-1.98.1_p20261110 **`; `emerge`
+   newer versions are `~amd64`). The Beta (`SLOT="beta"`) and the next major's builds before it (Canary: `SLOT="canary"`, Dev: `SLOT="unstable"`) have no keywords: accept them with `**`
+   (e.g. `=www-client/chromium-160* **` in `package.accept_keywords`; there is no Beta while the Linux Beta is the Early Stable),
+   and the same for the overlay package versions only they build with (for 160: `=dev-build/gn-0.2658 **`,
+   `dev-util/chromium-node-modules:160 **`, `dev-util/chromium-rust-crates:160 **`,
+   `dev-util/chromium-icu4x-datagen:160 **` and the `dev-util/crubit` build for your Rust, e.g.
+   `=dev-util/crubit-1.98.1_p20261124 **`; `emerge`
    names any it is missing). Don't unmask `www-client/chromium`: since
    2026-11-05 (bug #982204), `::gentoo`'s `profiles/package.mask` masks only
    `<www-client/chromium-151.0.7922.169-r1`, and an unmask entry would also override the
@@ -316,9 +317,11 @@ OpenXR's with `USE=-openxr`, XNNPACK's RISC-V kernels).
 
 ## 160
 
-`160.0.8171.0` is 160's port ahead of its Beta (`SLOT="beta"`, no keywords), on a dev tarball
-(chromium-linux-tarballs'; 160 branches on 2026-11-30, Beta 2026-12-02). Differences from 159:
-- Pins: gn 0.2627; Crubit commit 20261110 (`dev-util/crubit-*_p20261110`, for Rust 1.98.1,
+`160.0.8191.0` is 160's port ahead of its Beta (Google's Linux Canary release of 2026-11-29:
+`SLOT="canary"`, no keywords), from Google's lite tarball (160 branches on 2026-11-30, Beta
+2026-12-02). It replaced 160.0.8171.0 (Linux Dev, 2026-11-20), the Canary being much closer to
+what becomes the branch. Differences from 159:
+- Pins: gn 0.2658; Crubit commit 20261124 (`dev-util/crubit-*_p20261124`, for Rust 1.98.1,
   1.99.0 and 1.99.1); Node 26.13.1 (`NODE_VER`, which pulls a newer `net-libs/nodejs` into the
   build); the WebDriver BiDi Web Bluetooth spec at an unmerged pull request's head (whatwg/bluetooth
   #672), because chromium-bidi hand-added `simulateGattMtuChange`, which only that PR has.
@@ -333,12 +336,22 @@ OpenXR's with `USE=-openxr`, XNNPACK's RISC-V kernels).
   `SupportedCSSProperties.ts` in its own build now (`generate_protocol_resources.py` is gone).
 - The AppStream template is `metainfo.xml.template` (was `appdata.xml.template`);
   `files/generate-support-files.py` takes either.
-- Per-major packages: `dev-util/chromium-rust-crates:160` and `chromium-node-modules:160`;
-  `gnrt:158` and `chromium-icu4x-datagen:159` (`CHROMIUM_ICU4X_DATAGEN_SLOT`) are reused, their
-  inputs unchanged. The npm keep list is 156's (traced on 160's first build: same packages).
-- Patches rebased (fuzz only): `chromium-160-no-runtime-executable-downloads.patch`,
-  `chromium-160-hardened-0183-seccomp-restrict-dynamic-code-support.patch`, and the Gentoo
-  patchset's `cr151-dawn-system-go.patch`; the others apply as they are.
+- New checked-in generated file (160.0.8191.0): harfrust_capi's `include/hr.h` (HarfRust's C
+  API, which Blink includes even with USE=system-harfbuzz), made by cbindgen:
+  `dev-util/chromium-rust-crates:160` regenerates it.
+- Per-major packages: `dev-util/chromium-rust-crates:160` (160.1), `chromium-node-modules:160`
+  (160.1: puppeteer-core 25.19.0) and `chromium-icu4x-datagen:160` (8191's icu4x_datagen compiles
+  Chromium's own transliterator rule sets, `third_party/rust/icu4x_data/transliterators/`);
+  `gnrt:158` is reused (8191's gnrt only drops a crate setting its config no longer uses). The
+  npm keep list is 156's (traced on the builds of 160.0.8171.0 and 160.0.8191.0: same packages).
+- 160.0.8191.0's `.gn` names a vendored Python as a list: copium's `cr160-no-python-vendoring.patch`
+  restores a single `script_executable` for the eclass to set. grit compresses `.pak` resources
+  with the zstd executable by default: copium's `cr160-unbundle-zstd-executable.patch` (USE=system-zstd).
+- Patches rebased: `chromium-160-no-runtime-executable-downloads.patch` (8191: TranslateKit's
+  library source and CanTranslate moved; the new Autofill Custom Form Control Scripts component,
+  page JavaScript, is not registered either), `chromium-160-hardened-0183-seccomp-restrict-dynamic-code-support.patch`,
+  the Gentoo patchset's `cr151-dawn-system-go.patch` and (8191) `cr151-fdiagnostics-show-inlining-chain.patch`
+  (LLVM 22); the others apply as they are.
 - The `WebUIOmniboxPopup` feature (and the native omnibox popup) is still there.
 
 ## Known issues / TODO
