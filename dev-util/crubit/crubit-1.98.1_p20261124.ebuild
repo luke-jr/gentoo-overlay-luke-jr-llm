@@ -173,6 +173,15 @@ QA_FLAGS_IGNORED="usr/lib/crubit/${PV}/bin/cc_bindings_from_rs"
 src_prepare() {
 	default
 
+	# Its support library's ctor crate uses core::mem::DropGuard, stable only since Rust 1.100:
+	# with an older Rust, enable the feature (Chromium's Crubit config allows it, see the
+	# Chromium ebuild's chromium-160-crubit-drop-guard-feature.patch).
+	if ver_test "${CRUBIT_RUST_SLOT}" -lt 1.100; then
+		sed -i 's/^#!\[feature(auto_traits, negative_impls, allow_internal_unstable)\]$/#![feature(auto_traits, negative_impls, allow_internal_unstable, drop_guard)]/' \
+			support/ctor.rs || die
+		grep -q '^#!\[feature(.*drop_guard)\]$' support/ctor.rs || die "Failed to enable drop_guard in support/ctor.rs"
+	fi
+
 	# cc_bindings_from_rs links the compiler's own crates (rustc_driver,
 	# rustc_middle, ...), the rustc-dev component. dev-lang/rust with
 	# USE=rustc-dev installs it into the slot's sysroot: then build against
