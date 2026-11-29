@@ -191,8 +191,9 @@ LICENSE+=" IJG ISC LGPL-2 LGPL-2.1 MIT MPL-1.1 MPL-2.0 Ms-PL Old-MIT PSF-2 SGI-B
 LICENSE+=" Unicode-DFS-2015 Unlicense UoI-NCSA ZLIB libtiff openssl"
 LICENSE+=" rar? ( unRAR )"
 
-# The next major, ahead of its Beta: no keywords (accepted only explicitly, with **).
-SLOT="beta"
+# The next major, ahead of its Beta: Google's Linux Dev release (the Dev channel is SLOT
+# "unstable", as in ::gentoo); no keywords (accepted only explicitly, with **).
+SLOT="unstable"
 
 # The overlay's patches, after the Gentoo patchset's common ones.
 CHROMIUM_PATCHES=(

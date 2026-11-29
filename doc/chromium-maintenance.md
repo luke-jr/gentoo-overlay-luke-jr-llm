@@ -30,17 +30,24 @@ was added with (and 156 updated from .12 to .47).
   - Beta for Linux: `SLOT="beta"`, no `KEYWORDS` (it is accepted only explicitly, with `**`):
     the newest Linux Beta, as a bleeding-edge build of its branch (since 2026-11-04), so that the
     next major is ported before it reaches Early Stable. It replaces the previous Beta, and gets
-    `~amd64 ~arm64` when it becomes Early Stable. The overlay package versions only it builds
-    with (that no keyworded Chromium uses, e.g. 160's `gn-0.2627`, `chromium-node-modules-160.0`,
-    `chromium-rust-crates-160.0` and the `crubit-*_p20261110` builds) have no `KEYWORDS` either,
-    and get `~amd64 ~arm64` with it: otherwise a user accepting `~amd64` for the Early Stable is
-    upgraded to them for a Chromium they don't build. When the Linux Beta is the same version as
+    `~amd64 ~arm64` when it becomes Early Stable. When the Linux Beta is the same version as
     Google's Early Stable (e.g. 158.0.8127.18), there is one plain ebuild, as Early Stable
     (`SLOT="stable"`), and no Beta one until the Linux Beta moves to another version
     (159 is both since 2026-11-18, now 159.0.8154.33/.34: no Beta ebuild until 160).
+  - Dev for Linux: `SLOT="unstable"` (`::gentoo`'s name for Dev), no `KEYWORDS`: the next major's
+    port before it is the Linux Beta, as Google's Linux Dev release (160.0.8171.0, from a dev
+    tarball) or, after the branch point, a bleeding-edge build of the new branch
+    (`unstable/fixes`). It moves to `SLOT="beta"` when the major becomes the Linux Beta. A
+    pre-Beta major is not "beta": 160.0.8171.0 was first added as `SLOT="beta"` and moved to
+    `unstable` in -r1 (the slot decides the install and profile directories).
+  - The overlay package versions only the Beta or Dev build uses (that no keyworded Chromium
+    uses, e.g. 160's `gn-0.2627`, `chromium-node-modules-160.0`, `chromium-rust-crates-160.0` and
+    the `crubit-*_p20261110` builds) have no `KEYWORDS` either, and get `~amd64 ~arm64` with
+    their Chromium: otherwise a user accepting `~amd64` for the Early Stable is upgraded to them
+    for a Chromium they don't build.
   - The line-up (2026-11-24): Stable 158.0.8127.88 (`amd64`); Early Stable 159.0.8154.34
     (`159.0.8154.34_pre`, official, `~amd64`), which replaced 158.0.8127.37-r2; the bleeding edge 159.0.8154.45_p2146_pre (`stable/fixes`); no Beta until 160, whose port is
-    160.0.8171.0 (`beta`, on a dev tarball, ahead of its Beta; it moves to the 160 branch at the branch point).
+    160.0.8171.0-r1 (`unstable`: Google's Linux Dev release, on a dev tarball, ahead of its Beta; it moves to the 160 branch at the branch point).
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
     `chromium-<version>-linux.tar.xz` on GitHub, with a `.hashes` file) is the same content;
     an ebuild sets `CHROMIUM_TARBALL_SOURCE="linux-tarballs"` for it (159.0.8154.14_pre was

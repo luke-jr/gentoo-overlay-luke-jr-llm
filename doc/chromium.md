@@ -31,9 +31,9 @@ masked) keeps the previous set and its packages.
    `dev-lang/rustc-dev`, unmerge it: Crubit no longer uses it.
 3. Google's Linux Stable needs only `amd64`. For Early Stable and the bleeding-edge `_p<N>_pre`
    builds, accept `~amd64` for `www-client/chromium` and the overlay packages they build with (their
-   newer versions are `~amd64`). The Beta (`SLOT="beta"`) has no keywords: accept it with `**`
-   (e.g. `=www-client/chromium-160* **` in `package.accept_keywords`; there is none while the Beta is the Early Stable),
-   and the same for the overlay package versions only it builds with (for 160: `=dev-build/gn-0.2627 **`,
+   newer versions are `~amd64`). The Beta (`SLOT="beta"`) and Dev (`SLOT="unstable"`) builds have no keywords: accept them with `**`
+   (e.g. `=www-client/chromium-160* **` in `package.accept_keywords`; there is no Beta while the Linux Beta is the Early Stable),
+   and the same for the overlay package versions only they build with (for 160: `=dev-build/gn-0.2627 **`,
    `=dev-util/chromium-node-modules-160.0 **`, `=dev-util/chromium-rust-crates-160.0 **` and
    the `dev-util/crubit` build for your Rust, e.g. `=dev-util/crubit-1.98.1_p20261110 **`; `emerge`
    names any it is missing). Don't unmask `www-client/chromium`: since
@@ -316,7 +316,7 @@ OpenXR's with `USE=-openxr`, XNNPACK's RISC-V kernels).
 
 ## 160
 
-`160.0.8171.0` is 160's port ahead of its Beta (`SLOT="beta"`, no keywords), on a dev tarball
+`160.0.8171.0-r1` is 160's port ahead of its Beta (Google's Linux Dev release: `SLOT="unstable"`, no keywords), on a dev tarball
 (chromium-linux-tarballs'; 160 branches on 2026-11-30, Beta 2026-12-02). Differences from 159:
 - Pins: gn 0.2627; Crubit commit 20261110 (`dev-util/crubit-*_p20261110`, for Rust 1.98.1,
   1.99.0 and 1.99.1); Node 26.13.1 (`NODE_VER`, which pulls a newer `net-libs/nodejs` into the
