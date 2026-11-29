@@ -27,6 +27,9 @@ EAPI=8
 #   third_party/rust/icu4x_data, which the Chromium ebuild regenerates)
 # - timezone_provider: temporal_rs' bakeddata, from IANA's tzdata (2025c)
 # - zoneinfo64's zoneinfo64.res: ICU's genrb, from ICU's zoneinfo64.txt (2025c)
+# - harfrust_capi (160.0.8191.0 and later; Blink includes it): include/hr.h, the C API's header
+#   (cbindgen, from the crate's src/lib.rs as its cbindgen.toml says: no dependencies are parsed,
+#   so no cargo metadata is needed). Its other headers aren't included by Chromium.
 SYN2_COMMIT="3295f9e9841785ac88a5e558c884854d5fb7d67f" # 2.0.119
 SYN3_COMMIT="7c44a5565b4421035101cc16184e9af08ab5fc77" # 3.0.9
 UNICODE_IDENT_COMMIT="c1ac3afb721f3cea6527bc2255340a04d0de3ca0" # 1.0.27
@@ -37,6 +40,7 @@ ICU4X_COMMIT="031d9e89f6a3fd26a14491e090729d46094328fd" # 2.4.0
 TEMPORAL_COMMIT="6a5d18375acd62ba778726df68cdc9dd3d09f285" # timezone_provider 0.2.6
 ICU_DATA_COMMIT="6e2dfbcdd5da2148f13e78e15c22fec5637ee4a2" # icu-data: tzdata 2025c
 TZDATA_VER="2025c"
+HARFRUST_COMMIT="0de7fe25ded6672336733163b8ff8c7c83b80732" # harfrust_capi 0.16.0
 
 # The crates the generators are built with (from their Cargo.lock files: the
 # tools' own, or files/*.Cargo.lock for those that don't commit one), minus
@@ -507,6 +511,7 @@ SRC_URI="
 	$(_gh googlefonts/fontations ${FONTATIONS_COMMIT})
 	$(_gh unicode-org/icu4x ${ICU4X_COMMIT})
 	$(_gh boa-dev/temporal ${TEMPORAL_COMMIT} temporal_rs)
+	$(_gh harfbuzz/harfrust ${HARFRUST_COMMIT})
 	https://unicode.org/Public/16.0.0/ucd/UCD.zip -> unicode-data-16.0.0-UCD.zip
 	https://www.unicode.org/Public/18.0.0/ucd/UCD.zip -> unicode-data-18.0.0-UCD.zip
 	https://data.iana.org/time-zones/releases/tzdata${TZDATA_VER}.tar.gz
@@ -522,10 +527,11 @@ LICENSE="Apache-2.0 MIT Unicode-3.0 public-domain"
 SLOT="$(ver_cut 1)"
 RESTRICT="test"
 
-# genrb (zoneinfo64.res).
+# genrb (zoneinfo64.res); cbindgen (harfrust_capi's hr.h).
 BDEPEND="
 	app-arch/unzip
 	dev-libs/icu
+	dev-util/cbindgen
 "
 
 src_unpack() {
@@ -716,6 +722,13 @@ src_compile() {
 	mkdir -p "${out}/zoneinfo64" || die
 	cp "${DISTDIR}/icu-data-zoneinfo64-${TZDATA_VER}.txt" "${WORKDIR}/zoneinfo64.txt" || die
 	genrb -q -d "${out}/zoneinfo64" "${WORKDIR}/zoneinfo64.txt" || die "genrb failed"
+
+	einfo "harfrust_capi: include/hr.h"
+	mkdir -p "${out}/harfrust_capi" || die
+	pushd "${WORKDIR}/harfrust-${HARFRUST_COMMIT}/harfrust_capi" >/dev/null || die
+	cbindgen --config cbindgen.toml --output "${out}/harfrust_capi/hr.h" src/lib.rs ||
+		die "cbindgen failed for harfrust_capi"
+	popd >/dev/null || die
 }
 
 src_install() {
@@ -752,6 +765,7 @@ src_install() {
 	_ins icu_properties-v2 2.4.0 src "${i}/components/properties/src/enum_values.rs"
 	_ins timezone_provider-v0_2 0.2.6 src/data "${w}/temporal-${TEMPORAL_COMMIT}"/provider/src/data/*.rs.data
 	_ins zoneinfo64-v0_3 0.3.0 src/data "${out}/zoneinfo64/zoneinfo64.res"
+	_ins harfrust_capi-v0_16 0.16.0 include "${out}/harfrust_capi/hr.h"
 	unset -f _ins
 
 	local dir
