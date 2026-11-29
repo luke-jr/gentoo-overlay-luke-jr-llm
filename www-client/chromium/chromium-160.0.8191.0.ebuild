@@ -7,11 +7,11 @@ EAPI=8
 # version: upstream's pins (set before inherit: the eclass's global scope uses them), and
 # the patches and fixes it applies.
 
-GN_MIN_VER=0.2627
+GN_MIN_VER=0.2658
 # chromium-tools/get-chromium-toolchain-strings.py (or just use Chromicler)
 TEST_FONT="9c07d19d9c5ee1ff94f717e6fb17e0c8c354e6f9"
-BUNDLED_CLANG_VER="llvmorg-24-init-17044-gc3223914-47"
-BUNDLED_RUST_VER="96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-5"
+BUNDLED_CLANG_VER="llvmorg-24-init-22088-g7ba4f04e-3"
+BUNDLED_RUST_VER="277240238554297f93fa9ee3c7643dfa03ccbbb4-3"
 # third_party/node/update_node_binaries (NODE_VERSION)
 NODE_VER="26.13.1"
 GO_MIN_VER="1.25.0"
@@ -40,11 +40,9 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 # The dev-util/crubit this version needs: <Rust version>_p<CRUBIT_DATE>, the commit date of
 # CRUBIT_REVISION in tools/rust/update_rust.py (each Crubit version has its own slot). BDEPEND
 # names the one for RUST_MIN_VER, the only Rust that goes with LLVM_COMPAT.
-CRUBIT_DATE="20261110"
+CRUBIT_DATE="20261124"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
-COPIUM_COMMIT="ac8cac87325eab252393a63bab1f4bbe3a5bfc54"
-# Google's bucket has no tarball of 160.0.8171.0: chromium-linux-tarballs' (the same content).
-CHROMIUM_TARBALL_SOURCE="linux-tarballs"
+COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
@@ -52,7 +50,7 @@ CHROMIUM_TARBALL_SOURCE="linux-tarballs"
 ANGLE_GL_REGISTRY_COMMIT=9cb90ca4902d588bef3c830fbb1da484893bd5fb
 ANGLE_EGL_REGISTRY_COMMIT=7dea2ed79187cd13f76183c4b9100159b9e3e071
 ANGLE_CL_DOCS_COMMIT=5b4ca15f0e5a5be87b56b99f652f728e05cab587
-VULKAN_HEADERS_COMMIT=b26454f3ccd67e704117a39295fa13935fd3804c
+VULKAN_HEADERS_COMMIT=d277a0a3cda9c682708c93279f0c72cd6b0ae3f3
 ANGLE_PERFECT_HASH_VER=0.2.1
 # Inputs of ICU's generated files (files/chromium-icu-regen.sh): Unicode's release files for
 # the Unicode version of the bundled ICU, and the generators from ICU's repository that its
@@ -77,8 +75,8 @@ DAWN_GO_MODULES="
 	github.com/tidwall/jsonc@v0.3.3
 "
 # Vulkan-Docs' header generator script, which Vulkan-Headers (third_party/vulkan-headers) doesn't
-# ship (its registry has the rest), at the tag of the headers' version (v1.4.368).
-VULKAN_DOCS_COMMIT="fa30d4e312e843193601be7cb926c7e25d9ec885"
+# ship (its registry has the rest), at the tag of the headers' version (v1.4.369).
+VULKAN_DOCS_COMMIT="33d3353757d83d6aca683120114fe74cc4eaf8fb"
 # SwiftShader's Vulkan headers (third_party/swiftshader/include): its C headers come from the
 # registry of Vulkan-Headers v1.4.355 (the video headers: v1.4.322's), made with Vulkan-Docs'
 # genvk.py at the same tags, its C++ headers from Vulkan-Hpp v1.4.355's generator (with the
@@ -165,7 +163,8 @@ BLINK_EMOJI_UNICODE_VER="18.0.0"
 # from (its README.chromium), for building them without Closure Compiler (see the eclass's src_prepare).
 SELENIUM_COMMIT="c0b8ff6451419542dcecc53c922e1a79e4dc3940"
 
-# 160's tools/crates/gnrt is 158's.
+# gnrt:158 (158's tools/crates/gnrt): 160's only drops the allow_first_party_usage crate setting,
+# which its gnrt_config.toml no longer uses, so both write the same BUILD.gn files.
 CHROMIUM_GNRT_SLOT=158
 
 # ICU4X's baked data (third_party/rust/icu4x_data, see the eclass's chromium_regen_icu4x_data):
@@ -175,8 +174,6 @@ ICU4X_DATAGEN_ICUEXPORT_VER="79.1rc"
 ICU4X_DATAGEN_UNICODE_VER="18.0.0"
 ICU4X_DATAGEN_TZDB_VER="2026e"
 ICU4X_DATAGEN_LSTM_VER="v0.1.0"
-# 160's tools/crates/icu4x_datagen is 159's.
-CHROMIUM_ICU4X_DATAGEN_SLOT=159
 
 
 inherit chromium-llm
@@ -191,9 +188,9 @@ LICENSE+=" IJG ISC LGPL-2 LGPL-2.1 MIT MPL-1.1 MPL-2.0 Ms-PL Old-MIT PSF-2 SGI-B
 LICENSE+=" Unicode-DFS-2015 Unlicense UoI-NCSA ZLIB libtiff openssl"
 LICENSE+=" rar? ( unRAR )"
 
-# The next major, ahead of its Beta: Google's Linux Dev release (the Dev channel is SLOT
-# "unstable", as in ::gentoo); no keywords (accepted only explicitly, with **).
-SLOT="unstable"
+# The next major, ahead of its Beta: Google's Linux Canary release (SLOT = the Linux channel);
+# no keywords (accepted only explicitly, with **).
+SLOT="canary"
 
 # The overlay's patches, after the Gentoo patchset's common ones.
 CHROMIUM_PATCHES=(
@@ -249,6 +246,12 @@ CHROMIUM_COPIUM_PATCHES=(
 	# build; only the Rust ORB content sniffers (behind a feature flag, off by default) use it.
 	cr160-crubit-gn-disable-rust_api_from_cpp.patch
 	cr160-orb_sniffers-no-rust_api_from_cpp.patch
+	# 160.0.8191.0's .gn names a vendored Python as a list (script_executable = [ ... ]), which
+	# the eclass's one-line substitution can't replace; this makes it "python3" again.
+	cr160-no-python-vendoring.patch
+	# grit compresses .pak resources with the zstd executable by default since 160.0.8191.0:
+	# with USE=system-zstd, a //third_party/zstd:zstd target that copies the system's.
+	cr160-unbundle-zstd-executable.patch
 )
 
 # 158 supports a system Crubit (dev-util/crubit, rust_crubit_root) with the prebuilt system
