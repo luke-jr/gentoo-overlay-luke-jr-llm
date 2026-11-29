@@ -128,11 +128,11 @@ JS_SOURCES=(
 	# chromium-bidi's BiDi mapper bundles these
 	"zod colinhacks/zod v4.6.5"
 	"mitt developit/mitt b240473b5707857ba2c6a8e6d707c28d1e39da49"
-	# DevTools' puppeteer-core 25.18.1 and @puppeteer/replay 4.0.2, and the packages
+	# DevTools' puppeteer-core 25.19.0 and @puppeteer/replay 4.0.2, and the packages
 	# puppeteer bundles (versions from its package-lock.json; by npm's gitHead).
 	# urlpattern-polyfill 10.1.0's commit was never published: its latest public
 	# commit is the change 10.1.0's build shows.
-	"puppeteer puppeteer/puppeteer 3a3976c54bf4d1303602a4c005306f2bbe45508a"
+	"puppeteer puppeteer/puppeteer 0e884d76e73b99dc6858c777162fb844e3cd1c82"
 	"replay puppeteer/replay 23ab6bc760bc6982d0dcbf3f832a2a7d54571f72"
 	"parsel LeaVerou/parsel e10f9c11667ee18cd1ab0bf5002becb2fd4d1b6e"
 	"rxjs ReactiveX/rxjs e5351d02e225e275ac0e497c7b66eaa5f0c88791"
@@ -437,9 +437,9 @@ done
 # update-to-latest.sh does (inspector_protocol's convert_protocol_to_json.py, then
 # build-protocol-dts.mjs). Since September 2026 the generator is Chromium's
 # (third_party/blink/public/devtools_protocol/scripts): at the Chromium revision the release
-# was rolled from (r1717327; Gitiles' base64 of the files).
-PUPPETEER_DEVTOOLS_PROTOCOL_VER=0.0.1717327
-PUPPETEER_DEVTOOLS_PROTOCOL_CHROMIUM_COMMIT=ee423ba2e61f9f250db95c8463467a11ae2c1406
+# was rolled from (r1724436; Gitiles' base64 of the files).
+PUPPETEER_DEVTOOLS_PROTOCOL_VER=0.0.1724436
+PUPPETEER_DEVTOOLS_PROTOCOL_CHROMIUM_COMMIT=617cc6c9450794043a60ea399d9f5b10a920ce9e
 SRC_URI+=" https://registry.npmjs.org/devtools-protocol/-/devtools-protocol-${PUPPETEER_DEVTOOLS_PROTOCOL_VER}.tgz"
 for _f in protocol_dts_generator.ts protocol_schema.d.ts; do
 	SRC_URI+=" https://chromium.googlesource.com/chromium/src/+/${PUPPETEER_DEVTOOLS_PROTOCOL_CHROMIUM_COMMIT}/third_party/blink/public/devtools_protocol/scripts/${_f}?format=TEXT
@@ -533,7 +533,7 @@ REPLACED_PACKAGES=(
 	"third_party/devtools-frontend/src/front_end/third_party/wasmparser/package 5.4.0"
 	"third_party/chromium-bidi/node_modules/zod 4.6.5"
 	"third_party/chromium-bidi/node_modules/mitt 3.0.1"
-	"third_party/devtools-frontend/src/front_end/third_party/puppeteer/package 25.18.1"
+	"third_party/devtools-frontend/src/front_end/third_party/puppeteer/package 25.19.0"
 	"third_party/devtools-frontend/src/front_end/third_party/puppeteer-replay/package 4.0.2"
 	"third_party/devtools-frontend/src/front_end/third_party/lighthouse 13.6.0"
 	"third_party/devtools-frontend/src/front_end/third_party/legacy-javascript 0.0.4"
