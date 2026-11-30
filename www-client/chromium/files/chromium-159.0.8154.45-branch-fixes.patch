@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-7c391ee04fda5c4cc7107ac1f8de176db050fdc7 (refs/branch-heads/8154@{#2272}), for the
+5b804c491d97ad2f19a19cee8976a0849b871108 (refs/branch-heads/8154@{#2274}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2270}.
+8154@{#2273}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..7c391ee04fda and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..5b804c491d97 and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), third_party/devtools-frontend/src 3d48567555b6..c9c1d13c34cf (under
 third_party/devtools-frontend/src/), third_party/libvpx/source/libvpx
@@ -200,6 +200,7 @@ Commits contributing to it (oldest first):
   2c22a8ed4c98 [M159] Use opaque origin and StorageKey for CSP-sandboxed DedicatedWorkers (8154@{#2268})
   a2b208065560 [IWA] Don't crash on unknown update manifest address space (8154@{#2269})
   181e82dc4b64 Roll commits from side projects in M159 (Skia 220d4fc2d73c..a7b70268c147, 8154@{#2270})
+  6d2e47e0805a [M159] [Media] Harden CueTimeline and WebVTT against focusout re-entrancy (8154@{#2273})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -254,7 +255,7 @@ Dependency commits of those rolls that touch kept files:
   f2f87d7723b0 Version 15.9.128.52 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at 7c391ee04fda (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
+version at 5b804c491d97 (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
 c9c1d13c34cf) (or third_party/libvpx/source/libvpx's 6f89cfbcc99f) (or Skia's a7b70268c147)
 (or V8's f2f87d7723b0).
 
@@ -18939,6 +18940,700 @@ index 8aa178c..80d44d9 100644
    HeapHashMap<WeakMember<const Text>, HashSet<AtomicString>>
        active_highlights_in_node_;
    // Replaced elements (e.g. <img>) covered by custom highlight ranges,
+diff --git a/third_party/blink/renderer/core/html/track/cue_timeline.cc b/third_party/blink/renderer/core/html/track/cue_timeline.cc
+index 2f40bed..7ed5b9e4 100644
+--- a/third_party/blink/renderer/core/html/track/cue_timeline.cc
++++ b/third_party/blink/renderer/core/html/track/cue_timeline.cc
+@@ -80,14 +80,33 @@
+ void CueTimeline::AddCueInternal(TextTrackCue* cue) {
+   newly_introduced_cues_.insert(cue);
+   CueInterval interval = CreateCueInterval(cue);
+-  if (!cue_tree_.Contains(interval))
+-    cue_tree_.Add(interval);
++  CueTimes times(interval.Low(), interval.High());
++
++  auto it = tree_intervals_.find(cue);
++  if (it != tree_intervals_.end()) {
++    if (it->value == times) {
++      return;
++    }
++    // The cue is already in the tree under a different interval (its timing
++    // changed without going through CueWillChange()/CueDidChange()). Replace
++    // the stale interval rather than leaving two entries for the same cue.
++    cue_tree_.Remove(CueIntervalTree::CreateInterval(it->value.first,
++                                                     it->value.second, cue));
++    it->value = times;
++  } else {
++    tree_intervals_.insert(cue, times);
++  }
++  cue_tree_.Add(interval);
+ }
+ 
+-void CueTimeline::RemoveCues(TextTrack*, const TextTrackCueList* cues) {
+-  HeapVector<Member<TextTrackCue>> deactivated_cues;
+-  for (wtf_size_t i = 0; i < cues->length(); ++i) {
+-    TextTrackCue* cue = cues->AnonymousIndexedGetter(i);
++void CueTimeline::RemoveCues(TextTrack* track, const TextTrackCueList* cues) {
++  CueList cue_list(cues->GetCueList());
++  RemoveCues(track, cue_list);
++}
++
++void CueTimeline::RemoveCues(TextTrack*, const CueList& cues) {
++  CueList deactivated_cues;
++  for (TextTrackCue* cue : cues) {
+     if (RemoveCueInternal(cue)) {
+       deactivated_cues.push_back(cue);
+     }
+@@ -123,8 +142,15 @@
+ 
+ bool CueTimeline::RemoveCueInternal(TextTrackCue* cue) {
+   newly_introduced_cues_.erase(cue);
+-  CueInterval interval = CreateCueInterval(cue);
+-  cue_tree_.Remove(interval);
++  // Remove the interval the cue was inserted under, not one recomputed from
++  // its current timing, so the tree can never retain an entry for `cue`.
++  auto it = tree_intervals_.find(cue);
++  if (it != tree_intervals_.end()) {
++    cue_tree_.Remove(CueIntervalTree::CreateInterval(it->value.first,
++                                                     it->value.second, cue));
++    tree_intervals_.erase(it);
++  }
++  DCHECK(!cue_tree_.Contains(CreateCueInterval(cue)));
+ 
+   wtf_size_t index = currently_active_cues_.Find(cue);
+   if (index != kNotFound) {
+@@ -136,9 +162,13 @@
+   return false;
+ }
+ 
+-void CueTimeline::HideCues(TextTrack*, const TextTrackCueList* cues) {
+-  for (wtf_size_t i = 0; i < cues->length(); ++i)
+-    cues->AnonymousIndexedGetter(i)->RemoveDisplayTree();
++void CueTimeline::HideCues(TextTrack* track, const TextTrackCueList* cues) {
++  CueList cues_to_hide(cues->GetCueList());
++  for (TextTrackCue* cue : cues_to_hide) {
++    if (cue->track() == track && !track->IsRendered()) {
++      cue->RemoveDisplayTree();
++    }
++  }
+ }
+ 
+ static bool TrackIndexCompare(TextTrack* a, TextTrack* b) {
+@@ -217,6 +247,9 @@
+         cue_tree_.AllOverlaps(movie_time, movie_time);
+     current_cues.reserve(current_intervals.size());
+     for (const auto& interval : current_intervals) {
++      // Every tree entry must be mirrored (and kept alive) by
++      // `tree_intervals_`; see the comment on that member.
++      DCHECK(tree_intervals_.Contains(interval.Data()));
+       current_cues.push_back(interval.Data());
+     }
+   }
+@@ -421,12 +454,20 @@
+   for (const auto& previous_cue : previous_cues) {
+     if (!current_cues.Contains(previous_cue)) {
+       previous_cue->SetIsActive(false);
++    }
++  }
++
++  // Update the current active cues before removing display trees, as
++  // RemoveDisplayTree() may synchronously dispatch blur/focusout events that
++  // re-enter CueTimeline.
++  currently_active_cues_ = current_cues;
++
++  for (const auto& previous_cue : previous_cues) {
++    if (!current_cues.Contains(previous_cue) && !previous_cue->IsActive()) {
+       previous_cue->RemoveDisplayTree();
+     }
+   }
+ 
+-  // Update the current active cues.
+-  currently_active_cues_ = current_cues;
+   media_element.UpdateTextTrackDisplay();
+ }
+ 
+@@ -576,6 +617,7 @@
+ 
+ void CueTimeline::Trace(Visitor* visitor) const {
+   visitor->Trace(media_element_);
++  visitor->Trace(tree_intervals_);
+   visitor->Trace(currently_active_cues_);
+   visitor->Trace(newly_introduced_cues_);
+   visitor->Trace(cue_event_timer_);
+diff --git a/third_party/blink/renderer/core/html/track/cue_timeline.h b/third_party/blink/renderer/core/html/track/cue_timeline.h
+index 49265baf..dd804532 100644
+--- a/third_party/blink/renderer/core/html/track/cue_timeline.h
++++ b/third_party/blink/renderer/core/html/track/cue_timeline.h
+@@ -12,6 +12,8 @@
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/html/track/text_track_cue.h"
+ #include "third_party/blink/renderer/core/html/track/vtt/vtt_cue.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/timer.h"
+@@ -25,10 +27,9 @@
+ 
+ // TODO(Oilpan): This needs to be PodIntervalTree<double, Member<TextTrackCue>>.
+ // However, it is not easy to move PodIntervalTree to the heap (for a
+-// C++-template reason) so we leave it as a raw pointer at the moment. This is
+-// safe because CueTimeline and TextTrackCue are guaranteed to die at the same
+-// time when the owner HTMLMediaElement dies. Thus the raw TextTrackCue* cannot
+-// become stale pointers.
++// C++-template reason) so we leave it as a raw pointer at the moment. The raw
++// pointers are kept alive by `CueTimeline::tree_intervals_`, which mirrors the
++// tree contents with traced Members; see the comment there.
+ using CueIntervalTree = PodIntervalTree<double, TextTrackCue*>;
+ typedef CueIntervalTree::IntervalType CueInterval;
+ using CueList = HeapVector<Member<TextTrackCue>>;
+@@ -60,6 +61,7 @@
+   void AddCues(TextTrack*, const TextTrackCueList*);
+   void AddCue(TextTrack*, TextTrackCue*);
+   void RemoveCues(TextTrack*, const TextTrackCueList*);
++  void RemoveCues(TextTrack*, const CueList&);
+   void RemoveCue(TextTrack*, TextTrackCue*);
+   void WillChangeCue(TextTrack*, TextTrackCue*);
+   void HideCues(TextTrack*, const TextTrackCueList*);
+@@ -105,6 +107,18 @@
+ 
+   CueIntervalTree cue_tree_;
+ 
++  // Mirrors `cue_tree_`: every cue currently in the tree is a key here, mapped
++  // to the (start, end) interval it was inserted under. This serves two
++  // purposes:
++  //  1. The Member keys keep the raw TextTrackCue* stored in `cue_tree_` alive,
++  //     so an ordering mistake between a script call-out (e.g. blur/focusout
++  //     from VTTCue::RemoveDisplayTree()) and a tree removal cannot leave a
++  //     dangling pointer in the tree.
++  //  2. RemoveCueInternal() removes the interval that was actually inserted,
++  //     rather than one recomputed from the cue's current start/end time.
++  using CueTimes = std::pair<double, double>;
++  HeapHashMap<Member<TextTrackCue>, CueTimes> tree_intervals_;
++
+   CueList currently_active_cues_;
+   HeapHashSet<Member<TextTrackCue>> newly_introduced_cues_;
+   double last_update_time_;
+diff --git a/third_party/blink/renderer/core/html/track/text_track.cc b/third_party/blink/renderer/core/html/track/text_track.cc
+index 4a1c5e3..8522b3c 100644
+--- a/third_party/blink/renderer/core/html/track/text_track.cc
++++ b/third_party/blink/renderer/core/html/track/text_track.cc
+@@ -108,11 +108,14 @@
+ }
+ 
+ void TextTrack::SetTrackList(TextTrackList* track_list) {
+-  if (!track_list && GetCueTimeline() && cues_)
+-    GetCueTimeline()->RemoveCues(this, cues_.Get());
++  CueTimeline* cue_timeline = !track_list ? GetCueTimeline() : nullptr;
+ 
+   track_list_ = track_list;
+   InvalidateTrackIndex();
++
++  if (cue_timeline && cues_) {
++    cue_timeline->RemoveCues(this, cues_.Get());
++  }
+ }
+ 
+ bool TextTrack::IsVisualKind() const {
+@@ -168,17 +171,19 @@
+   if (!cues_)
+     return;
+ 
+-  if (GetCueTimeline())
+-    GetCueTimeline()->RemoveCues(this, cues_.Get());
+-
+-  for (wtf_size_t i = 0; i < cues_->length(); ++i)
+-    cues_->AnonymousIndexedGetter(i)->SetTrack(nullptr);
+-
+-  cues_->RemoveAll();
+-  if (active_cues_)
+-    active_cues_->RemoveAll();
+-
+   style_sheets_.clear();
++
++  CueList removed_cues(cues_->GetCueList());
++  for (TextTrackCue* cue : removed_cues) {
++    cue->SetTrack(nullptr);
++  }
++  cues_->RemoveAll();
++  if (active_cues_) {
++    active_cues_->RemoveAll();
++  }
++  if (GetCueTimeline()) {
++    GetCueTimeline()->RemoveCues(this, removed_cues);
++  }
+ }
+ 
+ void TextTrack::AddListOfCues(
+@@ -314,9 +319,10 @@
+   DCHECK(!cue->IsActive());
+ 
+   // Removing the display tree may synchronously dispatch blur/focusout events
+-  // whose listeners move the cue or disable the track.
++  // whose listeners move the cue, mutate it, or disable the track.
+   cue->RemoveDisplayTree(TextTrackCue::kDontNotifyRegion);
+-  if (cue->track() != this || mode_ == TextTrackMode::kDisabled) {
++  if (cue->track() != this || mode_ == TextTrackMode::kDisabled ||
++      cue->IsActive()) {
+     return;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/html/track/text_track_container.h b/third_party/blink/renderer/core/html/track/text_track_container.h
+index 1d878cd..8e2a9ea 100644
+--- a/third_party/blink/renderer/core/html/track/text_track_container.h
++++ b/third_party/blink/renderer/core/html/track/text_track_container.h
+@@ -59,6 +59,14 @@
+ 
+   void Trace(Visitor*) const override;
+ 
++ protected:
++  // Author style sheets can reach this element via
++  // ::-webkit-media-text-track-container. It must never take focus; see the
++  // same override in VTTCueBox.
++  FocusableState SupportsFocus(UpdateBehavior) const override {
++    return FocusableState::kNotFocusable;
++  }
++
+  private:
+   bool IsTextTrackContainer() const override { return true; }
+   void ObserveSizeChanges(Element&);
+diff --git a/third_party/blink/renderer/core/html/track/text_track_cue.h b/third_party/blink/renderer/core/html/track/text_track_cue.h
+index 0eff596..95f091cd 100644
+--- a/third_party/blink/renderer/core/html/track/text_track_cue.h
++++ b/third_party/blink/renderer/core/html/track/text_track_cue.h
+@@ -54,7 +54,7 @@
+   ~TextTrackCue() override = default;
+ 
+   TextTrack* track() const;
+-  void SetTrack(TextTrack*);
++  virtual void SetTrack(TextTrack*);
+ 
+   Node* Owner() const;
+ 
+diff --git a/third_party/blink/renderer/core/html/track/text_track_cue_list.h b/third_party/blink/renderer/core/html/track/text_track_cue_list.h
+index e78efd5..9b680c5 100644
+--- a/third_party/blink/renderer/core/html/track/text_track_cue_list.h
++++ b/third_party/blink/renderer/core/html/track/text_track_cue_list.h
+@@ -43,6 +43,7 @@
+ 
+   TextTrackCue* AnonymousIndexedGetter(wtf_size_t index) const;
+   TextTrackCue* getCueById(const AtomicString&) const;
++  const HeapVector<Member<TextTrackCue>>& GetCueList() const { return list_; }
+ 
+   bool Add(TextTrackCue*);
+   bool Remove(TextTrackCue*);
+diff --git a/third_party/blink/renderer/core/html/track/text_track_list.cc b/third_party/blink/renderer/core/html/track/text_track_list.cc
+index 4ab683b..2b2ceaeb 100644
+--- a/third_party/blink/renderer/core/html/track/text_track_list.cc
++++ b/third_party/blink/renderer/core/html/track/text_track_list.cc
+@@ -173,11 +173,11 @@
+ 
+   InvalidateTrackIndexesAfterTrack(track);
+ 
++  tracks->EraseAt(index);
++
+   DCHECK_EQ(track->TrackList(), this);
+   track->SetTrackList(nullptr);
+ 
+-  tracks->EraseAt(index);
+-
+   ScheduleRemoveTrackEvent(track);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/html/track/vtt/vtt_cue.cc b/third_party/blink/renderer/core/html/track/vtt/vtt_cue.cc
+index ec5dcc9f..1fc1c635 100644
+--- a/third_party/blink/renderer/core/html/track/vtt/vtt_cue.cc
++++ b/third_party/blink/renderer/core/html/track/vtt/vtt_cue.cc
+@@ -39,6 +39,7 @@
+ #include "third_party/blink/renderer/core/css_value_keywords.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/document_fragment.h"
++#include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/dom/node_cloning_data.h"
+ #include "third_party/blink/renderer/core/dom/node_traversal.h"
+@@ -184,11 +185,30 @@
+ }
+ #endif
+ 
+-void VTTCue::CueDidChange(CueMutationAffectsOrder affects_order) {
+-  TextTrackCue::CueDidChange(affects_order);
++void VTTCue::SetTrack(TextTrack* track) {
++  if (this->track() == track) {
++    return;
++  }
++  TextTrackCue::SetTrack(track);
++  cue_background_box_->SetTrack(track);
++  if (vtt_node_tree_) {
++    for (VTTElement& vtt_element :
++         Traversal<VTTElement>::DescendantsOf(*vtt_node_tree_)) {
++      vtt_element.SetTrack(track);
++    }
++  }
++  for (VTTElement& vtt_element :
++       Traversal<VTTElement>::DescendantsOf(*cue_background_box_)) {
++    vtt_element.SetTrack(track);
++  }
+   display_tree_should_change_ = true;
+ }
+ 
++void VTTCue::CueDidChange(CueMutationAffectsOrder affects_order) {
++  display_tree_should_change_ = true;
++  TextTrackCue::CueDidChange(affects_order);
++}
++
+ V8DirectionSetting VTTCue::vertical() const {
+   switch (writing_direction_) {
+     case WritingDirection::kHorizontal:
+@@ -861,9 +881,11 @@
+   if (!display_tree_should_change_)
+     return display_tree_.Get();
+ 
+-  CreateVTTNodeTree();
+-
+   cue_background_box_->RemoveChildren();
++  if (!IsActive() || !track() || !track()->IsRendered()) {
++    return nullptr;
++  }
++  CreateVTTNodeTree();
+   NodeCloningData data{CloneOption::kIncludeDescendants};
+   cue_background_box_->CloneChildNodesFrom(*vtt_node_tree_, data,
+                                            /*fallback_registry*/ nullptr);
+@@ -916,6 +938,9 @@
+     UseCounter::Count(GetDocument(), WebFeature::kVTTCueRenderAlignNotCenter);
+ 
+   VTTCueBox* display_box = GetDisplayTree();
++  if (!display_box || !IsActive() || !track() || !track()->IsRendered()) {
++    return;
++  }
+   if (!region()) {
+     if (display_box->HasChildren() && !container.contains(display_box)) {
+       // Note: the display tree of a cue is removed when the active flag of the
+diff --git a/third_party/blink/renderer/core/html/track/vtt/vtt_cue.h b/third_party/blink/renderer/core/html/track/vtt/vtt_cue.h
+index 8fb38ba3..21f6922c 100644
+--- a/third_party/blink/renderer/core/html/track/vtt/vtt_cue.h
++++ b/third_party/blink/renderer/core/html/track/vtt/vtt_cue.h
+@@ -80,6 +80,11 @@
+ 
+   const TextTrack* GetTrack() const { return track_.Get(); }
+ 
++ protected:
++  FocusableState SupportsFocus(UpdateBehavior) const override {
++    return FocusableState::kNotFocusable;
++  }
++
+  private:
+   void DidRecalcStyle(const StyleRecalcChange) override;
+ 
+@@ -120,6 +125,8 @@
+   VTTCue(Document&, double start_time, double end_time, const String& text);
+   ~VTTCue() override;
+ 
++  void SetTrack(TextTrack*) override;
++
+   VTTRegion* region() const { return region_.Get(); }
+   void setRegion(VTTRegion*);
+ 
+diff --git a/third_party/blink/renderer/core/html/track/vtt/vtt_cue_box.cc b/third_party/blink/renderer/core/html/track/vtt/vtt_cue_box.cc
+index 15ad0f1..e842149 100644
+--- a/third_party/blink/renderer/core/html/track/vtt/vtt_cue_box.cc
++++ b/third_party/blink/renderer/core/html/track/vtt/vtt_cue_box.cc
+@@ -196,27 +196,24 @@
+ LayoutUnit& VTTCueBox::StartAdjustment(LayoutUnit new_value,
+                                        base::PassKey<VttCueLayoutAlgorithm>) {
+   adjusted_position_ = new_value;
+-  DCHECK(IsAdjusted()) << new_value;
+-  return adjusted_position_;
++  return *adjusted_position_;
+ }
+ 
+ void VTTCueBox::StartInlineAdjustment(LayoutUnit new_value,
+                                       base::PassKey<VttCueLayoutAlgorithm>) {
+   adjusted_inline_position_ = new_value;
+-  DCHECK(HasInlineAdjustment()) << new_value;
+ }
+ 
+ void VTTCueBox::RevertAdjustment() {
+-  adjusted_position_ = LayoutUnit::Min();
+-  adjusted_inline_position_ = LayoutUnit::Min();
++  adjusted_position_.reset();
++  adjusted_inline_position_.reset();
+ }
+ 
+ LayoutUnit VTTCueBox::AdjustedPosition(
+     LayoutUnit full_dimention,
+     base::PassKey<VttCueLayoutAlgorithm>) const {
+-  return IsAdjusted()
+-             ? adjusted_position_
+-             : LayoutUnit(full_dimention * original_percent_position_ / 100);
++  return adjusted_position_.value_or(
++      LayoutUnit(full_dimention * original_percent_position_ / 100));
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/html/track/vtt/vtt_cue_box.h b/third_party/blink/renderer/core/html/track/vtt/vtt_cue_box.h
+index 49b6f37c..a6b885d 100644
+--- a/third_party/blink/renderer/core/html/track/vtt/vtt_cue_box.h
++++ b/third_party/blink/renderer/core/html/track/vtt/vtt_cue_box.h
+@@ -30,6 +30,9 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_HTML_TRACK_VTT_VTT_CUE_BOX_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_HTML_TRACK_VTT_VTT_CUE_BOX_H_
+ 
++#include <optional>
++
++#include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/html/html_div_element.h"
+ #include "third_party/blink/renderer/core/html/track/vtt/vtt_cue.h"
+ 
+@@ -42,7 +45,7 @@
+ //
+ // It is an element in a media element shadow tree, and is always a child of
+ // TextTrackContainer. It always has a single VTTCueBackgroundBox child.
+-class VTTCueBox final : public HTMLDivElement {
++class CORE_EXPORT VTTCueBox final : public HTMLDivElement {
+  public:
+   explicit VTTCueBox(Document&);
+   void Trace(Visitor* visitor) const override;
+@@ -52,7 +55,7 @@
+ 
+   float SnapToLinesPosition() const { return snap_to_lines_position_; }
+   LineAlignSetting LineAlign() const { return line_align_; }
+-  bool IsAdjusted() const { return adjusted_position_ != LayoutUnit::Min(); }
++  bool IsAdjusted() const { return adjusted_position_.has_value(); }
+   // IsAdjusted() becomes true after calling this.
+   LayoutUnit& StartAdjustment(LayoutUnit new_value,
+                               base::PassKey<VttCueLayoutAlgorithm>);
+@@ -62,17 +65,26 @@
+   void StartInlineAdjustment(LayoutUnit new_value,
+                              base::PassKey<VttCueLayoutAlgorithm>);
+   bool HasInlineAdjustment() const {
+-    return adjusted_inline_position_ != LayoutUnit::Min();
++    return adjusted_inline_position_.has_value();
+   }
+   LayoutUnit AdjustedInlinePosition(
+       base::PassKey<VttCueLayoutAlgorithm>) const {
+-    return adjusted_inline_position_;
++    return *adjusted_inline_position_;
+   }
+   // Returns adjusted_position_ if IsAdjusted(), or the initial position
+   // without adjustment otherwise.
+   LayoutUnit AdjustedPosition(LayoutUnit full_dimention,
+                               base::PassKey<VttCueLayoutAlgorithm>) const;
+ 
++ protected:
++  // Cue boxes are UA-internal rendering output that author style sheets can
++  // reach via ::-webkit-media-text-track-display. They must never take focus:
++  // removing or reparenting a focused box would synchronously dispatch
++  // blur/focusout events from inside CueTimeline/TextTrack mutations.
++  FocusableState SupportsFocus(UpdateBehavior) const override {
++    return FocusableState::kNotFocusable;
++  }
++
+  private:
+   LayoutObject* CreateLayoutObject(const ComputedStyle&) override;
+   InsertionNotificationRequest InsertedInto(
+@@ -92,10 +104,9 @@
+ 
+   LineAlignSetting line_align_ = LineAlignSetting::kStart;
+ 
+-  // Pixel position after adjustment. LayoutUnit::Min() means this box is not
+-  // adjusted yet.
+-  LayoutUnit adjusted_position_ = LayoutUnit::Min();
+-  LayoutUnit adjusted_inline_position_ = LayoutUnit::Min();
++  // Pixel position after adjustment, or std::nullopt if not adjusted yet.
++  std::optional<LayoutUnit> adjusted_position_;
++  std::optional<LayoutUnit> adjusted_inline_position_;
+ };
+ 
+ template <>
+diff --git a/third_party/blink/renderer/core/html/track/vtt/vtt_cue_layout_algorithm.cc b/third_party/blink/renderer/core/html/track/vtt/vtt_cue_layout_algorithm.cc
+index 9eb1997..500e66c5 100644
+--- a/third_party/blink/renderer/core/html/track/vtt/vtt_cue_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/html/track/vtt/vtt_cue_layout_algorithm.cc
+@@ -35,13 +35,22 @@
+ }
+ 
+ gfx::Rect ComputeControlsRect(const LayoutObject& container) {
+-  // Determine the area covered by the media controls, if any. For this, the
+-  // LayoutVTTCue will walk the tree up to the HTMLMediaElement, then ask for
+-  // the MediaControls.
+-  DCHECK(container.GetNode()->IsTextTrackContainer());
+-
+-  auto* media_element = To<HTMLMediaElement>(container.Parent()->GetNode());
+-  DCHECK(media_element);
++  // Determine the area covered by the media controls, if any. Author CSS on
++  // ::-webkit-media-text-track-container (e.g. `column-count`) can insert
++  // anonymous layout wrappers such as LayoutFlowThread between VTTCueBox and
++  // HTMLMediaElement, so walk up the layout tree to find the owning media
++  // element instead of assuming `container.Parent()` is the media element.
++  HTMLMediaElement* media_element = nullptr;
++  for (const LayoutObject* ancestor = &container; ancestor;
++       ancestor = ancestor->Parent()) {
++    media_element = DynamicTo<HTMLMediaElement>(ancestor->GetNode());
++    if (media_element) {
++      break;
++    }
++  }
++  if (!media_element) {
++    return gfx::Rect();
++  }
+ 
+   MediaControls* controls = media_element->GetMediaControls();
+   if (!controls || !controls->ContainerLayoutObject())
+@@ -120,9 +129,13 @@
+   // VTTCueBackgroundBox is a non-atomic inline. If the UA style ever makes it
+   // an atomic inline (e.g. inline-block), its border box could grow past the
+   // line box and adjacent cues would visually overlap at this step size.
++  // (Author CSS can still trigger inline-block adjustment when an orthogonal
++  // writing-mode is forced on the parent VTTCueBox.)
+   if (const LayoutObject* background = cue_box.SlowFirstChild()) {
+     DCHECK(!IsA<VTTCueBackgroundBox>(background->GetNode()) ||
+-           background->IsLayoutInline());
++           background->IsLayoutInline() ||
++           background->Style().GetWritingMode() !=
++               cue_box.Style().GetWritingMode());
+   }
+ #endif
+   return cursor.CurrentItem()->Size();
+@@ -229,9 +242,17 @@
+   //     Vertical: If step is negative and the left edge of ...
+   if (step_ < 0 && cue_block_position < margin_)
+     return true;
++  // In addition to `cue_block_position + cue_block_size + margin_ >
++  // full_dimension`, also check the rearranged subtraction form: the spec uses
++  // unbounded real numbers, whereas LayoutUnit arithmetic saturates at
++  // LayoutUnit::Max(). When `full_dimension` is already LayoutUnit::Max(), the
++  // left-hand sum also saturates to LayoutUnit::Max() and `>` would evaluate to
++  // false even though the box overflows the title area.
+   if (step_ > 0 &&
+-      cue_block_position + cue_block_size + margin_ > full_dimension)
++      (cue_block_position + cue_block_size + margin_ > full_dimension ||
++       cue_block_position > full_dimension - margin_ - cue_block_size)) {
+     return true;
++  }
+   return false;
+ }
+ 
+@@ -332,10 +353,19 @@
+       // 15. Horizontal: Move all the boxes in boxes down by the distance
+       // given by step.
+       //     Vertical: Move all the boxes in boxes right ...
++      const LayoutUnit previous_position = adjusted_position;
+       adjusted_position += step_;
+ 
+       // 16. Jump back to the step labeled step loop.
+-      continue;
++      //
++      // Deviate from the spec's unconditional jump if fixed-point LayoutUnit
++      // addition saturated at LayoutUnit::Min() or LayoutUnit::Max() and made
++      // no progress (`adjusted_position == previous_position`); otherwise the
++      // step loop would never terminate. Fall through to step 17 (Switch
++      // direction) instead.
++      if (adjusted_position != previous_position) {
++        continue;
++      }
+     }
+ 
+     // 17. Switch direction: If switched is true, then remove all the boxes in
+diff --git a/third_party/blink/renderer/core/html/track/vtt/vtt_element.h b/third_party/blink/renderer/core/html/track/vtt/vtt_element.h
+index 7e6b4fc..0d8cf8c 100644
+--- a/third_party/blink/renderer/core/html/track/vtt/vtt_element.h
++++ b/third_party/blink/renderer/core/html/track/vtt/vtt_element.h
+@@ -80,6 +80,11 @@
+   void SetTrack(TextTrack*);
+   void Trace(Visitor*) const override;
+ 
++ protected:
++  FocusableState SupportsFocus(UpdateBehavior) const override {
++    return FocusableState::kNotFocusable;
++  }
++
+  private:
+   Member<TextTrack> track_;
+   unsigned is_past_node_ : 1;
+diff --git a/third_party/blink/renderer/core/html/track/vtt/vtt_region.cc b/third_party/blink/renderer/core/html/track/vtt/vtt_region.cc
+index 56c47ce..d2e32565 100644
+--- a/third_party/blink/renderer/core/html/track/vtt/vtt_region.cc
++++ b/third_party/blink/renderer/core/html/track/vtt/vtt_region.cc
+@@ -71,6 +71,23 @@
+ // Default scrolling animation time period (s).
+ constexpr base::TimeDelta kScrollTime = base::Milliseconds(433);
+ 
++// The region display tree and its cue container live in the media element's
++// UA shadow tree and are reachable by author style sheets through
++// ::-webkit-media-text-track-region and
++// ::-webkit-media-text-track-region-container. Like VTTCueBox and
++// TextTrackContainer, they must never take focus: removing or reparenting a
++// focused element would synchronously dispatch blur/focusout from inside
++// CueTimeline/TextTrack mutations.
++class VTTRegionDisplayBox final : public HTMLDivElement {
++ public:
++  explicit VTTRegionDisplayBox(Document& document) : HTMLDivElement(document) {}
++
++ protected:
++  FocusableState SupportsFocus(UpdateBehavior) const override {
++    return FocusableState::kNotFocusable;
++  }
++};
++
+ bool IsNonPercentage(double value,
+                      const char* method,
+                      ExceptionState& exception_state) {
+@@ -267,7 +284,7 @@
+ 
+ HTMLDivElement* VTTRegion::GetDisplayTree(Document& document) {
+   if (!region_display_tree_) {
+-    region_display_tree_ = MakeGarbageCollected<HTMLDivElement>(document);
++    region_display_tree_ = MakeGarbageCollected<VTTRegionDisplayBox>(document);
+     PrepareRegionDisplayTree();
+   }
+ 
+@@ -276,7 +293,12 @@
+ 
+ void VTTRegion::WillRemoveVTTCueBox(VTTCueBox* box) {
+   DVLOG(VTT_LOG_LEVEL) << "willRemoveVTTCueBox";
+-  DCHECK(cue_container_->contains(box));
++  // A cue keeps its display tree after being deactivated, and script can move
++  // the cue to a different region at any time. The box may therefore belong
++  // to a region whose display tree was never created, or to another region.
++  if (!cue_container_ || !cue_container_->contains(box)) {
++    return;
++  }
+ 
+   double box_height = box->GetBoundingClientRect()->height();
+ 
+@@ -375,8 +397,8 @@
+ 
+   // The cue container is used to wrap the cues and it is the object which is
+   // gradually scrolled out as multiple cues are appended to the region.
+-  cue_container_ =
+-      MakeGarbageCollected<HTMLDivElement>(region_display_tree_->GetDocument());
++  cue_container_ = MakeGarbageCollected<VTTRegionDisplayBox>(
++      region_display_tree_->GetDocument());
+   cue_container_->SetInlineStyleProperty(CSSPropertyID::kTop, 0.0,
+                                          CSSPrimitiveValue::UnitType::kPixels);
+ 
+diff --git a/third_party/blink/renderer/core/html/track/vtt/vtt_region.h b/third_party/blink/renderer/core/html/track/vtt/vtt_region.h
+index 52770cc..e948f71f 100644
+--- a/third_party/blink/renderer/core/html/track/vtt/vtt_region.h
++++ b/third_party/blink/renderer/core/html/track/vtt/vtt_region.h
+@@ -32,6 +32,7 @@
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_HTML_TRACK_VTT_VTT_REGION_H_
+ 
+ #include "third_party/blink/renderer/bindings/core/v8/v8_scroll_setting.h"
++#include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/timer.h"
+@@ -46,7 +47,7 @@
+ class VTTCueBox;
+ class VTTScanner;
+ 
+-class VTTRegion final : public ScriptWrappable {
++class CORE_EXPORT VTTRegion final : public ScriptWrappable {
+   DEFINE_WRAPPERTYPEINFO();
+ 
+  public:
 diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
 index be75326..adbe1b1 100644
 --- a/third_party/blink/renderer/core/layout/block_node.cc
@@ -20013,6 +20708,40 @@ index 6f5dbe64..19abdad 100644
  
      [CallWith=ScriptState, RaisesException] Promise<boolean> setServerCertificate([PassAsSpan] BufferSource serverCertificate);
  };
+diff --git a/third_party/blink/renderer/modules/media_controls/media_controls_text_track_manager.cc b/third_party/blink/renderer/modules/media_controls/media_controls_text_track_manager.cc
+index ad12b80..a6818db2 100644
+--- a/third_party/blink/renderer/modules/media_controls/media_controls_text_track_manager.cc
++++ b/third_party/blink/renderer/modules/media_controls/media_controls_text_track_manager.cc
+@@ -8,6 +8,7 @@
+ #include "third_party/blink/renderer/core/html/media/html_media_element.h"
+ #include "third_party/blink/renderer/core/html/track/text_track.h"
+ #include "third_party/blink/renderer/core/html/track/text_track_list.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/text/platform_locale.h"
+ 
+ namespace blink {
+@@ -47,10 +48,20 @@
+ 
+ void MediaControlsTextTrackManager::DisableShowingTextTracks() {
+   TextTrackList* track_list = media_element_->textTracks();
++  // Snapshot the list: SetModeEnum() can run synchronous script (e.g.
++  // blur/focusout while removing cue display boxes), which may add or remove
++  // tracks and invalidate index-based iteration.
++  HeapVector<Member<TextTrack>> showing_tracks;
+   for (unsigned i = 0; i < track_list->length(); ++i) {
+     TextTrack* track = track_list->AnonymousIndexedGetter(i);
+-    if (track->mode() == TextTrackMode::kShowing)
++    if (track->mode() == TextTrackMode::kShowing) {
++      showing_tracks.push_back(track);
++    }
++  }
++  for (TextTrack* track : showing_tracks) {
++    if (track->mode() == TextTrackMode::kShowing) {
+       track->SetModeEnum(TextTrackMode::kDisabled);
++    }
+   }
+ }
+ 
 diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
 index 40c0198..48b5aca7 100644
 --- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
