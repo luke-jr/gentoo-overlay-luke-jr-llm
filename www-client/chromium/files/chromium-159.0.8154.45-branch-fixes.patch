@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-2b10aa2904632c6bc8fb85f562ff4e7c0e96b8ca (refs/branch-heads/8154@{#2289}), for the
+4763ce6c368988bd7ae72c09f3ceac63d0a033b1 (refs/branch-heads/8154@{#2299}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2286}.
+8154@{#2299}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..2b10aa290463 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..4763ce6c3689 and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), third_party/devtools-frontend/src 3d48567555b6..c9c1d13c34cf (under
 third_party/devtools-frontend/src/), third_party/libvpx/source/libvpx
@@ -211,6 +211,11 @@ Commits contributing to it (oldest first):
   9dc62aba2285 [M159][Sync] Exclude iGSA from Chrome DeviceInfo and STTS receiving (8154@{#2284})
   434da715b423 Roll commits from side projects in M159 (Skia a7b70268c147..b28bf388e7fb, 8154@{#2285})
   39d7664e62eb [M159] [input] Guard InputRouterImpl and queues against re-entrant destruction (8154@{#2286})
+  f32d894f612c [M159] Treat Ask Google privacy notice acknowledgement as onboarding (8154@{#2292})
+  9b8e0de854ed [M159] Fix URL bar blank in Full WebUI Omnibox (8154@{#2296})
+  1e5c555c4d9a [M159] Defer direct launch scheme navigation in HandleExternalProtocol (8154@{#2297})
+  f7c3466d21c7 [M159] Guard PaymentRequest re-entrant teardown and tear down on discard (8154@{#2298})
+  4763ce6c3689 [M159] Revert "[Mac] Wait for launch files/URLs in AppShimController for non-default launches" (8154@{#2299})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -267,7 +272,7 @@ Dependency commits of those rolls that touch kept files:
   f2f87d7723b0 Version 15.9.128.52 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at 2b10aa290463 (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
+version at 4763ce6c3689 (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
 c9c1d13c34cf) (or third_party/libvpx/source/libvpx's 6f89cfbcc99f) (or Skia's b28bf388e7fb)
 (or V8's f2f87d7723b0).
 
@@ -1442,6 +1447,118 @@ index 0be57c81..d96f653 100644
  <translation id="6999131147875565462">Chrome runs faster and features that use JavaScript should work as designed</translation>
  <translation id="7011190694940573312">Installation failed because this version of the operating system is not supported.</translation>
  <translation id="7024536598735240744">Unpack error: <ph name="UNPACK_ERROR" />.</translation>
+diff --git a/chrome/app_shim/app_shim_controller.h b/chrome/app_shim/app_shim_controller.h
+index 8e691f5..b1b52b3d 100644
+--- a/chrome/app_shim/app_shim_controller.h
++++ b/chrome/app_shim/app_shim_controller.h
+@@ -11,7 +11,6 @@
+ #include <optional>
+ #include <vector>
+ 
+-#include "base/cancelable_callback.h"
+ #include "base/files/file_path.h"
+ #include "chrome/common/mac/app_shim.mojom.h"
+ #include "chrome/services/mac_notifications/public/mojom/mac_notifications.mojom.h"
+@@ -116,14 +115,11 @@
+   // `was_notification_action_launch` is set to true if this app shim was
+   // launched by the OS in response to the user interacting with a
+   // notification.
+-  // `is_default_launch` is set to false if the OS launched this app shim
+-  // to open files, URLs, or other non-default actions.
+-  void OnAppFinishedLaunching(bool launched_by_notification_action,
+-                              bool is_default_launch = true);
++  void OnAppFinishedLaunching(bool launched_by_notification_action);
+ 
+-  // Called by AppShimDelegate in response to a file being opened. If this
+-  // occurs before SendBootstrapOnShimConnected, then the argument is the files
+-  // that triggered the launch of the app.
++  // Called by AppShimDelegate in response a file being opened. If this occurs
++  // before OnDidFinishLaunching, then the argument is the files that triggered
++  // the launch of the app.
+   void OpenFiles(const std::vector<base::FilePath>& files);
+ 
+   // Called when a profile is selected from the profiles NSMenu.
+@@ -137,8 +133,8 @@
+   void CommandDispatch(int command_id);
+ 
+   // Called by AppShimDelegate in response to an URL being opened. If this
+-  // occurs before SendBootstrapOnShimConnected, then the argument is the URLs
+-  // that triggered the launch of the app.
++  // occurs before OnDidFinishLaunching, then the argument is the files that
++  // triggered the launch of the app.
+   void OpenUrls(const std::vector<GURL>& urls);
+ 
+   NSMenu* GetApplicationDockMenu();
+@@ -156,52 +152,22 @@
+   friend class apps::MachBootstrapAcceptorTest;
+ 
+   // The state of initialization.
+-  //
+-  // State transitions:
+-  //   kWaitingForAppToFinishLaunch
+-  //     -> kWaitingForLaunchFilesOrUrls (in OnAppFinishedLaunching, if
+-  //        !is_default_launch and no launch files/URLs have been received yet)
+-  //     -> kWaitingForChromeReady (in OnAppFinishedLaunching via
+-  //        StartChromeConnection, if is_default_launch or launch files/URLs
+-  //        were already received before OnAppFinishedLaunching)
+-  //   kWaitingForLaunchFilesOrUrls
+-  //     -> kWaitingForChromeReady (when OpenFiles or OpenUrls is called, or
+-  //        when kLaunchFilesOrUrlsTimeout expires and invokes
+-  //        StartChromeConnection)
+-  //   kWaitingForChromeReady
+-  //     -> kHasSentOnShimConnected (in SendBootstrapOnShimConnected, once
+-  //        PollForChromeReady connects to the browser's Mach bootstrap server)
+-  //   kHasSentOnShimConnected
+-  //     -> kHasReceivedOnShimConnectedResponse (in OnShimConnectedResponse,
+-  //        when the browser replies to OnShimConnected)
+-  //
+-  // Note: While in any state prior to kHasSentOnShimConnected, incoming
+-  // OpenFiles() and OpenUrls() calls append to `launch_files_` and
+-  // `launch_urls_` so they are sent together in `OnShimConnected`. Once in
+-  // kHasSentOnShimConnected or later, they are forwarded directly via `host_`.
+   enum class InitState {
+-    // Initial state. Waiting for OnAppFinishedLaunching to be called.
++    // Waiting for OnAppFinishedLaunching to be called.
+     kWaitingForAppToFinishLaunch,
+-    // Waiting for launch files or URLs to be delivered via AppleEvents if the
+-    // app was launched for a non-default reason (e.g. opening files/URLs).
+-    kWaitingForLaunchFilesOrUrls,
+     // Waiting for PollForChromeReady to connect to the browser process.
+     kWaitingForChromeReady,
+     // Has sent OnShimConnected to the browser process, waiting for the
+     // response.
+     kHasSentOnShimConnected,
+-    // Terminal state. Has received the OnShimConnected response from the
+-    // browser; initialization is now complete.
++    // Has received the OnShimConnected response from the browser,
++    // initialization is now complete.
+     kHasReceivedOnShimConnectedResponse,
+   };
+ 
+-  // Init step 1 after OnAppFinishedLaunching. Connects to Chrome once the app
+-  // shim event loop has had a chance to process initial launch events.
+-  void StartChromeConnection();
+-
+-  // Find a running instance of Chrome to connect to, or launch Chrome if none
+-  // is found. Returns true if a running instance was found and polling for
+-  // readiness is possible.
++  // Init step 1 after OnAppFinishedLaunching. Find a running instance of Chrome
++  // to connect to, or launch Chrome if none is found. Returns true if a
++  // running instance was found and polling for readiness is possible.
+   bool FindOrLaunchChrome();
+ 
+   // Init step 2: Poll for the mach server exposed by Chrome's AppShimListener
+@@ -332,10 +298,6 @@
+ 
+   InitState init_state_ = InitState::kWaitingForAppToFinishLaunch;
+ 
+-  // Timer to wait for launch files or URLs if the app was launched to open
+-  // them.
+-  base::CancelableOnceClosure launch_files_or_urls_timeout_;
+-
+   // The target for NSMenuItems in the profile menu.
+   ProfileMenuTarget* __strong profile_menu_target_;
+ 
 diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
 index d35590a..5a80584 100644
 --- a/chrome/browser/about_flags.cc
@@ -1509,6 +1626,59 @@ index d35590a..5a80584 100644
  
      {"contextual-tasks-ephemeral-branded-entry-point",
       contextual_tasks::flag_descriptions::
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 66fc9124..2437a874 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -1234,6 +1234,20 @@
+ const char kDisableSandboxExternalProtocolSwitch[] =
+     "disable-sandbox-external-protocols";
+ 
++// Direct launch schemes (google-chrome:, chromium:) are not supported on
++// Android.
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
++    BUILDFLAG(IS_WIN)
++// Opens the inner URL of a direct launch scheme URL (e.g. google-chrome:) in
++// `web_contents`, if it still exists.
++void OpenDirectLaunchUrl(base::WeakPtr<content::WebContents> web_contents,
++                         const content::OpenURLParams& params) {
++  if (web_contents) {
++    web_contents->OpenURL(params, /*navigation_handle_callback=*/{});
++  }
++}
++#endif
++
+ void LaunchURL(
+     base::WeakPtr<ChromeContentBrowserClient> client,
+     const GURL& url,
+@@ -7611,6 +7625,8 @@
+     mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
+   CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+ 
++  // Direct launch schemes (google-chrome:, chromium:) are not supported on
++  // Android.
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+     BUILDFLAG(IS_WIN)
+   // Handle the google-chrome:// scheme (and chromium://).
+@@ -7652,7 +7668,17 @@
+         // launches) to prevent it from being treated as a privileged
+         // browser-initiated navigation.
+         params.initiator_origin = initiating_origin.value_or(url::Origin());
+-        web_contents->OpenURL(params, /*navigation_handle_callback=*/{});
++        // This is called synchronously from within the NavigationURLLoader of
++        // the navigation to the direct launch URL. OpenURL may synchronously
++        // start a new navigation in the same frame (e.g. if the disposition is
++        // rewritten to kCurrentTab), which would destroy the NavigationRequest
++        // and its NavigationURLLoader while they are still on the stack.
++        // Defer the navigation to avoid this. See https://crbug.com/589323185
++        // and https://crbug.com/361600654.
++        content::GetUIThreadTaskRunner({})->PostTask(
++            FROM_HERE,
++            base::BindOnce(&OpenDirectLaunchUrl, web_contents->GetWeakPtr(),
++                           std::move(params)));
+         return true;
+       }
+     }
 diff --git a/chrome/browser/contextual_tasks/BUILD.gn b/chrome/browser/contextual_tasks/BUILD.gn
 index 68e386f..1086131b 100644
 --- a/chrome/browser/contextual_tasks/BUILD.gn
@@ -1760,10 +1930,26 @@ index dff8a077..5cb9ff95 100644
      // panel.
      location_bar_ = std::make_unique<ContextualTasksLocationBar>(
 diff --git a/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc b/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc
-index 0a86a11..eda5aae 100644
+index 0a86a11..3f424521 100644
 --- a/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc
 +++ b/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc
-@@ -1325,6 +1325,23 @@
+@@ -763,6 +763,15 @@
+     // initialized (>= 0).
+     int post_onboarding_sessions =
+         pref_service_->GetInteger(kContextualTasksSessionCountPostOnboarding);
++    // Ask Google entry points show the Ask Google privacy notice instead of the
++    // onboarding tooltip, and accepting it does not initialize the count.
++    // Treat that acknowledgement as onboarding so these users can still reach
++    // the pinning promo.
++    if (post_onboarding_sessions < 0 &&
++        pref_service_->GetInteger(kContextualTasksAskGTooltipDismissedCount) >
++            0) {
++      post_onboarding_sessions = 0;
++    }
+     if (post_onboarding_sessions >= 0) {
+       post_onboarding_sessions++;
+       pref_service_->SetInteger(kContextualTasksSessionCountPostOnboarding,
+@@ -1325,6 +1334,23 @@
    return IsShowingLensResults() || IsShowingAimResults();
  }
  
@@ -1787,7 +1973,7 @@ index 0a86a11..eda5aae 100644
  ContextualTasksPanelController::EntrySource
  ContextualTasksSidePanelCoordinator::GetActiveEntrySource() const {
    if (content::WebContents* active_web_contents = GetActiveWebContents()) {
-@@ -2468,7 +2485,8 @@
+@@ -2468,7 +2494,8 @@
  
  bool ContextualTasksSidePanelCoordinator::ShouldPreserveTaskOnClose() const {
    if (!browser_window_ || !browser_window_->GetProfile() ||
@@ -1797,7 +1983,7 @@ index 0a86a11..eda5aae 100644
      return false;
    }
    const bool can_resume_from_pinned_button =
-@@ -2843,7 +2861,7 @@
+@@ -2843,7 +2870,7 @@
    auto cache_it = task_id_to_web_contents_cache_.find(task->GetTaskId());
    if (cache_it == task_id_to_web_contents_cache_.end() || !cache_it->second ||
        !cache_it->second->web_contents) {
@@ -1806,7 +1992,7 @@ index 0a86a11..eda5aae 100644
    }
  
    ContextualTasksUiService* ui_service = GetUiService();
-@@ -2851,17 +2869,10 @@
+@@ -2851,17 +2878,10 @@
      return false;
    }
  
@@ -1825,7 +2011,7 @@ index 0a86a11..eda5aae 100644
    }
  
    // Pre-rearchitecture, the side panel `WebContents` loads
-@@ -2870,7 +2881,7 @@
+@@ -2870,7 +2890,7 @@
    // task without navigating the embedded frame). In that state,
    // `GetActiveResultsUrl()` is empty even though the task already has an
    // active thread.
@@ -3554,6 +3740,34 @@ index f3a473c8..9713a645 100644
    if (!handler) {
      LOG(ERROR) << "Unable to find a handler for "
                 << static_cast<int>(notification_type);
+diff --git a/chrome/browser/payments/payment_request_factory.cc b/chrome/browser/payments/payment_request_factory.cc
+index 43a8ee3..a2302c20 100644
+--- a/chrome/browser/payments/payment_request_factory.cc
++++ b/chrome/browser/payments/payment_request_factory.cc
+@@ -14,6 +14,7 @@
+ #include "components/payments/core/payment_request_metrics.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
+ #include "mojo/public/cpp/bindings/message.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-shared.h"
+ 
+@@ -71,6 +72,15 @@
+     return;
+   }
+ 
++  content::WebContents* web_contents =
++      content::WebContents::FromRenderFrameHost(render_frame_host);
++  if (!web_contents || web_contents->WasDiscarded()) {
++    // Under kWebContentsDiscard, a discarded RenderFrameHost remains active
++    // until reload, and WasDiscarded() has already been notified. Reject new
++    // PaymentRequests on the discarded document.
++    return;
++  }
++
+   if (!render_frame_host->IsFeatureEnabled(
+           network::mojom::PermissionsPolicyFeature::kPayment)) {
+     mojo::ReportBadMessage("Permissions policy blocks Payment");
 diff --git a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
 index 3e54281..c74e4ade 100644
 --- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
@@ -8228,6 +8442,66 @@ index fe68c72..ee8c0418 100644
    if (!navigation_handle->GetAuthChallengeInfo() ||
        !ChallengeMatchesNavigation(
            navigation_handle->GetAuthChallengeInfo().value(),
+diff --git a/chrome/browser/ui/omnibox/omnibox_controller.cc b/chrome/browser/ui/omnibox/omnibox_controller.cc
+index 0be0c2b..a02d731 100644
+--- a/chrome/browser/ui/omnibox/omnibox_controller.cc
++++ b/chrome/browser/ui/omnibox/omnibox_controller.cc
+@@ -222,15 +222,19 @@
+   }
+ }
+ 
++bool OmniboxController::IsPopupShowingSuggestions() const {
++  const OmniboxPopupState state = popup_state_manager_->popup_state();
++  return state == OmniboxPopupState::kClassic ||
++         state == OmniboxPopupState::kAim ||
++         (state == OmniboxPopupState::kFull &&
++          !autocomplete_controller_->result().empty());
++}
++
+ void OmniboxController::UpdatePopupVisibility() {
+   // Read the state directly. `IsPopupOpen()` also checks the popup widgets
+   // against it, and this can run inside a popup state callback, before
+   // `LocationBarView` has updated those widgets.
+-  const OmniboxPopupState state = popup_state_manager_->popup_state();
+-  const bool visible = state == OmniboxPopupState::kClassic ||
+-                       state == OmniboxPopupState::kAim ||
+-                       (state == OmniboxPopupState::kFull &&
+-                        !autocomplete_controller_->result().empty());
++  const bool visible = IsPopupShowingSuggestions();
+   if (visible == last_reported_popup_visibility_) {
+     return;
+   }
+diff --git a/chrome/browser/ui/omnibox/omnibox_controller.h b/chrome/browser/ui/omnibox/omnibox_controller.h
+index 9cbd2b8..5440bd9 100644
+--- a/chrome/browser/ui/omnibox/omnibox_controller.h
++++ b/chrome/browser/ui/omnibox/omnibox_controller.h
+@@ -90,6 +90,11 @@
+   // Returns whether any popup is currently open.
+   bool IsPopupOpen() const;
+ 
++  // Returns whether the popup is actively showing suggestions (for Full
++  // WebUI popup, the popup widget stays open while focused, so it only counts
++  // as showing suggestions when results are non-empty).
++  bool IsPopupShowingSuggestions() const;
++
+   // Sets a callback to validate popup state is in sync with widget visibility.
+   // TODO(crbug.com/40251974): Remove this once state manager is proven
+   //  reliable.
+diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.cc b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+index ce1c016..6750f2a 100644
+--- a/chrome/browser/ui/omnibox/omnibox_edit_model.cc
++++ b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+@@ -429,8 +429,8 @@
+   // URL" (which sounds as if it might be persistent) from seeing just that URL
+   // forever afterwards.
+   return (GetPermanentDisplayText() != old_display_text) &&
+-         (!user_interacting ||
+-          (!user_input_in_progress_ && !controller_->IsPopupOpen()));
++         (!user_interacting || (!user_input_in_progress_ &&
++                                !controller_->IsPopupShowingSuggestions()));
+ }
+ 
+ std::u16string OmniboxEditModel::GetPermanentDisplayText() const {
 diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn b/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn
 index 2254a16..14368d1 100644
 --- a/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn
@@ -11125,10 +11399,18 @@ index bbb5db4..d645df9 100644
    bool logged_first_shown_metric_ = false;
  
 diff --git a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
-index bc9c020..b0e61a7b 100644
+index bc9c020..818a6dd 100644
 --- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
 +++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
-@@ -395,7 +395,7 @@
+@@ -51,6 +51,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_controller.h"
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
++#include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
+ #include "chrome/browser/ui/omnibox/omnibox_popup_view.h"
+ #include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
+ #include "chrome/browser/ui/page_action/page_action_icon_type.h"
+@@ -395,7 +396,7 @@
  void OmniboxViewViews::InstallPlaceholderText() {
    std::u16string placeholder_text;
    std::optional<std::u16string> maybe_a11y_placeholder_text;
@@ -11137,7 +11419,27 @@ index bc9c020..b0e61a7b 100644
                                    maybe_a11y_placeholder_text);
    SetPlaceholderText(placeholder_text);
    const std::u16string a11y_text =
-@@ -727,13 +727,15 @@
+@@ -447,6 +448,19 @@
+     if (controller()->edit_model()->has_focus()) {
+       SelectAll(true);
+     }
++
++    // In Full WebUI mode while kFull is open, the popup's WebUI input is what
++    // the user sees, and reverting the native view doesn't reach it so also
++    // perform a sync.
++    if (IsFullWebUIOmnibox() &&
++        controller()->popup_state_manager()->popup_state() ==
++            OmniboxPopupState::kFull &&
++        location_bar_view_) {
++      if (auto* popup_view = location_bar_view_->GetOmniboxPopupView()) {
++        popup_view->SyncNativeStateToWebUI(/*query_zps=*/false,
++                                           /*show_full_url=*/false);
++      }
++    }
+   } else {
+     // If the text is unchanged, we still need to re-emphasize the text, as the
+     // security state may be different from before the Update.
+@@ -727,13 +741,15 @@
      Textfield::OnPaint(canvas);
    }
  
@@ -11157,7 +11459,7 @@ index bc9c020..b0e61a7b 100644
    }
  }
  
-@@ -2152,7 +2154,7 @@
+@@ -2152,7 +2168,7 @@
    }
  
    return omnibox::ShouldShowPlaceholderText(
@@ -11166,7 +11468,7 @@ index bc9c020..b0e61a7b 100644
        /*in_popup_state_transition=*/location_bar_view_ &&
            location_bar_view_->in_popup_state_transition(),
        /*aim_button_visible=*/AimButtonVisible(),
-@@ -2699,10 +2701,9 @@
+@@ -2699,10 +2715,9 @@
  }
  
  void OmniboxViewViews::UpdatePlaceholderTextColor() {
@@ -11181,10 +11483,38 @@ index bc9c020..b0e61a7b 100644
  
  BEGIN_METADATA(OmniboxViewViews)
 diff --git a/chrome/browser/ui/views/omnibox/webui_readonly_omnibox.cc b/chrome/browser/ui/views/omnibox/webui_readonly_omnibox.cc
-index 2cf5f2ae..169223e 100644
+index 2cf5f2ae..0e2bffe 100644
 --- a/chrome/browser/ui/views/omnibox/webui_readonly_omnibox.cc
 +++ b/chrome/browser/ui/views/omnibox/webui_readonly_omnibox.cc
-@@ -570,25 +570,26 @@
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_controller.h"
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
++#include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
+ #include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "chrome/browser/ui/views/location_bar/webui_location_bar.h"
+@@ -184,6 +185,19 @@
+     if (controller()->edit_model()->has_focus()) {
+       SelectAll(true);
+     }
++
++    // In Full WebUI mode while kFull is open, the popup's WebUI input is what
++    // the user sees, and reverting this view doesn't reach it so also perform
++    // a sync.
++    if (IsFullWebUIOmnibox() &&
++        controller()->popup_state_manager()->popup_state() ==
++            OmniboxPopupState::kFull &&
++        location_bar_) {
++      if (auto* popup_view = location_bar_->GetOmniboxPopupView()) {
++        popup_view->SyncNativeStateToWebUI(/*query_zps=*/false,
++                                           /*show_full_url=*/false);
++      }
++    }
+   } else {
+     // If the text is unchanged, we still need to re-emphasize the text, as the
+     // security state may be different from before the Update.
+@@ -570,25 +584,26 @@
    // TODO(crbug.com/507045398): Pay attention to this.
    std::optional<std::u16string> maybe_a11y_placeholder;
  
@@ -11669,6 +11999,63 @@ index 7ec4270..4bf6159 100644
  
    LocationIconView* location_icon_view();
    PermissionDashboardView* permission_dashboard_view();
+diff --git a/chrome/browser/ui/views/payments/payment_request_dialog_view.cc b/chrome/browser/ui/views/payments/payment_request_dialog_view.cc
+index e53ed153..8a05446a 100644
+--- a/chrome/browser/ui/views/payments/payment_request_dialog_view.cc
++++ b/chrome/browser/ui/views/payments/payment_request_dialog_view.cc
+@@ -204,16 +204,25 @@
+ }
+ 
+ void PaymentRequestDialogView::ShowErrorMessage() {
+-  if (being_closed_ || !request_->spec()) {
++  if (being_closed_ || !request_ || !request_->spec()) {
+     return;
+   }
+ 
++  // Pushing with `animate = false` synchronously hides covered sheets
++  // (including any Payment Handler WebView). Hiding that opaque Aura window
++  // synchronously recomputes occlusion, which can transition a discarded or
++  // needs-reload merchant tab to VISIBLE and tear down `request_` (and, when
++  // widget close is synchronous, this dialog) before Push() returns.
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   view_stack_->Push(CreateViewAndInstallController(
+                         std::make_unique<ErrorMessageViewController>(
+                             request_->spec(), request_->state(),
+                             weak_ptr_factory_.GetWeakPtr()),
+                         &controller_map_),
+                     /* animate = */ false);
++  if (!weak_this || being_closed_ || !request_) {
++    return;
++  }
+ 
+   if (base::FeatureList::IsEnabled(
+           features::kPaymentRequestMandatoryPaymentAppUi)) {
+@@ -619,6 +628,11 @@
+ }
+ 
+ void PaymentRequestDialogView::HideProcessingSpinner() {
++  // OnDialogClosed() destroys `view_stack_` and sets `being_closed_`; nothing
++  // remains to reveal or notify once the dialog is tearing down.
++  if (being_closed_) {
++    return;
++  }
+   if (throbber_overlay_) {
+     RemoveChildViewT(std::exchange(throbber_overlay_, nullptr));
+   }
+@@ -846,6 +860,13 @@
+ }
+ 
+ void PaymentRequestDialogView::ResizeDialogWindow(const gfx::Size& size) {
++  // Because CloseDialog() posts Widget::Close() asynchronously when
++  // kPaymentRequestMandatoryPaymentAppUi is enabled, `request_` can be
++  // destroyed before OnDialogClosed() runs (e.g., if a payment handler
++  // resizeTo() IPC arrives while close is pending).
++  if (!request_) {
++    return;
++  }
+   SetPreferredSize(size);
+   content::WebContents* const web_contents = request_->web_contents();
+   if (GetWidget() && web_contents) {
 diff --git a/chrome/browser/ui/views/permissions/chip/chip_controller.cc b/chrome/browser/ui/views/permissions/chip/chip_controller.cc
 index d5e27691..223b7d39 100644
 --- a/chrome/browser/ui/views/permissions/chip/chip_controller.cc
@@ -14501,6 +14888,126 @@ index f141220b..2f2270104 100644
    matches_ = omnibox::MaybeCreateFallbackMatchesForSuggestInventory(
        this, client(), input,
        /*num_suggestions=*/omnibox::kDefaultFallbackNumSuggestions);
+diff --git a/components/payments/content/payment_request.cc b/components/payments/content/payment_request.cc
+index d7fc7fd..8596fc32 100644
+--- a/components/payments/content/payment_request.cc
++++ b/components/payments/content/payment_request.cc
+@@ -193,6 +193,12 @@
+     return;
+   }
+ 
++  if (!web_contents() || web_contents()->WasDiscarded()) {
++    RecordFirstAbortReason(JourneyLogger::ABORT_REASON_OTHER);
++    ResetAndDeleteThis();
++    return;
++  }
++
+   journey_logger_.RecordCheckoutStep(
+       JourneyLogger::CheckoutFunnelStep::kInitiated);
+   content::RenderFrameHost* rfh = delegate_->GetRenderFrameHost();
+@@ -967,8 +973,16 @@
+   // apps request a CVC, so they are always interactive at this point. A payment
+   // handler may elect to be non-interactive by not showing a confirmation page
+   // to the user.
+-  if (delegate_->IsInteractive())
++  if (delegate_->IsInteractive()) {
++    // ShowProcessingSpinner() can synchronously change view visibility and
++    // trigger re-entrant teardown of the document or WebContents, deleting
++    // `this`.
++    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+     delegate_->ShowProcessingSpinner();
++    if (!weak_this) {
++      return;
++    }
++  }
+ 
+   client_->OnPaymentResponse(std::move(response));
+ }
+@@ -1124,6 +1138,21 @@
+                              : JourneyLogger::ABORT_REASON_MERCHANT_NAVIGATION);
+ }
+ 
++void PaymentRequest::WasDiscarded() {
++  // WebContentsImpl::Discard() notifies observers even when
++  // FrameTree::Discard() declines the discard (e.g., pending-commit
++  // navigation), leaving WebContents::WasDiscarded() false.
++  if (!web_contents() || !web_contents()->WasDiscarded()) {
++    return;
++  }
++  // Under kWebContentsDiscard, discarding a tab preserves the RenderFrameHost
++  // and its DocumentServices until the next reload. Tear down the
++  // PaymentRequest immediately so it and its dialog cannot outlive the
++  // discarded document.
++  RecordFirstAbortReason(JourneyLogger::ABORT_REASON_OTHER);
++  ResetAndDeleteThis();
++}
++
+ void PaymentRequest::WillBeDestroyed(
+     content::DocumentServiceDestructionReason reason) {
+   switch (reason) {
+diff --git a/components/payments/content/payment_request.h b/components/payments/content/payment_request.h
+index 6eb338d..f268106 100644
+--- a/components/payments/content/payment_request.h
++++ b/components/payments/content/payment_request.h
+@@ -47,7 +47,8 @@
+ // been used to track the lifetime of the RenderFrameHost, which is now done by
+ // DocumentService. Instead, the WebContentsObserver is used to watch for
+ // navigations that would destroy this object's document _in the future_ in
+-// order to record metrics.
++// order to record metrics, and for WebContents discard (which under
++// kWebContentsDiscard preserves the RenderFrameHost until reload).
+ class PaymentRequest : public content::DocumentService<mojom::PaymentRequest>,
+                        public PaymentHandlerHost::Delegate,
+                        public PaymentRequestSpec::Observer,
+@@ -111,6 +112,7 @@
+   // WebContentsObserver:
+   void ReadyToCommitNavigation(
+       content::NavigationHandle* navigation_handle) override;
++  void WasDiscarded() override;
+ 
+   // PaymentRequestState::Delegate:
+   void OnPaymentResponseAvailable(mojom::PaymentResponsePtr response) override;
+diff --git a/components/payments/content/service_worker_payment_app.cc b/components/payments/content/service_worker_payment_app.cc
+index a0f48dd2..ab057fa 100644
+--- a/components/payments/content/service_worker_payment_app.cc
++++ b/components/payments/content/service_worker_payment_app.cc
+@@ -384,14 +384,19 @@
+ 
+ void ServiceWorkerPaymentApp::OnPaymentAppResponse(
+     mojom::PaymentHandlerResponsePtr response) {
+-  if (!delegate_)
++  // Clear `delegate_` before notifying it, since the callback may
++  // synchronously destroy `this` (via PaymentRequest teardown).
++  base::WeakPtr<PaymentApp::Delegate> delegate =
++      std::exchange(delegate_, nullptr);
++  if (!delegate) {
+     return;
++  }
+ 
+   if (response->response_type ==
+       mojom::PaymentEventResponseType::PAYMENT_EVENT_SUCCESS) {
+     DCHECK(!response->method_name.empty());
+     DCHECK(!response->stringified_details.empty());
+-    delegate_->OnInstrumentDetailsReady(
++    delegate->OnInstrumentDetailsReady(
+         response->method_name, response->stringified_details,
+         PayerData(response->payer_name.value_or(""),
+                   response->payer_email.value_or(""),
+@@ -406,13 +411,11 @@
+     DCHECK(response->payer_phone.value_or("").empty());
+     DCHECK(!response->shipping_address);
+     DCHECK(response->shipping_option.value_or("").empty());
+-    delegate_->OnInstrumentDetailsError(
++    delegate->OnInstrumentDetailsError(
+         response->response_type,
+         std::string(ConvertPaymentEventResponseTypeToErrorString(
+             response->response_type)));
+   }
+-
+-  delegate_ = nullptr;
+ }
+ 
+ bool ServiceWorkerPaymentApp::IsCompleteForPayment() const {
 diff --git a/components/payments/core/features.cc b/components/payments/core/features.cc
 index 1545507..f936d2ed 100644
 --- a/components/payments/core/features.cc
