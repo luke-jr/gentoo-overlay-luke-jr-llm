@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-2f23082ddb9fe2b3c15add7dd1857de076943801 (refs/branch-heads/8154@{#2213}), for the
+5a346c5317d113287455e5356b5a6a60faae76c9 (refs/branch-heads/8154@{#2215}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2213}.
+8154@{#2215}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..2f23082ddb9f and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..5a346c5317d1 and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), third_party/devtools-frontend/src 3d48567555b6..c9c1d13c34cf (under
 third_party/devtools-frontend/src/), third_party/libvpx/source/libvpx
@@ -184,6 +184,7 @@ Commits contributing to it (oldest first):
   c02e7276ac07 Roll commits from side projects in M159 (V8 74656318331f..393b8d365ca1, 8154@{#2194})
   5e3d13dc537b 🌺 [M159] [Content] Use real time in NavigationURLLoaderImplTest (8154@{#2198})
   2f23082ddb9f [M159] Prerender: Start pending prerenders asynchronously on visibility change (8154@{#2213})
+  5a346c5317d1 [M159] [Blink] Avoid ICU `u_memcasecmp` on strings with unpaired surrogates (8154@{#2215})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -229,7 +230,7 @@ Dependency commits of those rolls that touch kept files:
   393b8d365ca1 Version 15.9.128.48 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at 2f23082ddb9f (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
+version at 5a346c5317d1 (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
 c9c1d13c34cf) (or third_party/libvpx/source/libvpx's 6f89cfbcc99f) (or Skia's 220d4fc2d73c)
 (or V8's 393b8d365ca1).
 
@@ -18941,6 +18942,75 @@ index 9ee8f83..a18724c 100644
        // https://issues.chromium.org/issues/40502558
        name: "SelectionRemoveRangeNotFoundError",
        status: "stable",
+diff --git a/third_party/blink/renderer/platform/wtf/text/string_impl.cc b/third_party/blink/renderer/platform/wtf/text/string_impl.cc
+index dce7bcb..326af0f 100644
+--- a/third_party/blink/renderer/platform/wtf/text/string_impl.cc
++++ b/third_party/blink/renderer/platform/wtf/text/string_impl.cc
+@@ -26,11 +26,13 @@
+ #include "third_party/blink/renderer/platform/wtf/text/string_impl.h"
+ 
+ #include <hwy/highway.h>
++#include <unicode/uvernum.h>
+ 
+ #include <algorithm>
+ #include <memory>
+ 
+ #include "base/compiler_specific.h"
++#include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/i18n/string_search.h"
+ #include "base/numerics/safe_conversions.h"
+@@ -60,6 +62,38 @@
+ 
+ namespace {
+ 
++#if U_ICU_VERSION_MAJOR_NUM > 78 ||   \
++    (U_ICU_VERSION_MAJOR_NUM == 78 && \
++     (U_ICU_VERSION_MINOR_NUM > 2 ||  \
++      (U_ICU_VERSION_MINOR_NUM == 2 && U_ICU_VERSION_PATCHLEVEL_NUM > 0)))
++#error \
++    "ICU has been updated past 78.2.0. Check if ICU-23485 (_cmpFold " \
++    "surrogate rewind) is fixed; if so, remove the "                  \
++    "DeprecatedEqualIgnoringCase unpaired-surrogate workaround "      \
++    "(crbug.com/590586874), otherwise update this version check."
++#endif
++
++// Workaround for ICU-23485 (crbug.com/590586874): avoid calling ICU
++// `u_memcasecmp` (`_cmpFold`) when either string contains an unpaired
++// surrogate.
++BASE_FEATURE(kDeprecatedEqualIgnoringCaseAvoidUnpairedSurrogate,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
++bool HasUnpairedSurrogate(base::span<const UChar> chars) {
++  for (size_t i = 0; i < chars.size(); ++i) {
++    const UChar c = chars[i];
++    if (U16_IS_SURROGATE(c)) {
++      if (U16_IS_SURROGATE_LEAD(c) && i + 1 < chars.size() &&
++          U16_IS_TRAIL(chars[i + 1])) {
++        ++i;
++      } else {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
+ struct SameSizeAsStringImpl {
+ #if DCHECK_IS_ON()
+   wtf_size_t ref_count_change_count;
+@@ -968,6 +1002,11 @@
+   if (a.data() == b.data()) {
+     return true;
+   }
++  if ((HasUnpairedSurrogate(a) || HasUnpairedSurrogate(b)) &&
++      base::FeatureList::IsEnabled(
++          kDeprecatedEqualIgnoringCaseAvoidUnpairedSurrogate)) {
++    return a == b;
++  }
+   return !unicode::Umemcasecmp(a.data(), b.data(),
+                                base::checked_cast<int>(length));
+ }
 diff --git a/third_party/lens_server_proto/search_communication.proto b/third_party/lens_server_proto/search_communication.proto
 index ea68ef7..1edac2f 100644
 --- a/third_party/lens_server_proto/search_communication.proto
