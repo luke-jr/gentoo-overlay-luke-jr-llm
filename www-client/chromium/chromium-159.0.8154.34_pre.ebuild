@@ -8,6 +8,8 @@ EAPI=8
 # the patches and fixes it applies.
 
 GN_MIN_VER=0.2616
+# gn 0.2658 and later reject these BUILD.gn files (see GN_BELOW_VER in the eclass).
+GN_BELOW_VER=0.2658
 # chromium-tools/get-chromium-toolchain-strings.py (or just use Chromicler)
 # Node for M145+ should be 24.12.0 but that's not packaged in Gentoo yet. See #969145
 TEST_FONT="9c07d19d9c5ee1ff94f717e6fb17e0c8c354e6f9"
