@@ -22,7 +22,8 @@ masked) keeps the previous set and its packages.
 
 1. LLVM 22 or 23: `llvm-core/{llvm,clang,lld}:22` and `llvm-runtimes/compiler-rt-sanitizers:22[cfi]` (for
    `USE=official`), or the same at slot 23. Set `www-client/chromium LLVM_SLOT: -* 22` (or 23).
-2. A Rust built with that LLVM: `dev-lang/rust:1.98.1` for LLVM 22, `:1.99.0` or `:1.99.1` for LLVM 23, with `USE="rustc-dev rustfmt"` (rustfmt is on by default).
+2. A Rust built with that LLVM: `dev-lang/rust:1.98.1` for LLVM 22, `:1.99.0`, `:1.99.1` or `:1.100.0`
+   (`~amd64` in `::gentoo`; see below) for LLVM 23, with `USE="rustc-dev rustfmt"` (rustfmt is on by default).
    `rustc-dev` (`::gentoo` since 2026-11-08) installs the `rustc-dev` component, which Crubit
    builds against; `USE=dist` works too (older `::gentoo`: the component is then only in the
    dist tarball, which Crubit's ebuild unpacks). It must match *this* Rust build: it uses its
@@ -44,7 +45,22 @@ masked) keeps the previous set and its packages.
    overlay's `profiles/package.mask`, which masks versions with known unfixed vulnerabilities.
    If you added one while `::gentoo` masked every version, remove it after syncing `::gentoo`.
    `LLVM_COMPAT` is 22 and 23. The `dev-util/crubit` build must be for your Rust's version
-   (`crubit-1.98.1_*`, `crubit-1.99.0_*` or `crubit-1.99.1_*`), from the Crubit date your Chromium uses.
+   (`crubit-1.98.1_*`, `crubit-1.99.0_*`, `crubit-1.99.1_*` or `crubit-1.100.0_*`), from the Crubit date
+   your Chromium uses.
+   Building `dev-lang/rust-1.100.0` from a `dev-lang/rust:1.99.*` with `USE=rustc-dev` fails
+   ("failed to select a version for the requirement `object = \"^0.38.1\"`"): Rust's bootstrap
+   links `lib/rustlib/rustc-src/rust` in its stage 0 sysroot to the source tree, then copies the
+   old Rust's `lib/` (with its `rustc-src` component) into that sysroot, through the link, over
+   1.100's sources. It skips the same link for `rust-src` at stage 0; this user patch, as
+   `/etc/portage/patches/dev-lang/rust-1.100.0/bootstrap-no-stage0-rustc-src-link.patch`, does
+   so for `rustc-src` too (tested: 1.100.0 then builds, and Chromium 160 with it):
+   ```diff
+   --- a/src/bootstrap/src/core/build_steps/compile.rs
+   +++ b/src/bootstrap/src/core/build_steps/compile.rs
+   @@ -2057 +2057 @@
+   -        if !builder.download_rustc() {
+   +        if compiler.stage != 0 && !builder.download_rustc() {
+   ```
 4. `=dev-python/clang-<LLVM slot>*`, pulled in automatically, used by V8's build-time
    header parser ("metagen").
 
