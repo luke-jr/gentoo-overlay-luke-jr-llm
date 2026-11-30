@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-61b1805a97fd2d28e4603253feebd390ce7b01d3 (refs/branch-heads/8154@{#2233}), for the
+91a469f844dac879cd7d034acc581e204f50e289 (refs/branch-heads/8154@{#2234}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2233}.
+8154@{#2234}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..61b1805a97fd and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..91a469f844da and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), third_party/devtools-frontend/src 3d48567555b6..c9c1d13c34cf (under
 third_party/devtools-frontend/src/), third_party/libvpx/source/libvpx
@@ -187,6 +187,7 @@ Commits contributing to it (oldest first):
   5a346c5317d1 [M159] [Blink] Avoid ICU `u_memcasecmp` on strings with unpaired surrogates (8154@{#2215})
   670476c4ee7c [M159] [fonts] Retrieve text intercepts in a single pass (8154@{#2224})
   61b1805a97fd [M159] [EncodedTransform] Bind disconnect callbacks directly to broker (8154@{#2233})
+  91a469f844da [M159] Protect in-flight BFCache restores from cache-size pruning (8154@{#2234})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -232,7 +233,7 @@ Dependency commits of those rolls that touch kept files:
   393b8d365ca1 Version 15.9.128.48 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at 61b1805a97fd (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
+version at 91a469f844da (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
 c9c1d13c34cf) (or third_party/libvpx/source/libvpx's 6f89cfbcc99f) (or Skia's 220d4fc2d73c)
 (or V8's 393b8d365ca1).
 
@@ -14008,6 +14009,45 @@ index 186242fc..e1ddfaef 100644
    }
  
    void AddDirectoryEntry(const content::PathInfo& path_info) {
+diff --git a/content/browser/back_forward_cache/back_forward_cache_impl.cc b/content/browser/back_forward_cache/back_forward_cache_impl.cc
+index 10d8f49b..aa25cb4 100644
+--- a/content/browser/back_forward_cache/back_forward_cache_impl.cc
++++ b/content/browser/back_forward_cache/back_forward_cache_impl.cc
+@@ -1475,6 +1475,13 @@
+   using NotRestoredReason = BackForwardCacheMetrics::NotRestoredReason;
+   using Level = BackForwardCachePrioritizedEntryExperimentLevel;
+ 
++  NavigationRequest* in_flight_request =
++      web_contents_->GetPrimaryFrameTree().root()->navigation_request();
++  RenderFrameHostImpl* restoring_rfh =
++      in_flight_request
++          ? in_flight_request->GetRenderFrameHostRestoredFromBackForwardCache()
++          : nullptr;
++
+   size_t count = 0;
+   bool did_evict_any_entry = false;
+   auto prioritized_level = GetBackForwardCachePrioritizedEntryExperimentLevel();
+@@ -1496,6 +1503,11 @@
+     if (rfh->is_evicted_from_back_forward_cache()) {
+       continue;
+     }
++    // Skip the entry if an in-flight navigation is currently restoring it, so
++    // cache-size pruning never cancels or restarts an active BFCache restore.
++    if (rfh == restoring_rfh) {
++      continue;
++    }
+     // Skip the entry if it doesn't have foregrounded progress and the eviction
+     // is against foreground limit.
+     if (reason == NotRestoredReason::kForegroundCacheLimit &&
+@@ -1534,6 +1546,8 @@
+   if (
+       // the prioritized entry is set
+       prioritized_entry_ != entries_.end() &&
++      // it is not currently being restored by an in-flight navigation
++      prioritized_entry_->get()->render_frame_host() != restoring_rfh &&
+       // the cache limit is 0 (e.g. due to critical memory pressure)
+       limit == 0 &&
+       // the level is `prioritize-unless-should-clear-all-and-no-eviction`
 diff --git a/content/browser/file_system_access/features.cc b/content/browser/file_system_access/features.cc
 index e02e0eb..d660953 100644
 --- a/content/browser/file_system_access/features.cc
