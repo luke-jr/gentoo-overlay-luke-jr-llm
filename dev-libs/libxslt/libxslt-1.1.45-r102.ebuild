@@ -6,8 +6,9 @@ EAPI=8
 # ::gentoo's dev-libs/libxslt-1.1.45-r1 plus fixes Chromium carries for its bundled libxslt
 # (third_party/libxslt/chromium/*.patch; files/libxslt-1.1.45-chromium-*.patch here), which
 # upstream libxslt and ::gentoo don't have: Chromium's ebuilds use the system's libxslt, and
-# a page can run XSLT. -r101: above ::gentoo's revisions of 1.1.45 (follow them here when
-# there are any), below its next version. Drop each patch once ::gentoo's libxslt has it.
+# a page can run XSLT. -r10x (-r100 and up): above ::gentoo's revisions of 1.1.45 (follow
+# them here when there are any), below its next version. Drop each patch once ::gentoo's
+# libxslt has it.
 
 PYTHON_COMPAT=( python3_{12..14} )
 inherit python-r1 multilib-minimal
@@ -47,6 +48,7 @@ MULTILIB_WRAPPED_HEADERS=(
 )
 
 PATCHES=(
+	"${FILESDIR}"/${PN}-1.1.45-chromium-0004-Use-a-dedicated-node-type-to-maintain-the-list-of-ca.patch
 	"${FILESDIR}"/${PN}-1.1.45-chromium-0005-Verify-dictionary-ownership-before-aliasing-attribut.patch
 	"${FILESDIR}"/${PN}-1.1.45-chromium-0006-Fix-type-confusion-in-xsltParseTemplateContent.patch
 	"${FILESDIR}"/${PN}-1.1.45-chromium-0007-Return-an-empty-node-set-from-document-function-with-invalid-uri.patch
