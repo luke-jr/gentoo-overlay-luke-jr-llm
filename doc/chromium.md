@@ -37,7 +37,8 @@ masked) keeps the previous set and its packages.
    `dev-util/chromium-node-modules:160 **`, `dev-util/chromium-rust-crates:160 **`,
    `dev-util/chromium-icu4x-datagen:160 **` and the `dev-util/crubit` build for your Rust, e.g.
    `=dev-util/crubit-1.98.1_p20261124 **`; `emerge`
-   names any it is missing). Don't unmask `www-client/chromium`: since
+   names any it is missing; gn is one slot and 158/159 can't use 160's gn, so building one of them
+   swaps gn back to 0.2616). Don't unmask `www-client/chromium`: since
    2026-11-05 (bug #982204), `::gentoo`'s `profiles/package.mask` masks only
    `<www-client/chromium-151.0.7922.169-r1`, and an unmask entry would also override the
    overlay's `profiles/package.mask`, which masks versions with known unfixed vulnerabilities.
