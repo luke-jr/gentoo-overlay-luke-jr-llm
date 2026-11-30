@@ -47,7 +47,14 @@ MULTILIB_WRAPPED_HEADERS=(
 )
 
 PATCHES=(
+	"${FILESDIR}"/${PN}-1.1.45-chromium-0005-Verify-dictionary-ownership-before-aliasing-attribut.patch
+	"${FILESDIR}"/${PN}-1.1.45-chromium-0006-Fix-type-confusion-in-xsltParseTemplateContent.patch
+	"${FILESDIR}"/${PN}-1.1.45-chromium-0007-Return-an-empty-node-set-from-document-function-with-invalid-uri.patch
+	# (= Chromium's 0008)
 	"${FILESDIR}"/${PN}-1.1.45-CVE-2026-125350.patch
+	"${FILESDIR}"/${PN}-1.1.45-chromium-0009-Fix-key-pattern-parsing-and-validate-node-document-i.patch
+	"${FILESDIR}"/${PN}-1.1.45-chromium-0010-Check-element-node-type-in-xsltLoadStylesheetPI.patch
+	"${FILESDIR}"/${PN}-1.1.45-chromium-0011-Check-allocation-failure-in-xsltAddTextString.patch
 	"${FILESDIR}"/${PN}-1.1.45-chromium-0012-Traverse-xslt-data-structures-better-when-normalizin.patch
 )
 
