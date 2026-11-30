@@ -61,6 +61,10 @@ masked) keeps the previous set and its packages.
    -        if !builder.download_rustc() {
    +        if compiler.stage != 0 && !builder.download_rustc() {
    ```
+   Or, without the patch, remove the old Rust's copy of the sources before building 1.100.0, e.g.
+   `rm -r /usr/lib/rust/1.99.1/lib/rustlib/rustc-src` (`USE=rustc-dev` installs it; Crubit doesn't
+   use it, only the `rustc-dev` libraries beside it, so the old Rust's Crubit builds keep working; re-emerging that
+   Rust puts it back). Tested with 1.99.0's: 1.100.0 then builds and installs its own sources.
 4. `=dev-python/clang-<LLVM slot>*`, pulled in automatically, used by V8's build-time
    header parser ("metagen").
 
