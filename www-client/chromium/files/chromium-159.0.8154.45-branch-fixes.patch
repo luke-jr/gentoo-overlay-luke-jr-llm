@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-6ebad4d06c83224039792630d12f98bb3fda9748 (refs/branch-heads/8154@{#2266}), for the
+a2b20806556053f7c5b5f819d3a3748036d4fe07 (refs/branch-heads/8154@{#2269}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2262}.
+8154@{#2269}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..6ebad4d06c83 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..a2b208065560 and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), third_party/devtools-frontend/src 3d48567555b6..c9c1d13c34cf (under
 third_party/devtools-frontend/src/), third_party/libvpx/source/libvpx
@@ -196,6 +196,9 @@ Commits contributing to it (oldest first):
   b800c14e9d89 [M159] Ignore BeginNavigation and other events on speculative RFHs (8154@{#2248})
   35d404720965 Roll commits from side projects in M159 (V8 3b4c70c0b8a7..f2f87d7723b0, 8154@{#2256})
   72ef1a55f5fe [M159] [a11y] Validate new root node state in AXTree::Unserialize (8154@{#2262})
+  5771c60fbc47 [M159] Reject opaque origins in Direct Sockets and BindCacheStorage (8154@{#2267})
+  2c22a8ed4c98 [M159] Use opaque origin and StorageKey for CSP-sandboxed DedicatedWorkers (8154@{#2268})
+  a2b208065560 [IWA] Don't crash on unknown update manifest address space (8154@{#2269})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -249,7 +252,7 @@ Dependency commits of those rolls that touch kept files:
   f2f87d7723b0 Version 15.9.128.52 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at 6ebad4d06c83 (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
+version at a2b208065560 (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
 c9c1d13c34cf) (or third_party/libvpx/source/libvpx's 6f89cfbcc99f) (or Skia's 220d4fc2d73c)
 (or V8's f2f87d7723b0).
 
@@ -12936,6 +12939,70 @@ index 6469b73a..71178d83 100644
        scope(scope),
        theme_color(theme_color),
        user_display_mode(user_display_mode),
+diff --git a/chrome/browser/web_applications/isolated_web_apps/update_manifest/update_manifest_fetcher.cc b/chrome/browser/web_applications/isolated_web_apps/update_manifest/update_manifest_fetcher.cc
+index 66b6767..2efe4faa 100644
+--- a/chrome/browser/web_applications/isolated_web_apps/update_manifest/update_manifest_fetcher.cc
++++ b/chrome/browser/web_applications/isolated_web_apps/update_manifest/update_manifest_fetcher.cc
+@@ -9,7 +9,6 @@
+ #include <string>
+ #include <string_view>
+ 
+-#include "base/check_is_test.h"
+ #include "base/functional/callback.h"
+ #include "base/json/json_reader.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -173,11 +172,13 @@
+   simple_url_loader_->DownloadToString(
+       url_loader_factory_.get(),
+       base::BindOnce(&UpdateManifestFetcher::OnUpdateManifestDownloaded,
+-                     weak_factory_.GetWeakPtr()),
++                     weak_factory_.GetWeakPtr(),
++                     client_security_state_address_space),
+       kMaxUpdateManifestLength);
+ }
+ 
+ void UpdateManifestFetcher::OnUpdateManifestDownloaded(
++    network::mojom::IPAddressSpace client_security_state_address_space,
+     std::optional<std::string> update_manifest_content) {
+   if (report_histogram_manifest_result_) {
+     int error_or_http_response_code_ = 0;
+@@ -208,11 +209,21 @@
+       simple_url_loader_->ResponseInfo()
+           ? simple_url_loader_->ResponseInfo()->response_address_space
+           : network::mojom::IPAddressSpace::kUnknown;
++  // The network service reports kUnknown when the response came through a
++  // proxy (or the remote endpoint is otherwise unknown). Fall back to
++  // classifying the final URL (hostnames are treated as public), but never let
++  // the result be less public than the address space of the initial request,
++  // so that a redirect to a private URL can't escalate privileges.
+   if (manifest_address_space == network::mojom::IPAddressSpace::kUnknown) {
+-    CHECK_IS_TEST();
+-    manifest_address_space =
++    network::mojom::IPAddressSpace initial_address_space =
++        client_security_state_address_space ==
++                network::mojom::IPAddressSpace::kUnknown
++            ? network::mojom::IPAddressSpace::kPublic
++            : client_security_state_address_space;
++    manifest_address_space = std::max(
+         network::GetAddressSpaceFromUrl(simple_url_loader_->GetFinalURL())
+-            .value_or(network::mojom::IPAddressSpace::kPublic);
++            .value_or(network::mojom::IPAddressSpace::kPublic),
++        initial_address_space, network::IsLessPublicAddressSpace);
+   }
+ 
+   simple_url_loader_.reset();
+diff --git a/chrome/browser/web_applications/isolated_web_apps/update_manifest/update_manifest_fetcher.h b/chrome/browser/web_applications/isolated_web_apps/update_manifest/update_manifest_fetcher.h
+index a00d4258..3be6b2ea 100644
+--- a/chrome/browser/web_applications/isolated_web_apps/update_manifest/update_manifest_fetcher.h
++++ b/chrome/browser/web_applications/isolated_web_apps/update_manifest/update_manifest_fetcher.h
+@@ -76,6 +76,7 @@
+       network::mojom::IPAddressSpace client_security_state_address_space);
+ 
+   void OnUpdateManifestDownloaded(
++      network::mojom::IPAddressSpace client_security_state_address_space,
+       std::optional<std::string> update_manifest_content);
+ 
+   void ParseUpdateManifest(
 diff --git a/chrome/browser/web_applications/web_app.cc b/chrome/browser/web_applications/web_app.cc
 index 7a5f872..f9cb89fb 100644
 --- a/chrome/browser/web_applications/web_app.cc
@@ -15889,6 +15956,23 @@ index 993e59d..28e0b7b1 100644
        if (opener_rfhi->IsInactiveAndDisallowActivation(
                DisallowActivationReasonId::kDidChangeOpener) ||
            opener_rfhi != opener_rfhi->frame_tree_node()->current_frame_host() ||
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index ca7a5e6f..03bdfa5 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -2374,6 +2374,12 @@
+     const storage::BucketLocator& bucket_locator,
+     mojo::PendingReceiver<blink::mojom::CacheStorage> receiver) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M152);
++  if (bucket_locator.storage_key.origin().opaque()) {
++    // Opaque origins aren't valid for CacheStorage access (and serializing an
++    // opaque StorageKey in QuotaDatabase hits a DCHECK), so drop the receiver
++    // matching BindIndexedDB() below.
++    return;
++  }
+ 
+   storage_partition_impl_->GetCacheStorageControl()->AddReceiver(
+       cross_origin_embedder_policy, std::move(coep_reporter_remote),
 diff --git a/content/browser/renderer_host/unbounded_surface_window_aura.cc b/content/browser/renderer_host/unbounded_surface_window_aura.cc
 index c45ad40..f15a109 100644
 --- a/content/browser/renderer_host/unbounded_surface_window_aura.cc
@@ -15980,6 +16064,425 @@ index 5ea7280..47f5dc4a 100644
      scoped_refptr<ServiceWorkerRegistration> registration =
          context_->GetLiveRegistration(registration_id());
      if (registration) {
+diff --git a/content/browser/worker_host/dedicated_worker_host.cc b/content/browser/worker_host/dedicated_worker_host.cc
+index 92b8572..f6645cc 100644
+--- a/content/browser/worker_host/dedicated_worker_host.cc
++++ b/content/browser/worker_host/dedicated_worker_host.cc
+@@ -57,6 +57,7 @@
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ #include "mojo/public/cpp/system/message_pipe.h"
+ #include "net/base/isolation_info.h"
++#include "net/cookies/cookie_setting_override.h"
+ #include "net/storage_access_api/status.h"
+ #include "services/metrics/public/cpp/ukm_source_id.h"
+ #include "services/network/public/cpp/cross_origin_embedder_policy.h"
+@@ -133,6 +134,11 @@
+   // TODO(https://crbug.com/11990077): Once we add more stuff to
+   // `blink::StorageKey`, DCHECK that `storage_key` is consistent with
+   // `isolation_info_` here (i.e. their origin and top frame origin match).
++  if (base::FeatureList::IsEnabled(
++          blink::features::kCSPSandboxedWorkerOpaqueOrigin) &&
++      worker_storage_key_.origin().opaque()) {
++    UpdateIsolationInfoAndStorageAccessForOpaqueOrigin();
++  }
+ 
+   scoped_process_host_observation_.Observe(worker_process_host_.get());
+ 
+@@ -561,6 +567,29 @@
+   worker_client_security_state_->document_isolation_policy =
+       creator_client_security_state_->document_isolation_policy;
+ 
++  policy_container_host_ = base::MakeRefCounted<PolicyContainerHost>(
++      std::move(result->policy_container_policies));
++
++  // A worker sandboxed without `allow-same-origin` has an opaque origin. Update
++  // the browser-side worker storage key, renderer origin, isolation info, and
++  // storage access status to match the opaque origin before creating reporters
++  // and subresource loader factories.
++  const bool is_csp_sandboxed =
++      IsSandboxedToOpaqueOrigin(policy_container_host_->policies());
++  const bool had_initial_opaque_storage_key =
++      worker_storage_key_.origin().opaque();
++  bool did_update_storage_key_for_csp_sandbox = false;
++  if (is_csp_sandboxed &&
++      base::FeatureList::IsEnabled(
++          blink::features::kCSPSandboxedWorkerOpaqueOrigin)) {
++    if (!had_initial_opaque_storage_key) {
++      worker_storage_key_ = DeriveOpaqueStorageKey(worker_storage_key_);
++      renderer_origin_ = worker_storage_key_.origin();
++      did_update_storage_key_for_csp_sandbox = true;
++    }
++    UpdateIsolationInfoAndStorageAccessForOpaqueOrigin();
++  }
++
+   auto* storage_partition = GetStoragePartitionImpl();
+ 
+   // Create a COEP reporter with worker's policy.
+@@ -605,8 +634,10 @@
+     ObserveNetworkServiceCrash(GetStoragePartitionImpl());
+   }
+ 
+-  policy_container_host_ = base::MakeRefCounted<PolicyContainerHost>(
+-      std::move(result->policy_container_policies));
++  if (did_update_storage_key_for_csp_sandbox) {
++    result->subresource_loader_factories =
++        CreateSubresourceLoaderFactoryBundle(ancestor_render_frame_host);
++  }
+ 
+   // Set up the default network loader factory.
+   bool bypass_redirect_checks = false;
+@@ -621,19 +652,17 @@
+   // the CacheStorageSideDataWriter for its precursor origin's CacheStorage
+   // entry. This is a security fix with no web-observable behavior and is not
+   // behind a kill switch.
+-  const bool is_csp_sandboxed =
+-      IsSandboxedToOpaqueOrigin(policy_container_host_->policies());
+-  const bool has_opaque_storage_key = worker_storage_key_.origin().opaque();
+-  if (is_csp_sandboxed || has_opaque_storage_key) {
++  if ((is_csp_sandboxed || worker_storage_key_.origin().opaque()) &&
++      result->main_script_load_params->response_head) {
+     result->main_script_load_params->response_head
+         ->cache_storage_side_data_writer.reset();
+   }
+   // An opaque-origin worker is not eligible to use service workers (mirroring
+-  // `NavigationRequest::CommitNavigation()`). For an opaque StorageKey the
+-  // interceptor never created a ServiceWorkerClient, so dropping the handle is
+-  // unconditional; only the CSP-sandbox-derived drop is web-observable and
+-  // guarded by the kill switch.
+-  if (has_opaque_storage_key ||
++  // `NavigationRequest::CommitNavigation()`). For a worker that already had an
++  // opaque StorageKey before script load, the interceptor never created a
++  // ServiceWorkerClient, so dropping the handle is unconditional; only the
++  // CSP-sandbox-derived drop is web-observable and guarded by the kill switch.
++  if (had_initial_opaque_storage_key ||
+       (is_csp_sandboxed &&
+        base::FeatureList::IsEnabled(
+            features::kServiceWorkerDropHandleForCSPSandboxedWorker))) {
+@@ -672,7 +701,10 @@
+       std::move(controller),
+       BindAndPassRemoteForBackForwardCacheControllerHost(),
+       policy_container_host_->CreatePolicyContainerForBlink(),
+-      std::move(coep_reporting_observer), std::move(dip_reporting_observer));
++      std::move(coep_reporting_observer), std::move(dip_reporting_observer),
++      did_update_storage_key_for_csp_sandbox
++          ? std::make_optional(renderer_origin_)
++          : std::nullopt);
+   if (auto service_worker_client = GetServiceWorkerClient()) {
+     service_worker_client->SetContainerReady();
+   }
+@@ -720,6 +752,28 @@
+     dip_reporter_->Clone(dip_reporter.InitWithNewPipeAndPassReceiver());
+   }
+ 
++  net::CookieSettingOverrides cookie_setting_overrides =
++      ancestor_render_frame_host->GetCookieSettingOverrides();
++  const bool is_opaque_worker =
++      base::FeatureList::IsEnabled(
++          blink::features::kCSPSandboxedWorkerOpaqueOrigin) &&
++      worker_storage_key_.origin().opaque();
++  if (is_opaque_worker) {
++    if (storage_access_api_status_ == net::StorageAccessApiStatus::kNone) {
++      cookie_setting_overrides.Remove(
++          net::CookieSettingOverride::kStorageAccessGrantEligible);
++      cookie_setting_overrides.Remove(
++          net::CookieSettingOverride::kStorageAccessGrantEligibleViaHeader);
++    }
++    if (!policy_container_host_ ||
++        (policy_container_host_->policies().sandbox_flags &
++         network::mojom::WebSandboxFlags::kAllowSameSiteNoneCookies) !=
++            network::mojom::WebSandboxFlags::kNone) {
++      cookie_setting_overrides.Remove(
++          net::CookieSettingOverride::kAllowSameSiteNoneCookiesInSandbox);
++    }
++  }
++
+   // Use the creator's origin for `factory_params` to allow the worker to
+   // perform fetches that use the "Outside Settings" origin as the initiator
+   // (e.g., static imports in module workers).
+@@ -739,13 +793,22 @@
+               ? network::mojom::TrustTokenOperationPolicyVerdict::
+                     kPotentiallyPermit
+               : network::mojom::TrustTokenOperationPolicyVerdict::kForbid,
+-          ancestor_render_frame_host->GetCookieSettingOverrides(),
+-          network_restrictions_id_,
++          cookie_setting_overrides, network_restrictions_id_,
+           /*renderer_accessible_http_cache_write_enabled=*/false,
+           "DedicatedWorkerHost::CreateNetworkFactoryForSubresources");
+   // Worker subresources are not outermost-main-frame requests even when their
+   // creator frame is outermost.
+   factory_params->is_outermost_main_frame = false;
++  if (is_opaque_worker) {
++    factory_params->require_cross_site_request_for_cookies = true;
++    if (policy_container_host_ &&
++        IsSandboxedToOpaqueOrigin(policy_container_host_->policies()) &&
++        !base::CommandLine::ForCurrentProcess()->HasSwitch(
++            switches::kDisableWebSecurity)) {
++      factory_params->disable_web_security = false;
++      factory_params->is_orb_enabled = true;
++    }
++  }
+ 
+   RenderFrameHost* frame = nullptr;
+   if (base::FeatureList::IsEnabled(
+@@ -824,10 +887,36 @@
+   return false;
+ }
+ 
++void DedicatedWorkerHost::UpdateIsolationInfoAndStorageAccessForOpaqueOrigin() {
++  CHECK(worker_storage_key_.origin().opaque());
++  if (!isolation_info_.IsEmpty()) {
++    isolation_info_ = net::IsolationInfo::Create(
++        net::IsolationInfo::RequestType::kOther,
++        *isolation_info_.top_frame_origin(), worker_storage_key_.origin(),
++        net::SiteForCookies(), isolation_info_.nonce(),
++        isolation_info_.GetNetworkIsolationPartition(),
++        isolation_info_.frame_ancestor_relation().has_value()
++            ? std::optional(
++                  net::IsolationInfo::FrameAncestorRelation::kCrossSite)
++            : std::nullopt);
++  }
++  storage_access_api_status_ = net::StorageAccessApiStatus::kNone;
++}
++
+ #if !BUILDFLAG(IS_ANDROID)
+ void DedicatedWorkerHost::CreateDirectSocketsService(
+     mojo::PendingReceiver<blink::mojom::DirectSocketsService> receiver) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
++  if (!worker_client_security_state_) {
++    return;
++  }
++  if (base::FeatureList::IsEnabled(
++          blink::features::kCSPSandboxedWorkerOpaqueOrigin) &&
++      GetWorkerStorageKey().origin().opaque()) {
++    broker_receiver_.ReportBadMessage(
++        "Direct Sockets is not allowed for opaque-origin dedicated workers.");
++    return;
++  }
+   RenderFrameHostImpl* ancestor_render_frame_host =
+       GetAncestorRenderFrameHost();
+   // The ancestor frame may have already been closed. In that case, the worker
+@@ -866,12 +955,19 @@
+     receiver.ResetWithReason(0, "The parent frame has already been gone.");
+     return;
+   }
++  if (!worker_client_security_state_) {
++    receiver.ResetWithReason(0, "The worker script has not loaded yet.");
++    return;
++  }
+   // TODO(crbug.com/379869738) Remove GetUnsafeValue.
+   mojo::MakeSelfOwnedReceiver(
+       std::make_unique<WebSocketConnectorImpl>(
+           ancestor_render_frame_host->GetGlobalId(), ancestor_document_,
+           GetWorkerStorageKey().origin(),
+-          ancestor_render_frame_host->GetIsolationInfoForSubresources(),
++          base::FeatureList::IsEnabled(
++              blink::features::kCSPSandboxedWorkerOpaqueOrigin)
++              ? isolation_info_
++              : ancestor_render_frame_host->GetIsolationInfoForSubresources(),
+           worker_client_security_state_->Clone(), storage_access_api_status_,
+           network_restrictions_id_, GetToken().value()),
+       std::move(receiver));
+@@ -888,6 +984,10 @@
+     receiver.ResetWithReason(0, "The parent frame has already been gone.");
+     return;
+   }
++  if (!worker_client_security_state_) {
++    receiver.ResetWithReason(0, "The worker script has not loaded yet.");
++    return;
++  }
+   mojo::MakeSelfOwnedReceiver(
+       std::make_unique<WebTransportConnectorImpl>(
+           worker_process_host_->GetDeprecatedID(),
+@@ -1165,21 +1265,10 @@
+   UpdateSubresourceLoaderFactories();
+ }
+ 
+-void DedicatedWorkerHost::UpdateSubresourceLoaderFactories() {
+-  // Ignore DevTools attempts to update loader factories before
+-  // the main script started loading.
+-  if (!subresource_loader_updater_.is_bound()) {
+-    return;
+-  }
+-
++std::unique_ptr<blink::PendingURLLoaderFactoryBundle>
++DedicatedWorkerHost::CreateSubresourceLoaderFactoryBundle(
++    RenderFrameHostImpl* ancestor_render_frame_host) {
+   auto* storage_partition_impl = GetStoragePartitionImpl();
+-
+-  RenderFrameHostImpl* ancestor_render_frame_host =
+-      GetAncestorRenderFrameHost();
+-  if (!ancestor_render_frame_host) {
+-    return;
+-  }
+-
+   // Get a storage domain.
+   auto partition_domain =
+       ancestor_render_frame_host->GetSiteInstance()->GetPartitionDomain(
+@@ -1193,14 +1282,31 @@
+       render_frame_host_id ? RenderFrameHostImpl::FromID(*render_frame_host_id)
+                            : nullptr;
+ 
++  return WorkerScriptFetcher::CreateFactoryBundle(
++      WorkerScriptFetcher::LoaderType::kSubResource,
++      worker_process_host_->GetDeprecatedID(), storage_partition_impl,
++      partition_domain, file_url_support_,
++      /*filesystem_url_support=*/true, creator_render_frame_host,
++      worker_storage_key_, network::mojom::RequestDestination::kWorker);
++}
++
++void DedicatedWorkerHost::UpdateSubresourceLoaderFactories() {
++  // Ignore DevTools attempts to update loader factories before
++  // the main script started loading.
++  if (!subresource_loader_updater_.is_bound()) {
++    return;
++  }
++
++  RenderFrameHostImpl* ancestor_render_frame_host =
++      GetAncestorRenderFrameHost();
++  if (!ancestor_render_frame_host) {
++    return;
++  }
++
+   // Recreate the default URLLoaderFactory.
+   std::unique_ptr<blink::PendingURLLoaderFactoryBundle>
+-      subresource_loader_factories = WorkerScriptFetcher::CreateFactoryBundle(
+-          WorkerScriptFetcher::LoaderType::kSubResource,
+-          worker_process_host_->GetDeprecatedID(), storage_partition_impl,
+-          partition_domain, file_url_support_,
+-          /*filesystem_url_support=*/true, creator_render_frame_host,
+-          worker_storage_key_, network::mojom::RequestDestination::kWorker);
++      subresource_loader_factories =
++          CreateSubresourceLoaderFactoryBundle(ancestor_render_frame_host);
+ 
+   bool bypass_redirect_checks = false;
+   subresource_loader_factories->pending_default_factory() =
+@@ -1269,6 +1375,9 @@
+ void DedicatedWorkerHost::BindCacheStorageInternal(
+     mojo::PendingReceiver<blink::mojom::CacheStorage> receiver,
+     const storage::BucketLocator& bucket_locator) {
++  if (!worker_client_security_state_) {
++    return;
++  }
+   mojo::PendingRemote<network::mojom::CrossOriginEmbedderPolicyReporter>
+       coep_reporter;
+   if (GetWorkerCoepReporter()) {
+diff --git a/content/browser/worker_host/dedicated_worker_host.h b/content/browser/worker_host/dedicated_worker_host.h
+index d135d662..8708b67 100644
+--- a/content/browser/worker_host/dedicated_worker_host.h
++++ b/content/browser/worker_host/dedicated_worker_host.h
+@@ -323,6 +323,12 @@
+   // Sets up the observer of network service crash.
+   void ObserveNetworkServiceCrash(StoragePartitionImpl* storage_partition_impl);
+ 
++  // Creates a PendingURLLoaderFactoryBundle for non-network subresource
++  // requests from this worker.
++  std::unique_ptr<blink::PendingURLLoaderFactoryBundle>
++  CreateSubresourceLoaderFactoryBundle(
++      RenderFrameHostImpl* ancestor_render_frame_host);
++
+   // Creates a network factory for subresource requests from this worker. The
+   // network factory is meant to be passed to the renderer.
+   mojo::PendingRemote<network::mojom::URLLoaderFactory>
+@@ -337,6 +343,8 @@
+   // Returns whether creator and worker's COEP values are compatible.
+   bool CheckCOEP();
+ 
++  void UpdateIsolationInfoAndStorageAccessForOpaqueOrigin();
++
+   base::WeakPtr<CrossOriginEmbedderPolicyReporter> GetWorkerCoepReporter();
+ 
+   // This outlives `this` as follows:
+@@ -371,11 +379,15 @@
+   // The storage key of this worker. This is used for storage partitioning and
+   // for retrieving the origin of this worker
+   // (https://html.spec.whatwg.org/C/#concept-settings-object-origin).
+-  const blink::StorageKey worker_storage_key_;
+-  // Opaque-origin StorageKey handed to nested workers when this worker is
+-  // CSP-sandboxed without `allow-same-origin`. Derived once so that sibling
+-  // nested workers share one opaque origin, like workers of a sandboxed
+-  // document.
++  // Updated to an opaque StorageKey in `DidStartScriptLoad()` if the worker
++  // script response includes a CSP sandbox directive without
++  // `allow-same-origin` (when `kCSPSandboxedWorkerOpaqueOrigin` is enabled).
++  blink::StorageKey worker_storage_key_;
++  // Fallback opaque-origin StorageKey handed to nested workers when this worker
++  // is CSP-sandboxed without `allow-same-origin` and `worker_storage_key_`
++  // remains non-opaque (e.g., when `kCSPSandboxedWorkerOpaqueOrigin` is
++  // disabled). Derived once so that sibling nested workers share one opaque
++  // origin, like workers of a sandboxed document.
+   std::optional<blink::StorageKey> nested_worker_storage_key_for_sandbox_;
+ 
+   // The origin used by this dedicated worker on the renderer side. This will
+@@ -383,11 +395,12 @@
+   // case of data: URL workers when the feature is disabled.
+   // TODO(crbug.com/40051700): Remove this when the feature is enabled by
+   // default.
+-  const url::Origin renderer_origin_;
++  url::Origin renderer_origin_;
+ 
+-  // The IsolationInfo associated with this worker. Same as that of the
+-  // frame or the worker that created this worker.
+-  const net::IsolationInfo isolation_info_;
++  // The IsolationInfo associated with this worker. Initialized from the frame
++  // or the worker that created this worker, and updated if this worker has an
++  // opaque origin.
++  net::IsolationInfo isolation_info_;
+ 
+   const base::UnguessableToken reporting_source_;
+ 
+diff --git a/content/browser/worker_host/worker_util.cc b/content/browser/worker_host/worker_util.cc
+index 3867aa55..ddfbe07 100644
+--- a/content/browser/worker_host/worker_util.cc
++++ b/content/browser/worker_host/worker_util.cc
+@@ -17,20 +17,22 @@
+ 
+ namespace content {
+ 
++blink::StorageKey DeriveOpaqueStorageKey(const blink::StorageKey& storage_key) {
++  url::Origin opaque_origin = storage_key.origin().DeriveNewOpaqueOrigin();
++  if (storage_key.nonce()) {
++    return blink::StorageKey::CreateWithNonce(opaque_origin,
++                                              storage_key.nonce().value());
++  }
++  return blink::StorageKey::Create(opaque_origin, storage_key.top_level_site(),
++                                   blink::mojom::AncestorChainBit::kCrossSite);
++}
++
+ blink::StorageKey CalculateWorkerStorageKey(
+     const GURL& script_url,
+     const blink::StorageKey& creator_storage_key,
+     bool is_opaque_origin_enabled) {
+   if (script_url.SchemeIs(url::kDataScheme) && is_opaque_origin_enabled) {
+-    url::Origin opaque_origin =
+-        creator_storage_key.origin().DeriveNewOpaqueOrigin();
+-    if (creator_storage_key.nonce()) {
+-      return blink::StorageKey::CreateWithNonce(
+-          opaque_origin, creator_storage_key.nonce().value());
+-    }
+-    return blink::StorageKey::Create(
+-        opaque_origin, creator_storage_key.top_level_site(),
+-        blink::mojom::AncestorChainBit::kCrossSite);
++    return DeriveOpaqueStorageKey(creator_storage_key);
+   }
+   return creator_storage_key;
+ }
+diff --git a/content/browser/worker_host/worker_util.h b/content/browser/worker_host/worker_util.h
+index d62f3d1..8b034ff 100644
+--- a/content/browser/worker_host/worker_util.h
++++ b/content/browser/worker_host/worker_util.h
+@@ -34,6 +34,12 @@
+     const blink::StorageKey& creator_storage_key,
+     bool is_opaque_origin_enabled);
+ 
++// Returns a new StorageKey with a unique opaque origin derived from
++// `storage_key`, preserving its precursor origin, top-level site, and nonce (if
++// any), and marking the ancestor chain bit as cross-site.
++CONTENT_EXPORT blink::StorageKey DeriveOpaqueStorageKey(
++    const blink::StorageKey& storage_key);
++
+ // Returns the origin that should be used by the worker on the renderer side.
+ // This will almost always be the same as the origin of `worker_storage_key`,
+ // except in the case of data: URL workers when the kDataUrlWorkerOpaqueOrigin
 diff --git a/content/public/browser/file_system_access_entry_factory.h b/content/public/browser/file_system_access_entry_factory.h
 index f207f839..69ccbfc 100644
 --- a/content/public/browser/file_system_access_entry_factory.h
@@ -16231,6 +16734,46 @@ index 21e3c5c..86d2bd1 100644
  class WebUIExtension {
   public:
    WebUIExtension() = delete;
+diff --git a/content/renderer/worker/dedicated_worker_host_factory_client.cc b/content/renderer/worker/dedicated_worker_host_factory_client.cc
+index a081471..42f19f9 100644
+--- a/content/renderer/worker/dedicated_worker_host_factory_client.cc
++++ b/content/renderer/worker/dedicated_worker_host_factory_client.cc
+@@ -122,7 +122,8 @@
+     mojo::PendingReceiver<blink::mojom::ReportingObserver>
+         coep_reporting_observer,
+     mojo::PendingReceiver<blink::mojom::ReportingObserver>
+-        dip_reporting_observer) {
++        dip_reporting_observer,
++    const std::optional<url::Origin>& updated_origin) {
+   DCHECK(main_script_load_params);
+   DCHECK(pending_subresource_loader_factory_bundle);
+ 
+@@ -166,7 +167,10 @@
+       std::move(worker_main_script_load_params),
+       std::move(back_forward_cache_controller_host),
+       ToWebPolicyContainer(std::move(policy_container)),
+-      std::move(coep_reporting_observer), std::move(dip_reporting_observer));
++      std::move(coep_reporting_observer), std::move(dip_reporting_observer),
++      updated_origin
++          ? std::make_optional<blink::WebSecurityOrigin>(*updated_origin)
++          : std::nullopt);
+ }
+ 
+ void DedicatedWorkerHostFactoryClient::OnScriptLoadStartFailed() {
+diff --git a/content/renderer/worker/dedicated_worker_host_factory_client.h b/content/renderer/worker/dedicated_worker_host_factory_client.h
+index 89679d2..c220a44 100644
+--- a/content/renderer/worker/dedicated_worker_host_factory_client.h
++++ b/content/renderer/worker/dedicated_worker_host_factory_client.h
+@@ -90,7 +90,8 @@
+       mojo::PendingReceiver<blink::mojom::ReportingObserver>
+           coep_reporting_observer,
+       mojo::PendingReceiver<blink::mojom::ReportingObserver>
+-          dip_reporting_observer) override;
++          dip_reporting_observer,
++      const std::optional<url::Origin>& updated_origin) override;
+   void OnScriptLoadStartFailed() override;
+ 
+   // |worker_| owns |this|.
 diff --git a/content/shell/app/shell_main_delegate.cc b/content/shell/app/shell_main_delegate.cc
 index b4c91f7..b7c740f 100644
 --- a/content/shell/app/shell_main_delegate.cc
@@ -17721,10 +18264,19 @@ index 1c6e226..cfc9880 100644
          {
              "platforms": [
 diff --git a/third_party/blink/common/features.cc b/third_party/blink/common/features.cc
-index 850b9e37..3737dfe 100644
+index 850b9e37..899b2d2 100644
 --- a/third_party/blink/common/features.cc
 +++ b/third_party/blink/common/features.cc
-@@ -2094,8 +2094,10 @@
+@@ -403,6 +403,8 @@
+ BASE_FEATURE(kCreateImageBitmapOrientationNone,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
++BASE_FEATURE(kCSPSandboxedWorkerOpaqueOrigin, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // When enabled, Declarative CSS Modules will generate a DataURI instead of a
+ // Blob URL in the generated Import Map.
+ BASE_FEATURE(kDeclarativeCSSModulesUseDataURI,
+@@ -2094,8 +2096,10 @@
  // dedicated cancellation TypeError message instead of generic "Failed to fetch"
  // when a `race-network-and-fetch-handler` request fails with `net::ERR_ABORTED`
  // before receiving response headers.
@@ -17736,6 +18288,64 @@ index 850b9e37..3737dfe 100644
  
  // Enables fallback to network request when the RaceNetworkRequest Mojo pipe is
  // disconnected.
+diff --git a/third_party/blink/public/common/features.h b/third_party/blink/public/common/features.h
+index 9934f3e..c0fd19df 100644
+--- a/third_party/blink/public/common/features.h
++++ b/third_party/blink/public/common/features.h
+@@ -277,6 +277,12 @@
+ 
+ BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kCreateImageBitmapOrientationNone);
+ 
++// Killswitch for updating browser-side worker hosts (and syncing renderer
++// worker state) to use an opaque origin, StorageKey, and isolation info when a
++// worker is sandboxed by CSP without `allow-same-origin`.
++// See https://crbug.com/576714376.
++BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kCSPSandboxedWorkerOpaqueOrigin);
++
+ BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kDeclarativeCSSModulesUseDataURI);
+ 
+ // Controls whether capture-early-failures is supported/used for Declarative
+diff --git a/third_party/blink/public/mojom/worker/dedicated_worker_host_factory.mojom b/third_party/blink/public/mojom/worker/dedicated_worker_host_factory.mojom
+index 2e9b1288..c49eb5f 100644
+--- a/third_party/blink/public/mojom/worker/dedicated_worker_host_factory.mojom
++++ b/third_party/blink/public/mojom/worker/dedicated_worker_host_factory.mojom
+@@ -84,7 +84,13 @@
+ 
+       // Used by a DocumentIsolationPolicyReporter to send reports to the
+       // ReportingObservers.
+-      pending_receiver<ReportingObserver>? dip_reporting_observer_receiver);
++      pending_receiver<ReportingObserver>? dip_reporting_observer_receiver,
++
++      // Set when the worker's renderer origin changed after fetching the main
++      // script (e.g., to a new opaque origin due to a CSP `sandbox` header
++      // without `allow-same-origin`), so the browser and renderer use the same
++      // opaque origin nonce.
++      url.mojom.Origin? updated_origin);
+ 
+   // Called when the worker host fails to start loading the main worker script.
+   // This is called after OnWorkerHostCreated(). This is never called when
+diff --git a/third_party/blink/public/platform/web_dedicated_worker.h b/third_party/blink/public/platform/web_dedicated_worker.h
+index 179a9ac..10adaa0f 100644
+--- a/third_party/blink/public/platform/web_dedicated_worker.h
++++ b/third_party/blink/public/platform/web_dedicated_worker.h
+@@ -6,6 +6,7 @@
+ #define THIRD_PARTY_BLINK_PUBLIC_PLATFORM_WEB_DEDICATED_WORKER_H_
+ 
+ #include <memory>
++#include <optional>
+ 
+ #include "third_party/blink/public/mojom/browser_interface_broker.mojom-shared.h"
+ #include "third_party/blink/public/mojom/frame/back_forward_cache_controller.mojom-shared.h"
+@@ -45,7 +46,8 @@
+       CrossVariantMojoReceiver<mojom::ReportingObserverInterfaceBase>
+           coep_reporting_observer,
+       CrossVariantMojoReceiver<mojom::ReportingObserverInterfaceBase>
+-          dip_reporting_observer) = 0;
++          dip_reporting_observer,
++      const std::optional<WebSecurityOrigin>& updated_origin) = 0;
+ 
+   // Called when content::DedicatedWorkerHost failed to start loading the main
+   // worker script in the browser process.
 diff --git a/third_party/blink/renderer/bindings/core/v8/serialization/v8_script_value_serializer.cc b/third_party/blink/renderer/bindings/core/v8/serialization/v8_script_value_serializer.cc
 index 65cf8fb4..98ebd47 100644
 --- a/third_party/blink/renderer/bindings/core/v8/serialization/v8_script_value_serializer.cc
@@ -18271,6 +18881,24 @@ index 163df3ed..3ad7d0a 100644
      if (!node)
        return PositionInFlatTreeWithAffinity();
      if (EditingIgnoresContent(*node)) {
+diff --git a/third_party/blink/renderer/core/execution_context/security_context.cc b/third_party/blink/renderer/core/execution_context/security_context.cc
+index c0675d8..47e3c88 100644
+--- a/third_party/blink/renderer/core/execution_context/security_context.cc
++++ b/third_party/blink/renderer/core/execution_context/security_context.cc
+@@ -107,8 +107,11 @@
+       execution_context_ &&
+       execution_context_->IsWorkerOrWorkletGlobalScope() &&
+       IsSandboxed(network::mojom::blink::WebSandboxFlags::kOrigin) &&
+-      security_origin->IsOpaque() &&
+-      security_origin->GetOriginOrPrecursorOriginIfOpaque() == security_origin_;
++      security_origin->IsOpaque() && security_origin_ &&
++      (security_origin->GetOriginOrPrecursorOriginIfOpaque() ==
++           security_origin_ ||
++       security_origin->ToUrlOrigin().GetTupleOrPrecursorTupleIfOpaque() ==
++           security_origin_->ToUrlOrigin().GetTupleOrPrecursorTupleIfOpaque());
+   CHECK(!execution_context_ || !security_origin_ ||
+         security_origin_->CanAccess(security_origin.get()) ||
+         is_worker_transition_to_opaque);
 diff --git a/third_party/blink/renderer/core/highlight/highlight_registry.cc b/third_party/blink/renderer/core/highlight/highlight_registry.cc
 index 9437bbf8..5893939 100644
 --- a/third_party/blink/renderer/core/highlight/highlight_registry.cc
@@ -18541,6 +19169,47 @@ index 447a0674..0cee634 100644
              leading_floats_index_ = i;
              // Need to restore `exclusion_space_` even if leading floats don't
              // modify `exclusion_space_`, because there may be following
+diff --git a/third_party/blink/renderer/core/loader/worker_fetch_context.cc b/third_party/blink/renderer/core/loader/worker_fetch_context.cc
+index 8173b168..0c6724a 100644
+--- a/third_party/blink/renderer/core/loader/worker_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/worker_fetch_context.cc
+@@ -4,7 +4,9 @@
+ 
+ #include "third_party/blink/renderer/core/loader/worker_fetch_context.h"
+ 
++#include "base/feature_list.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/public/platform/web_content_settings_client.h"
+ #include "third_party/blink/public/platform/web_url_request.h"
+@@ -58,6 +60,26 @@
+ }
+ 
+ net::SiteForCookies WorkerFetchContext::GetSiteForCookies() const {
++  // Return an empty `SiteForCookies` (withholding SameSite cookies) if the
++  // fetch client's origin is opaque, or if this is a worker whose own global
++  // scope has an opaque origin (e.g. a CSP-sandboxed module worker, whose
++  // static `import` fetches still use the creator document's non-opaque
++  // `FetchClientSettingsObject`).
++  //
++  // Exclude worklets (`WorkletGlobalScope`) from the `global_scope_` check:
++  // worklets always have an opaque global scope origin by spec, but
++  // `worklet.addModule()` fetches scripts on behalf of the owning document and
++  // should still send the document's SameSite cookies unless the document's
++  // `FetchClientSettingsObject` origin is itself opaque.
++  if (base::FeatureList::IsEnabled(features::kCSPSandboxedWorkerOpaqueOrigin) &&
++      ((global_scope_->IsWorkerGlobalScope() &&
++        global_scope_->GetSecurityOrigin()->IsOpaque()) ||
++       GetResourceFetcherProperties()
++           .GetFetchClientSettingsObject()
++           .GetSecurityOrigin()
++           ->IsOpaque())) {
++    return net::SiteForCookies();
++  }
+   return web_context_->SiteForCookies();
+ }
+ 
 diff --git a/third_party/blink/renderer/core/paint/highlight_overlay.cc b/third_party/blink/renderer/core/paint/highlight_overlay.cc
 index 121441d..dffeaa3 100644
 --- a/third_party/blink/renderer/core/paint/highlight_overlay.cc
@@ -18646,6 +19315,194 @@ index ede977a..c47499e2 100644
    void Enqueue(v8::Local<v8::Value> js_chunk) const;
    void Error(v8::Local<v8::Value> js_error);
  
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
+index 58d7758b..93b6fbf 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker.cc
+@@ -415,10 +415,15 @@
+     CrossVariantMojoReceiver<mojom::blink::ReportingObserverInterfaceBase>
+         coep_reporting_observer,
+     CrossVariantMojoReceiver<mojom::blink::ReportingObserverInterfaceBase>
+-        dip_reporting_observer) {
++        dip_reporting_observer,
++    const std::optional<WebSecurityOrigin>& updated_origin) {
+   UMA_HISTOGRAM_TIMES("Worker.TopLevelScript.LoadStartedTime",
+                       base::TimeTicks::Now() - start_time_);
+   TRACE_EVENT("blink.worker", "DedicatedWorker::OnScriptLoadStarted");
++  if (updated_origin) {
++    origin_ = blink::SecurityOrigin::CreateFromUrlOrigin(
++        url::Origin(*updated_origin));
++  }
+   if (base::FeatureList::IsEnabled(
+           features::kDedicatedWorkerAblationStudyEnabled)) {
+     CHECK(GetExecutionContext());
+@@ -571,7 +576,10 @@
+       /*interface_registry=*/nullptr,
+       std::move(agent_group_scheduler_compositor_task_runner),
+       top_level_frame_security_origin,
+-      execution_context->GetStorageAccessApiStatus(),
++      (origin_ && origin_->IsOpaque() &&
++       base::FeatureList::IsEnabled(features::kCSPSandboxedWorkerOpaqueOrigin))
++          ? net::StorageAccessApiStatus::kNone
++          : execution_context->GetStorageAccessApiStatus(),
+       /*require_cross_site_request_for_cookies=*/false,
+       origin_ ? origin_->IsolatedCopy() : nullptr,
+       std::move(coep_reporting_observer), std::move(dip_reporting_observer));
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.h b/third_party/blink/renderer/core/workers/dedicated_worker.h
+index 68f8d86..b975b4faf 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker.h
++++ b/third_party/blink/renderer/core/workers/dedicated_worker.h
+@@ -6,6 +6,7 @@
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_H_
+ 
+ #include <memory>
++#include <optional>
+ 
+ #include "base/functional/function_ref.h"
+ #include "base/gtest_prod_util.h"
+@@ -131,7 +132,8 @@
+       CrossVariantMojoReceiver<mojom::blink::ReportingObserverInterfaceBase>
+           coep_reporting_observer,
+       CrossVariantMojoReceiver<mojom::blink::ReportingObserverInterfaceBase>
+-          dip_reporting_observer) override;
++          dip_reporting_observer,
++      const std::optional<WebSecurityOrigin>& updated_origin) override;
+   void OnScriptLoadStartFailed() override;
+ 
+   void DispatchErrorEventForScriptFetchFailure();
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
+index 33c5e9b..c909893 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
+@@ -33,12 +33,14 @@
+ #include <memory>
+ 
+ #include "base/check_is_test.h"
++#include "base/feature_list.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/trace_event/trace_id_helper.h"
+ #include "base/trace_event/typed_macros.h"
+ #include "base/types/pass_key.h"
+ #include "net/storage_access_api/status.h"
++#include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/loader/worker_main_script_load_parameters.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/public/mojom/frame/back_forward_cache_controller.mojom-blink.h"
+@@ -294,6 +296,16 @@
+     GetRuntimeFeatureStateOverrideContext()->SetDirectSocketsForceDisabled();
+   }
+ 
++  // Clear inherited Storage Access API status and isolated-context capabilities
++  // when the worker has an opaque origin (e.g. from CSP `sandbox` without
++  // `allow-same-origin`).
++  if (base::FeatureList::IsEnabled(features::kCSPSandboxedWorkerOpaqueOrigin) &&
++      GetSecurityOrigin()->IsOpaque()) {
++    storage_access_api_status_ = net::StorageAccessApiStatus::kNone;
++    is_isolated_context_ = false;
++    GetRuntimeFeatureStateOverrideContext()->SetDirectSocketsForceDisabled();
++  }
++
+   // This should be called after OriginTrialContext::AddTokens() to install
+   // origin trial features in JavaScript's global object.
+   // DedicatedWorkerGlobalScope inherits the outside's OriginTrialTokens in the
+diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.cc b/third_party/blink/renderer/core/workers/worker_global_scope.cc
+index 87fab3e3..22c02e5 100644
+--- a/third_party/blink/renderer/core/workers/worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/worker_global_scope.cc
+@@ -27,11 +27,13 @@
+ 
+ #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
+ 
++#include "base/feature_list.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/trace_event/typed_macros.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "services/metrics/public/cpp/mojo_ukm_recorder.h"
++#include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/loader/javascript_framework_detection.h"
+ #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/mojom/browser_interface_broker.mojom-blink.h"
+@@ -951,6 +953,13 @@
+   InstanceCounters::IncrementCounter(
+       InstanceCounters::kWorkerGlobalScopeCounter);
+ 
++  if (!creation_params->script_url.ProtocolIsData() &&
++      base::FeatureList::IsEnabled(features::kCSPSandboxedWorkerOpaqueOrigin) &&
++      creation_params->origin_to_use &&
++      creation_params->origin_to_use->IsOpaque()) {
++    SetSandboxOriginToUse(creation_params->origin_to_use->IsolatedCopy());
++  }
++
+   // https://html.spec.whatwg.org/C/#run-a-worker
+   // 4. Set worker global scope's HTTPS state to response's HTTPS state. [spec
+   // text]
+@@ -1018,7 +1027,8 @@
+     // for local origins, and the logic doesn't work here, so we have this
+     // DCHECK instead.
+     auto origin = SecurityOrigin::Create(url);
+-    DCHECK(origin->IsOpaque() || origin->IsLocal());
++    DCHECK(origin->IsOpaque() || origin->IsLocal() ||
++           GetSecurityOrigin()->CanReadContent(url));
+   } else {
+     DCHECK(GetSecurityOrigin()->CanReadContent(url));
+   }
+diff --git a/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.cc b/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.cc
+index dc8dd28..7b83880 100644
+--- a/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.cc
+@@ -549,13 +549,22 @@
+   return GetThread()->GetTaskRunner(type);
+ }
+ 
++void WorkerOrWorkletGlobalScope::SetSandboxOriginToUse(
++    scoped_refptr<SecurityOrigin> sandbox_origin_to_use) {
++  sandbox_origin_to_use_ = std::move(sandbox_origin_to_use);
++}
++
+ void WorkerOrWorkletGlobalScope::SetSandboxFlags(
+     network::mojom::blink::WebSandboxFlags mask) {
+   GetSecurityContext().SetSandboxFlags(mask);
+   if (IsSandboxed(network::mojom::blink::WebSandboxFlags::kOrigin) &&
+       !GetSecurityOrigin()->IsOpaque()) {
+-    GetSecurityContext().SetSecurityOrigin(
+-        GetSecurityOrigin()->DeriveNewOpaqueOrigin());
++    if (sandbox_origin_to_use_) {
++      GetSecurityContext().SetSecurityOrigin(std::move(sandbox_origin_to_use_));
++    } else {
++      GetSecurityContext().SetSecurityOrigin(
++          GetSecurityOrigin()->DeriveNewOpaqueOrigin());
++    }
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h b/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h
+index e786399f..dd834f5 100644
+--- a/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h
++++ b/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h
+@@ -269,6 +269,9 @@
+ 
+   bool IsCreatorSecureContext() const { return is_creator_secure_context_; }
+ 
++  void SetSandboxOriginToUse(
++      scoped_refptr<SecurityOrigin> sandbox_origin_to_use);
++
+  private:
+   void InitializeWebFetchContextIfNeeded();
+   ResourceFetcher* CreateFetcherInternal(const FetchClientSettingsObject&,
+@@ -329,6 +332,11 @@
+ 
+   // This tracks deprecation features that have been used.
+   Deprecation deprecation_;
++
++  // Browser-provided opaque origin to adopt in `SetSandboxFlags()` when a
++  // worker is sandboxed to an opaque origin via Content-Security-Policy, so the
++  // renderer and browser share the same opaque origin nonce.
++  scoped_refptr<SecurityOrigin> sandbox_origin_to_use_;
+ };
+ 
+ template <>
 diff --git a/third_party/blink/renderer/modules/BUILD.gn b/third_party/blink/renderer/modules/BUILD.gn
 index e671a88d..4272d8b 100644
 --- a/third_party/blink/renderer/modules/BUILD.gn
@@ -18932,6 +19789,32 @@ index be5a13c..4c529524 100644
    // The paint function may have produced an error, in which case produce an
    // invalid image.
    if (paint_
+diff --git a/third_party/blink/renderer/modules/direct_sockets/socket.cc b/third_party/blink/renderer/modules/direct_sockets/socket.cc
+index 17727db..83e0542a 100644
+--- a/third_party/blink/renderer/modules/direct_sockets/socket.cc
++++ b/third_party/blink/renderer/modules/direct_sockets/socket.cc
+@@ -19,6 +19,7 @@
+ #include "third_party/blink/renderer/platform/bindings/exception_code.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/scheduling_policy.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+ 
+ namespace blink {
+@@ -99,6 +100,13 @@
+   }
+ 
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
++  if (!execution_context->GetSecurityOrigin() ||
++      execution_context->GetSecurityOrigin()->IsOpaque()) {
++    exception_state.ThrowDOMException(
++        DOMExceptionCode::kNotAllowedError,
++        "Direct Sockets are not allowed in opaque-origin contexts.");
++    return false;
++  }
+   if (execution_context->IsIsolatedContext()) {
+     if (!execution_context->CrossOriginIsolatedCapability()) {
+       exception_state.ThrowDOMException(
 diff --git a/third_party/blink/renderer/modules/encryptedmedia/DEPS b/third_party/blink/renderer/modules/encryptedmedia/DEPS
 index 23a882a..ef15bba 100644
 --- a/third_party/blink/renderer/modules/encryptedmedia/DEPS
@@ -19417,6 +20300,20 @@ index 54fddc7a4..d944df6d 100644
    void SetVideoUnderlyingSource(
        RTCEncodedVideoUnderlyingSource* new_underlying_source,
        scoped_refptr<base::SingleThreadTaskRunner> task_runner);
+diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
+index beb50e36..3fb7d0f 100644
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
+@@ -840,7 +840,8 @@
+ }
+ 
+ bool ServiceWorkerGlobalScope::IsIsolatedContext() const {
+-  return Agent::IsIsolatedContext();
++  const SecurityOrigin* origin = GetSecurityOrigin();
++  return Agent::IsIsolatedContext() && origin && !origin->IsOpaque();
+ }
+ 
+ void ServiceWorkerGlobalScope::importScripts(
 diff --git a/third_party/blink/renderer/platform/fonts/font.cc b/third_party/blink/renderer/platform/fonts/font.cc
 index db0b6f1..c2d43e0 100644
 --- a/third_party/blink/renderer/platform/fonts/font.cc
