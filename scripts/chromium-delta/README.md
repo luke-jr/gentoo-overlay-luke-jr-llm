@@ -177,3 +177,15 @@ the filter had kept `DEPS` "to be safe". Re-filtering p1704's diffs gives the sa
 range only when some of its files are kept, a dependency commit only when it touches a
 kept file, and a chromium/src roll commit only for such a dependency. Like translation or
 profile-only commits, the Dawn roll #1705 (nothing kept) isn't listed.
+
+### 158.0.8127.107 (patch 158.0.8127.88 → .107, compared with Google's .107 tarball)
+
+**Intentional:** compare-tarball.py's only UNEXPECTED lines were Dawn's own `DEPS` and 22
+files of DirectXShaderCompiler (`third_party/dawn/third_party/directx-shader-compiler/`), a
+dependency of Dawn's `DEPS` (gclient's recursedeps) whose revision moved with Dawn. The patch
+carries neither: a dependency's `DEPS` is dropped like chromium/src's, and `deps.py changed`
+compares chromium/src's `DEPS` only, so a nested dependency gets no diff. Dawn builds DXC only
+on Windows (`dawn_use_built_dxc = is_win`), and none of its files is a build input.
+- TODO: compare-tarball.py could class a dependency's `DEPS` like chromium/src's, and check
+  nested dependencies against the build inputs instead of calling them UNEXPECTED; and
+  `deps.py changed` should list recursedeps whose revision changed, for a decision.
