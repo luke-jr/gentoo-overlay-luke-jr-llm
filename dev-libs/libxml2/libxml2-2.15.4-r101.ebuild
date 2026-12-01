@@ -58,7 +58,7 @@ MULTILIB_CHOST_TOOLS=(
 
 PATCHES=(
 	"${FILESDIR}"/${PN}-2.14.2-no-git.patch
-	"${FILESDIR}"/${PN}-2.15.4-chromium-parser-grow-capacity-check.patch
+	"${FILESDIR}"/${PN}-2.15.4-chromium-check-xmlGrowCapacity-result.patch
 	"${FILESDIR}"/${PN}-2.15.4-chromium-parser-check-eof-trailing-whitespace.patch
 )
 
