@@ -233,7 +233,7 @@ CHROMIUM_PATCHES=(
 	# v8.h without V8's version macros: a new V8 patch level rebuilds only what uses them (see
 	# the patch, and the eclass's src_prepare).
 	chromium-158-v8-h-without-version.patch
-	# Crubit 20261124's ctor uses core::mem::DropGuard (stable only since Rust 1.100): allow the
+	# Crubit's ctor (since 20261124) uses core::mem::DropGuard (stable only since Rust 1.100): allow the
 	# feature, which dev-util/crubit enables for older Rusts (see the patch).
 	chromium-160-crubit-drop-guard-feature.patch
 )
