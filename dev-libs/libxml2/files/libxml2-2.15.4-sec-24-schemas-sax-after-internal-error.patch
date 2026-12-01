@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 23:30:16 +0000
+Subject: [PATCH] schemas: Ignore SAX events after an internal error
+
+When an internal error (usually an allocation failure) happens in the
+XSD streaming validator's SAX handlers, the element info stack can be
+left inconsistent: for example the start handler increments the depth
+before pushing the element info and bails out if the push fails. The
+handlers then set vctxt->err to -1 and call xmlStopParser() on
+vctxt->parserCtxt. That stops xmlSchemaValidateStream(), but when the
+validator is plugged into an xmlTextReader (xmlTextReaderSetSchema(),
+xmlTextReaderSchemaValidate[Ctxt]()), parserCtxt is NULL, the parser
+keeps sending events, and the next end-element, start-element or text
+event dereferenced a NULL vctxt->inode (xmlSchemaSAXHandleEndElementNs,
+xmlSchemaValidateChildElem). Found with the allocation-failure
+reproducer of issue 1219 (attr.c, failing allocations 7, 8 and 18 on
+2.15.4).
+
+Return early from the element and text handlers once vctxt->err is
+negative. xmlSchemaPreRun(), which runs when the validator is plugged
+in or a validation starts, resets it.
+
+No upstream issue; found while testing the fix for
+https://gitlab.gnome.org/GNOME/libxml2/-/issues/1219.
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ xmlschemas.c | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/xmlschemas.c b/xmlschemas.c
+index e0608f1..d22bf40 100644
+--- a/xmlschemas.c
++++ b/xmlschemas.c
+@@ -26770,7 +26770,7 @@ xmlSchemaSAXHandleText(void *ctx,
+ {
+     xmlSchemaValidCtxtPtr vctxt = (xmlSchemaValidCtxtPtr) ctx;
+ 
+-    if (vctxt->depth < 0)
++    if ((vctxt->depth < 0) || (vctxt->err < 0))
+ 	return;
+     if ((vctxt->skipDepth != -1) && (vctxt->depth >= vctxt->skipDepth))
+ 	return;
+@@ -26795,7 +26795,7 @@ xmlSchemaSAXHandleCDataSection(void *ctx,
+ {
+     xmlSchemaValidCtxtPtr vctxt = (xmlSchemaValidCtxtPtr) ctx;
+ 
+-    if (vctxt->depth < 0)
++    if ((vctxt->depth < 0) || (vctxt->err < 0))
+ 	return;
+     if ((vctxt->skipDepth != -1) && (vctxt->depth >= vctxt->skipDepth))
+ 	return;
+@@ -26843,6 +26843,13 @@ xmlSchemaSAXHandleStartElementNs(void *ctx,
+     * SAX VAL TODO: What to do with nb_defaulted?
+     */
+     /*
++    * After an internal error the element stack is inconsistent. The
++    * parser is stopped if we have it, but not when plugged into an
++    * xmlTextReader, which keeps sending events.
++    */
++    if (vctxt->err < 0)
++        return;
++    /*
+     * Skip elements if inside a "skip" wildcard or invalid.
+     */
+     vctxt->depth++;
+@@ -26992,6 +26999,9 @@ xmlSchemaSAXHandleEndElementNs(void *ctx,
+     xmlSchemaValidCtxtPtr vctxt = (xmlSchemaValidCtxtPtr) ctx;
+     int res;
+ 
++    /* See xmlSchemaSAXHandleStartElementNs */
++    if (vctxt->err < 0)
++        return;
+     /*
+     * Skip elements if inside a "skip" wildcard or if invalid.
+     */
+-- 
+2.43.0
+

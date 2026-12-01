@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 23:18:39 +0000
+Subject: [PATCH] relaxng: Start push validation of a new document from a clean
+ state
+
+xmlRelaxNGValidatePushElement() creates the top-level automaton only
+when the element stack is empty. After a document has been
+push-validated, the finished top-level automaton stays on the stack,
+ctxt->pnode still points to an element of that document and stacked
+errors may refer to its nodes; if the validation stopped in the middle,
+the whole stack is left. The next document's root element was fed to
+that automaton, so a valid document was reported as invalid, and error
+reporting read nodes of the previous document, which the caller has
+usually freed by then (heap-use-after-free in xmlVUpdateError).
+
+The xmlTextReader drives these functions with the validation context
+the caller passes to xmlTextReaderRelaxNGValidateCtxt(). A caller that
+reuses the reader for another document (xmlReaderNewMemory etc.) and
+activates validation again with the same context hits this: the
+reader has freed the nodes of the previous document.
+
+When the root element of a document is pushed, drop what an earlier
+progressive validation left on the context.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1209
+(part 1; based on the reporter's reference patch, without the change to
+xmlRelaxNGValidateDocument, which the issue reports as not affected)
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ relaxng.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/relaxng.c b/relaxng.c
+index 7fc54ce..2cff166 100644
+--- a/relaxng.c
++++ b/relaxng.c
+@@ -8087,6 +8087,26 @@ xmlRelaxNGValidateProgressiveCallback(xmlRegExecCtxtPtr exec
+     ctxt->state = oldstate;
+ }
+ 
++/**
++ * Discard the state left by an earlier progressive validation: the
++ * stack of automata, the current node and the stacked errors. The
++ * node pointers refer to a document that may have been freed.
++ *
++ * @param ctxt  the validation context
++ */
++static void
++xmlRelaxNGDropProgressiveState(xmlRelaxNGValidCtxtPtr ctxt)
++{
++    xmlRegExecCtxtPtr left;
++
++    while ((left = xmlRelaxNGElemPop(ctxt)) != NULL)
++        xmlRegFreeExecCtxt(left);
++    ctxt->pnode = NULL;
++    ctxt->pstate = 0;
++    ctxt->pdef = NULL;
++    xmlRelaxNGPopErrors(ctxt, 0);
++}
++
+ /**
+  * Push a new element start on the RelaxNG validation stack.
+  *
+@@ -8108,6 +8128,15 @@ xmlRelaxNGValidatePushElement(xmlRelaxNGValidCtxt *ctxt,
+     if ((ctxt == NULL) || (elem == NULL))
+         return (-1);
+ 
++    /*
++     * The root element starts the validation of a new document. Don't
++     * continue with what an earlier document left on this context.
++     */
++    if ((elem->parent != NULL) &&
++        ((elem->parent->type == XML_DOCUMENT_NODE) ||
++         (elem->parent->type == XML_HTML_DOCUMENT_NODE)))
++        xmlRelaxNGDropProgressiveState(ctxt);
++
+     if (ctxt->elem == 0) {
+         xmlRelaxNGPtr schema;
+         xmlRelaxNGGrammarPtr grammar;
+-- 
+2.43.0
+

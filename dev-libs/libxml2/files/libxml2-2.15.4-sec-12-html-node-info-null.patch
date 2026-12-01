@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 23:19:06 +0000
+Subject: [PATCH] html: Fix NULL deref in htmlParserFinishElementParsing
+
+With ctxt->record_info set, htmlParserFinishElementParsing() writes the
+end position into ctxt->nodeInfo. Elements implied by the parser (html,
+body, p, ...) are pushed on the name stack without a node info entry, so
+closing them pops more entries than were pushed, ctxt->nodeInfo becomes
+NULL, and the next write goes through a NULL pointer (SEGV writing to
+address 0x18). Since 2.14.0 the auto-close paths call this function, so
+most HTML input with implied elements crashes when record_info is set.
+
+Skip the record when there is no node info entry. Node records around
+implied elements may still be incomplete or carry the start position of
+another element (pushes and pops stay unbalanced), but the parser
+doesn't write through a NULL pointer. The suggested complete fix,
+pushing entries for implied elements, is a larger change.
+
+This is also needed before clearing the node info stack in
+xmlCtxtReset(): with stale entries left by the previous document,
+reused contexts didn't reach the NULL pointer.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1175
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ HTMLparser.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/HTMLparser.c b/HTMLparser.c
+index 655def0..40ce4d4 100644
+--- a/HTMLparser.c
++++ b/HTMLparser.c
+@@ -1228,7 +1228,8 @@ htmlParserFinishElementParsing(htmlParserCtxtPtr ctxt) {
+     /*
+      * Capture end position and add node
+      */
+-    if ( ctxt->node != NULL && ctxt->record_info ) {
++    if ((ctxt->node != NULL) && (ctxt->record_info) &&
++        (ctxt->nodeInfo != NULL)) {
+        ctxt->nodeInfo->end_pos = ctxt->input->consumed +
+                                 (CUR_PTR - ctxt->input->base);
+        ctxt->nodeInfo->end_line = ctxt->input->line;
+-- 
+2.43.0
+

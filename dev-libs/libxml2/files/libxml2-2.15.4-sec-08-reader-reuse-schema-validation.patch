@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 23:17:17 +0000
+Subject: [PATCH] xmlreader: End schema validation when the reader is reused
+
+xmlTextReaderSetup() (used by xmlReaderNewMemory/Doc/File/Fd/IO) and
+xmlReaderNewWalker() set reader->validate to XML_TEXTREADER_NOT_VALIDATE,
+so the validation requested for the previous document no longer counts
+for xmlTextReaderIsValid(). But the XSD validator installed with
+xmlTextReaderSetSchema() or xmlTextReaderSchemaValidate[Ctxt]() stayed
+plugged into the parser context's SAX handler, and the reader kept its
+references to the caller's schema and validation context. The next
+document was still fed through the plug. A caller that took the reuse
+as the end of validation and freed its schema or validation context got
+a heap-use-after-free on the next read (xmlSchemaGetElem,
+xmlSchemaSAXHandleStartElementNs) or in xmlFreeTextReader()
+(xmlSchemaPostRun via xmlSchemaSAXUnplug), also after
+xmlReaderNewWalker().
+
+Deactivate XSD and RelaxNG validation when the reader is set up for a
+new document, as passing NULL to the activation functions does: unplug
+the XSD validator, free the validation contexts and schemas the reader
+owns and drop the ones the caller owns. RelaxNG validation already
+stopped because of reader->validate; this only releases the references
+early. Validation for the new document is requested again with the
+usual functions, which only work before the first read anyway.
+
+xmlReaderNewWalker() also kept the XInclude context, which points to the
+previous document; free it as xmlTextReaderSetup() does.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1164
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ xmlreader.c | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/xmlreader.c b/xmlreader.c
+index c65f3f6..3124602 100644
+--- a/xmlreader.c
++++ b/xmlreader.c
+@@ -4774,6 +4774,18 @@ xmlTextReaderSetup(xmlTextReader *reader,
+     reader->ent = NULL;
+     reader->parserFlags = options;
+     reader->validate = XML_TEXTREADER_NOT_VALIDATE;
++    /*
++     * Schema validation set up for the previous document ends here, as
++     * reader->validate says. Unplug the XSD validator from the parser
++     * context and drop the references to the caller's schemas and
++     * validation contexts, which the caller may free now.
++     */
++#ifdef LIBXML_SCHEMAS_ENABLED
++    xmlTextReaderSchemaValidateInternal(reader, NULL, NULL, 0);
++#endif
++#ifdef LIBXML_RELAXNG_ENABLED
++    xmlTextReaderRelaxNGValidateInternal(reader, NULL, NULL, 0);
++#endif
+     if ((input != NULL) && (reader->input != NULL) &&
+         (reader->allocs & XML_TEXTREADER_INPUT)) {
+ 	xmlFreeParserInputBuffer(reader->input);
+@@ -5234,6 +5246,22 @@ xmlReaderNewWalker(xmlTextReader *reader, xmlDoc *doc)
+         return (-1);
+ 
+     xmlTextReaderFreeDocState(reader);
++    /* The walked document isn't validated, see xmlTextReaderSetup */
++#ifdef LIBXML_SCHEMAS_ENABLED
++    xmlTextReaderSchemaValidateInternal(reader, NULL, NULL, 0);
++#endif
++#ifdef LIBXML_RELAXNG_ENABLED
++    xmlTextReaderRelaxNGValidateInternal(reader, NULL, NULL, 0);
++#endif
++#ifdef LIBXML_XINCLUDE_ENABLED
++    /* The XInclude context refers to the previous document */
++    if (reader->xincctxt != NULL) {
++	xmlXIncludeFreeContext(reader->xincctxt);
++	reader->xincctxt = NULL;
++    }
++    reader->xinclude = 0;
++    reader->in_xinclude = 0;
++#endif
+     if ((reader->input != NULL) && (reader->allocs & XML_TEXTREADER_INPUT)) {
+         xmlFreeParserInputBuffer(reader->input);
+     }
+-- 
+2.43.0
+

@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 23:27:48 +0000
+Subject: [PATCH] schematron: Clean up let variables if registering them fails
+
+xmlSchematronRegisterVariables() evaluates the <let> elements of a
+rule and registers the results as XPath variables. If evaluating or
+registering one of them failed, it returned -1 and left the variables
+registered before it on the validation context's XPath context. Their
+values are node sets of the instance document. After the caller freed
+that document, xmlSchematronFreeValidCtxt() or the next
+xmlSchematronValidateDoc() on the same context freed those values and
+read the freed document (heap-use-after-free in xmlXPathFreeNodeSet).
+In addition, a value whose registration failed (allocation failure in
+the hash table) was leaked.
+
+Unregister the variables registered so far when a let fails, and free
+the value that couldn't be registered: xmlXPathRegisterVariableNS()
+doesn't take ownership on failure.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1210
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ schematron.c | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/schematron.c b/schematron.c
+index 5bbd77a..27735c9 100644
+--- a/schematron.c
++++ b/schematron.c
+@@ -1864,6 +1864,7 @@ xmlSchematronRegisterVariables(xmlSchematronValidCtxtPtr vctxt,
+                                xmlDocPtr instance, xmlNodePtr cur)
+ {
+     xmlXPathObjectPtr let_eval;
++    xmlSchematronLetPtr first = let;
+ 
+     ctxt->doc = instance;
+     ctxt->node = cur;
+@@ -1873,16 +1874,30 @@ xmlSchematronRegisterVariables(xmlSchematronValidCtxtPtr vctxt,
+             xmlSchematronVErr(vctxt, XML_ERR_INTERNAL_ERROR,
+                               "Evaluation of compiled expression failed\n",
+                               NULL);
+-            return -1;
++            goto error;
+         }
+         if(xmlXPathRegisterVariableNS(ctxt, let->name, NULL, let_eval)) {
++            /* The value wasn't stored in the context */
++            xmlXPathFreeObject(let_eval);
+             xmlSchematronVErr(vctxt, XML_ERR_INTERNAL_ERROR,
+                               "Registering a let variable failed\n", NULL);
+-            return -1;
++            goto error;
+         }
+         let = let->next;
+     }
+     return 0;
++
++error:
++    /*
++     * Unregister the variables registered so far. Their values point
++     * into the instance document, which the caller may free before
++     * the XPath context is used or freed again.
++     */
++    while (first != let) {
++        xmlXPathRegisterVariableNS(ctxt, first->name, NULL, NULL);
++        first = first->next;
++    }
++    return -1;
+ }
+ 
+ /**
+-- 
+2.43.0
+
