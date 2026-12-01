@@ -127,6 +127,16 @@ repository's `files/`, so the links resolve). That includes a file that differs 
 the new major replaces its symlink. When the oldest major is dropped, move each of its files that
 newer majors link to into the oldest of those, and point the other links there.
 
+### Dropping a version
+
+When a `www-client/chromium` ebuild goes (an old major, or a port that moves to a newer build),
+the same change drops the versions of the packages it builds with that no remaining ebuild uses:
+`dev-util/crubit-*_p<date>` (each Chromium depends on its own `CRUBIT_DATE` exactly), a
+`dev-build/gn` only its `GN_MIN_VER` needed, and a per-major `dev-util/gnrt`,
+`chromium-rust-crates`, `chromium-node-modules` or `chromium-icu4x-datagen` version; then
+regenerate their `Manifest`s and `git grep` for leftover mentions. (160.0.8171.0's and
+160.0.8191.0's Crubit builds and gn 0.2627 stayed behind until 2026-12-01.)
+
 ## A new release of the same major
 
 This is how 156 went from .47 to .78_pre (on the .73 tarball).
