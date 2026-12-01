@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-3ef1e2e701d918b2ce55642d13bbb05bfbba9286 (refs/branch-heads/8154@{#2331}), for the
+46650d3b00048a2e1f3ad6ae32dd514905eba73b (refs/branch-heads/8154@{#2336}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2328}.
+8154@{#2336}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..3ef1e2e701d9 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..46650d3b0004 and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), third_party/devtools-frontend/src 3d48567555b6..c9c1d13c34cf (under
 third_party/devtools-frontend/src/), third_party/libvpx/source/libvpx
@@ -14,7 +14,7 @@ v8/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.
 fixes, against the 159.0.8154.45 tree's files): left out are files not in the release
 tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept),
 translations other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates.
-chrome/VERSION (its later "Incrementing VERSION" commits, among them the 159.0.8154.46, .47, .51, .52, .53, .54 and .55 tags, are left out), the DEPS files and the stamp files stay at 159.0.8154.45. Dependencies whose
+chrome/VERSION (its later "Incrementing VERSION" commits, among them the 159.0.8154.46, .47, .51, .52, .53, .54, .55 and .56 tags, are left out), the DEPS files and the stamp files stay at 159.0.8154.45. Dependencies whose
 revision changed with nothing kept: Dawn.
 
 Commits contributing to it (oldest first):
@@ -232,6 +232,7 @@ Commits contributing to it (oldest first):
   5530caab59bd [M159] [contextual-tasks] Hide stale or expired ABA search journey cues (8154@{#2324})
   147328932987 [M159] [omnibox] Close the Full popup when the Mac fullscreen toolbar hides (8154@{#2325})
   f18eb2d3bc65 [M159] WebUI: Fix backslash escaping in ReplaceTemplateExpressionsInJS(). (8154@{#2328})
+  46650d3b0004 [M159] SafeBrowsing: Avoid starting on-device session to check availability (8154@{#2336})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -289,7 +290,7 @@ Dependency commits of those rolls that touch kept files:
   f2f87d7723b0 Version 15.9.128.52 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at 3ef1e2e701d9 (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
+version at 46650d3b0004 (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
 c9c1d13c34cf) (or third_party/libvpx/source/libvpx's 6f89cfbcc99f) (or Skia's 0426edc17189)
 (or V8's f2f87d7723b0).
 
@@ -8840,6 +8841,144 @@ index 33a406b..cab5dc7 100644
  export type {GlicButtonState, LocationBarState, OmniboxAction, PageActionState, PermissionChipState, PermissionDashboardState} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
  export {ToolbarAppElement} from './app.js';
  export type {BackForwardButtonElement} from './back_forward_button.js';
+diff --git a/chrome/browser/safe_browsing/client_side_detection_intelligent_scan_delegate_desktop.cc b/chrome/browser/safe_browsing/client_side_detection_intelligent_scan_delegate_desktop.cc
+index 195d7c2..2b9c51e 100644
+--- a/chrome/browser/safe_browsing/client_side_detection_intelligent_scan_delegate_desktop.cc
++++ b/chrome/browser/safe_browsing/client_side_detection_intelligent_scan_delegate_desktop.cc
+@@ -5,11 +5,14 @@
+ #include "chrome/browser/safe_browsing/client_side_detection_intelligent_scan_delegate_desktop.h"
+ 
+ #include "base/containers/fixed_flat_set.h"
++#include "base/functional/bind.h"
+ #include "base/json/values_util.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/task/task_traits.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
+ #include "chrome/browser/safe_browsing/client_side_detection_intelligent_scan_delegate_util.h"
++#include "components/optimization_guide/core/model_execution/model_broker_client.h"
+ #include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
+ #include "components/optimization_guide/core/optimization_guide_features.h"
+ #include "components/optimization_guide/public/mojom/model_broker.mojom-shared.h"
+@@ -32,16 +35,21 @@
+ 
+ // Currently, the following errors, which are used when a model may have been
+ // installed but not yet loaded, are treated as waitable.
+-static constexpr auto kWaitableReasons =
+-    base::MakeFixedFlatSet<optimization_guide::OnDeviceModelEligibilityReason>({
+-        optimization_guide::OnDeviceModelEligibilityReason::
+-            kConfigNotAvailableForFeature,
+-        optimization_guide::OnDeviceModelEligibilityReason::kModelToBeInstalled,
+-        optimization_guide::OnDeviceModelEligibilityReason::
+-            kSafetyModelNotAvailable,
+-        optimization_guide::OnDeviceModelEligibilityReason::
+-            kLanguageDetectionModelNotAvailable,
+-    });
++// `kNoOnDeviceFeatureUsed` is also waitable because `RequestAssetsFor()` is
++// posted asynchronously at `BEST_EFFORT` priority and queued behind
++// `BrokerInit`, so initial solution updates can transiently report it before
++// usage is recorded.
++static constexpr auto kWaitableReasons = base::MakeFixedFlatSet<
++    optimization_guide::OnDeviceModelEligibilityReason>({
++    optimization_guide::OnDeviceModelEligibilityReason::
++        kConfigNotAvailableForFeature,
++    optimization_guide::OnDeviceModelEligibilityReason::kModelToBeInstalled,
++    optimization_guide::OnDeviceModelEligibilityReason::
++        kSafetyModelNotAvailable,
++    optimization_guide::OnDeviceModelEligibilityReason::
++        kLanguageDetectionModelNotAvailable,
++    optimization_guide::OnDeviceModelEligibilityReason::kNoOnDeviceFeatureUsed,
++});
+ 
+ void LogOnDeviceModelSessionCreationSuccess(bool success) {
+   base::UmaHistogramBoolean(
+@@ -446,13 +454,13 @@
+ 
+ void ClientSideDetectionIntelligentScanDelegateDesktop::
+     StartListeningToOnDeviceModelUpdate() {
+-  if (observing_on_device_model_availability_) {
++  if (observing_on_device_model_availability_ || on_device_model_available_) {
+     return;
+   }
+ 
+-  auto session = GetModelExecutorSession();
+-
+-  if (session) {
++  if (opt_guide_->GetOnDeviceModelEligibility(
++          optimization_guide::mojom::OnDeviceFeature::kScamDetection) ==
++      optimization_guide::OnDeviceModelEligibilityReason::kSuccess) {
+     NotifyOnDeviceModelAvailable();
+   } else {
+     observing_on_device_model_availability_ = true;
+@@ -460,6 +468,17 @@
+     opt_guide_->AddOnDeviceModelAvailabilityChangeObserver(
+         optimization_guide::mojom::OnDeviceFeature::kScamDetection, this);
+   }
++
++  // Request model assets without creating a session, which would unnecessarily
++  // load the on-device model onto the GPU before any inquiry occurs. Post at
++  // `BEST_EFFORT` priority so `ModelBrokerImpl::RequestAssetsFor()` does not
++  // bypass `ScopedBestEffortExecutionFence` during browser startup.
++  content::GetUIThreadTaskRunner({base::TaskPriority::BEST_EFFORT})
++      ->PostTask(
++          FROM_HERE,
++          base::BindOnce(&ClientSideDetectionIntelligentScanDelegateDesktop::
++                             RequestOnDeviceModelAssets,
++                         weak_factory_.GetWeakPtr()));
+ }
+ 
+ void ClientSideDetectionIntelligentScanDelegateDesktop::
+@@ -475,12 +494,22 @@
+       optimization_guide::mojom::OnDeviceFeature::kScamDetection, this);
+ }
+ 
++void ClientSideDetectionIntelligentScanDelegateDesktop::
++    RequestOnDeviceModelAssets() {
++  if (!observing_on_device_model_availability_ && !on_device_model_available_) {
++    return;
++  }
++  opt_guide_->CreateModelBrokerClient()->RequestAssetsFor(
++      optimization_guide::mojom::OnDeviceFeature::kScamDetection);
++}
++
+ void ClientSideDetectionIntelligentScanDelegateDesktop::Shutdown() {
+   client_side_detection::LogOnDeviceModelSessionAliveOnDelegateShutdown(
+       !inquiries_.empty());
+   StopListeningToOnDeviceModelUpdate();
+   remote_model_executor_ = nullptr;
+   pref_change_registrar_.RemoveAll();
++  weak_factory_.InvalidateWeakPtrs();
+ }
+ 
+ void ClientSideDetectionIntelligentScanDelegateDesktop::
+diff --git a/chrome/browser/safe_browsing/client_side_detection_intelligent_scan_delegate_desktop.h b/chrome/browser/safe_browsing/client_side_detection_intelligent_scan_delegate_desktop.h
+index 0512a8e..7c6bf6c 100644
+--- a/chrome/browser/safe_browsing/client_side_detection_intelligent_scan_delegate_desktop.h
++++ b/chrome/browser/safe_browsing/client_side_detection_intelligent_scan_delegate_desktop.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_SAFE_BROWSING_CLIENT_SIDE_DETECTION_INTELLIGENT_SCAN_DELEGATE_DESKTOP_H_
+ #define CHROME_BROWSER_SAFE_BROWSING_CLIENT_SIDE_DETECTION_INTELLIGENT_SCAN_DELEGATE_DESKTOP_H_
+ 
++#include <memory>
++
+ #include "base/containers/flat_map.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+@@ -72,11 +74,13 @@
+   // Starts listening to the on-device model update through OptimizationGuide.
+   // This will be called when the user preferences change and the user is
+   // subscribed to Enhanced Safe Browsing. Does nothing if it is already
+-  // listening to the on-device model update.
++  // listening to the on-device model update or if the model is already
++  // available.
+   void StartListeningToOnDeviceModelUpdate();
+   // Stops listening to the on-device model update through OptimizationGuide.
+   // Does nothing if it is not listening to the on-device model update.
+   void StopListeningToOnDeviceModelUpdate();
++  void RequestOnDeviceModelAssets();
+ 
+   // optimization_guide::OnDeviceModelAvailabilityObserver
+   void OnDeviceModelAvailabilityChanged(
 diff --git a/chrome/browser/speech/chrome_speech_recognition_service.cc b/chrome/browser/speech/chrome_speech_recognition_service.cc
 index 1d464dd2..ec8a3265 100644
 --- a/chrome/browser/speech/chrome_speech_recognition_service.cc
