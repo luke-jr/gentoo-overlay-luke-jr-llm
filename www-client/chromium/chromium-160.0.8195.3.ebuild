@@ -10,8 +10,8 @@ EAPI=8
 GN_MIN_VER=0.2658
 # chromium-tools/get-chromium-toolchain-strings.py (or just use Chromicler)
 TEST_FONT="9c07d19d9c5ee1ff94f717e6fb17e0c8c354e6f9"
-BUNDLED_CLANG_VER="llvmorg-24-init-22088-g7ba4f04e-3"
-BUNDLED_RUST_VER="277240238554297f93fa9ee3c7643dfa03ccbbb4-3"
+BUNDLED_CLANG_VER="llvmorg-24-init-22876-g87a9299d-2"
+BUNDLED_RUST_VER="b8794ab3b96cbe1cd0698ecec35b7ffcedc9e995-1"
 # third_party/node/update_node_binaries (NODE_VERSION)
 NODE_VER="26.13.1"
 GO_MIN_VER="1.25.0"
@@ -40,7 +40,7 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 # The dev-util/crubit this version needs: <Rust version>_p<CRUBIT_DATE>, the commit date of
 # CRUBIT_REVISION in tools/rust/update_rust.py (each Crubit version has its own slot). BDEPEND
 # names the one for RUST_MIN_VER, the only Rust that goes with LLVM_COMPAT.
-CRUBIT_DATE="20261124"
+CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
@@ -188,9 +188,10 @@ LICENSE+=" IJG ISC LGPL-2 LGPL-2.1 MIT MPL-1.1 MPL-2.0 Ms-PL Old-MIT PSF-2 SGI-B
 LICENSE+=" Unicode-DFS-2015 Unlicense UoI-NCSA ZLIB libtiff openssl"
 LICENSE+=" rar? ( unRAR )"
 
-# The next major, ahead of its Beta: Google's Linux Canary release (SLOT = the Linux channel);
-# no keywords (accepted only explicitly, with **).
-SLOT="canary"
+# The next major, ahead of its Beta: a tag of its release branch (refs/branch-heads/8195), which
+# Linux Dev moves to; SLOT = the Linux channel ("unstable" is Dev), without the "fixes" sub-slot
+# while it has nothing beyond Google's tag. No keywords (accepted only explicitly, with **).
+SLOT="unstable"
 
 # The overlay's patches, after the Gentoo patchset's common ones.
 CHROMIUM_PATCHES=(
