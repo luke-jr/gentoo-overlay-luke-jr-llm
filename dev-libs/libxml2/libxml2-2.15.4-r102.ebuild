@@ -10,6 +10,12 @@ EAPI=8
 # ABI), remove-getentropy (its own build), and what 2.15.4 already has. -r100 and up: above
 # ::gentoo's revisions of 2.15.4 (follow them here when there are any), below its next
 # version. Drop each patch once ::gentoo's libxml2 has it.
+#
+# Also (-r102): fixes for the xmlreader and xmlBufferAddHead bugs of CVE-2026-137067,
+# -137068, -137069, -137072, -137073, -137074 and -137075 (upstream issues 1163, 1208, 1212
+# and 1213, unfixed upstream as of 2026-12-01; files/libxml2-2.15.4-{reader,buffer}-*.patch,
+# see their descriptions). None of them reaches Chromium (it doesn't use the reader API);
+# they protect the system's other users of libxml2. Drop each once upstream releases a fix.
 
 PYTHON_COMPAT=( python3_{12..14} )
 PYTHON_REQ_USE="xml(+)"
@@ -60,6 +66,13 @@ PATCHES=(
 	"${FILESDIR}"/${PN}-2.14.2-no-git.patch
 	"${FILESDIR}"/${PN}-2.15.4-chromium-check-xmlGrowCapacity-result.patch
 	"${FILESDIR}"/${PN}-2.15.4-chromium-parser-check-eof-trailing-whitespace.patch
+	"${FILESDIR}"/${PN}-2.15.4-buffer-addhead-nul.patch
+	"${FILESDIR}"/${PN}-2.15.4-reader-walker-input-double-free.patch
+	"${FILESDIR}"/${PN}-2.15.4-reader-encoding-null-input.patch
+	"${FILESDIR}"/${PN}-2.15.4-reader-free-doc-state.patch
+	"${FILESDIR}"/${PN}-2.15.4-reader-handed-doc-valid-states.patch
+	"${FILESDIR}"/${PN}-2.15.4-reader-reset-state.patch
+	"${FILESDIR}"/${PN}-2.15.4-reader-keep-current-doc.patch
 )
 
 src_unpack() {

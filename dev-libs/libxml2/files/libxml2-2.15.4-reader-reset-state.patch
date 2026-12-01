@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 22:46:10 +0000
+Subject: [PATCH] xmlreader: Reset per-document reader state on reuse
+
+The reuse functions (xmlReaderNewMemory/Doc/File/Fd/IO via
+xmlTextReaderSetup, and xmlReaderNewWalker) kept reader fields that
+describe the previous document:
+
+- reader->state stayed XML_TEXTREADER_ERROR after a document with an
+  error, so xmlTextReaderRead() returned -1 for every later document
+  until the reader was recreated (denial of service for applications
+  that reuse one reader).
+- reader->preserves, which xmlTextReaderPreserve() increments and only
+  leaving the preserved node decrements, stayed non-zero after an
+  error, so the reader stopped freeing nodes it had read in all later
+  documents.
+- reader->preserve, set by xmlTextReaderCurrentDoc(), stayed set, so
+  the reader never freed later documents.
+- xmlReaderNewWalker() kept depth, the validation mode and the parser
+  context's validate flag: xmlTextReaderDepth() and
+  xmlTextReaderIsValid() reported values of the previous document.
+- reader->ent kept pointing into the previous document.
+
+Reset them when the reader is set up for a new document.
+
+Upstream issues:
+https://gitlab.gnome.org/GNOME/libxml2/-/issues/1163
+https://gitlab.gnome.org/GNOME/libxml2/-/issues/1212 (depth, validity)
+CVE: CVE-2026-137069
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ xmlreader.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/xmlreader.c b/xmlreader.c
+index 8a90e7b..35595f0 100644
+--- a/xmlreader.c
++++ b/xmlreader.c
+@@ -4770,6 +4770,7 @@ xmlTextReaderSetup(xmlTextReader *reader,
+ 
+     reader->doc = NULL;
+     reader->entNr = 0;
++    reader->ent = NULL;
+     reader->parserFlags = options;
+     reader->validate = XML_TEXTREADER_NOT_VALIDATE;
+     if ((input != NULL) && (reader->input != NULL) &&
+@@ -4817,6 +4818,9 @@ xmlTextReaderSetup(xmlTextReader *reader,
+     reader->sax->cdataBlock = xmlTextReaderCDataBlock;
+ 
+     reader->mode = XML_TEXTREADER_MODE_INITIAL;
++    reader->state = XML_TEXTREADER_START;
++    reader->depth = 0;
++    reader->preserves = 0;
+     reader->node = NULL;
+     reader->curnode = NULL;
+     if (input != NULL) {
+@@ -4849,6 +4853,8 @@ xmlTextReaderSetup(xmlTextReader *reader,
+ 	    xmlParserInputBufferPtr buf;
+ 
+ 	    xmlCtxtReset(reader->ctxt);
++	    /* The reset freed the previous document */
++	    reader->preserve = 0;
+ 	    buf = xmlAllocParserInputBuffer(XML_CHAR_ENCODING_NONE);
+ 	    if (buf == NULL) return(-1);
+ 	    inputStream = xmlNewInputStream(reader->ctxt);
+@@ -5227,9 +5233,14 @@ xmlReaderNewWalker(xmlTextReader *reader, xmlDoc *doc)
+     }
+     if (reader->ctxt != NULL) {
+ 	xmlCtxtReset(reader->ctxt);
++	/* The reset freed the previous document */
++	reader->preserve = 0;
++	/* The walked document isn't validated */
++	reader->ctxt->validate = 0;
+     }
+ 
+     reader->entNr = 0;
++    reader->ent = NULL;
+     reader->input = NULL;
+     reader->mode = XML_TEXTREADER_MODE_INITIAL;
+     reader->node = NULL;
+@@ -5239,6 +5250,9 @@ xmlReaderNewWalker(xmlTextReader *reader, xmlDoc *doc)
+     reader->allocs = XML_TEXTREADER_CTXT;
+     reader->doc = doc;
+     reader->state = XML_TEXTREADER_START;
++    reader->depth = 0;
++    reader->preserves = 0;
++    reader->validate = XML_TEXTREADER_NOT_VALIDATE;
+     if (reader->dict == NULL) {
+         if ((reader->ctxt != NULL) && (reader->ctxt->dict != NULL))
+ 	    reader->dict = reader->ctxt->dict;
+-- 
+2.43.0
+
