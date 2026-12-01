@@ -253,9 +253,8 @@ CHROMIUM_COPIUM_PATCHES=(
 	# 160.0.8191.0's .gn names a vendored Python as a list (script_executable = [ ... ]), which
 	# the eclass's one-line substitution can't replace; this makes it "python3" again.
 	cr160-no-python-vendoring.patch
-	# grit compresses .pak resources with the zstd executable by default since 160.0.8191.0:
-	# with USE=system-zstd, a //third_party/zstd:zstd target that copies the system's.
-	cr160-unbundle-zstd-executable.patch
+	# (cr160-unbundle-zstd-executable.patch, which 160.0.8191.0 needed: 160.0.8195.3's
+	# build/linux/unbundle/zstd.gn has the same //third_party/zstd:zstd target.)
 )
 
 # 158 supports a system Crubit (dev-util/crubit, rust_crubit_root) with the prebuilt system

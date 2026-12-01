@@ -371,7 +371,9 @@ Google's Linux Canary (160.0.8191.0, 2026-11-29, `SLOT="canary"`), which had rep
   npm keep list is 156's (traced on the builds of 160.0.8171.0 and 160.0.8191.0: same packages).
 - 160.0.8191.0's `.gn` names a vendored Python as a list: copium's `cr160-no-python-vendoring.patch`
   restores a single `script_executable` for the eclass to set. grit compresses `.pak` resources
-  with the zstd executable by default: copium's `cr160-unbundle-zstd-executable.patch` (USE=system-zstd).
+  with the zstd executable by default: copium's `cr160-unbundle-zstd-executable.patch` (USE=system-zstd)
+  added a `//third_party/zstd:zstd` target copying the system's; 8195.3's `build/linux/unbundle/zstd.gn`
+  has it (the patch is dropped: it still applied, and gn stopped on the duplicate target).
 - Patches rebased: `chromium-160-no-runtime-executable-downloads.patch` (8191: TranslateKit's
   library source and CanTranslate moved; the new Autofill Custom Form Control Scripts component,
   page JavaScript, is not registered either), `chromium-160-hardened-0183-seccomp-restrict-dynamic-code-support.patch`,
