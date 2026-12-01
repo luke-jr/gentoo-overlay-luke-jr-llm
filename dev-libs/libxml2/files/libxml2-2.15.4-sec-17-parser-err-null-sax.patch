@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 23:28:41 +0000
+Subject: [PATCH] parser: Handle NULL ctxt->sax in xmlCtxtErrMemory and
+ xmlCtxtVErr
+
+xmlSchemaValidateStream() with a NULL SAX handler, and
+xmlSchemaValidateFile(), deliberately use a parser context whose sax
+member is NULL. If an allocation failed while the input stream was set
+up (before the schema validator is plugged in), xmlCtxtErrMemory()
+read ctxt->sax->initialized: NULL pointer dereference.
+
+Treat a NULL SAX handler like one without error callbacks, so the error
+goes to the global handler. Do the same in xmlCtxtVErr(), which picks
+its channel the same way; I didn't find a way to raise a non-memory
+error on such a context without SAX handler, so this part is hardening.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1215
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ parserInternals.c | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/parserInternals.c b/parserInternals.c
+index 4d3f6d7..c5a890b 100644
+--- a/parserInternals.c
++++ b/parserInternals.c
+@@ -194,6 +194,9 @@ xmlCtxtErrMemory(xmlParserCtxt *ctxt)
+     if (ctxt->errorHandler) {
+         schannel = ctxt->errorHandler;
+         data = ctxt->errorCtxt;
++    } else if (ctxt->sax == NULL) {
++        /* xmlSchemaValidateStream uses contexts without SAX handler */
++        data = ctxt->userData;
+     } else if ((ctxt->sax->initialized == XML_SAX2_MAGIC) &&
+         (ctxt->sax->serror != NULL)) {
+         schannel = ctxt->sax->serror;
+@@ -364,8 +367,9 @@ xmlCtxtVErr(xmlParserCtxt *ctxt, xmlNode *node, xmlErrorDomain domain,
+         if (ctxt->errorHandler) {
+             schannel = ctxt->errorHandler;
+             data = ctxt->errorCtxt;
+-        } else if ((ctxt->sax->initialized == XML_SAX2_MAGIC) &&
+-            (ctxt->sax->serror != NULL)) {
++        } else if ((ctxt->sax != NULL) &&
++                   (ctxt->sax->initialized == XML_SAX2_MAGIC) &&
++                   (ctxt->sax->serror != NULL)) {
+             schannel = ctxt->sax->serror;
+             data = ctxt->userData;
+         } else if ((domain == XML_FROM_VALID) || (domain == XML_FROM_DTD)) {
+@@ -375,7 +379,10 @@ xmlCtxtVErr(xmlParserCtxt *ctxt, xmlNode *node, xmlErrorDomain domain,
+                 channel = ctxt->vctxt.error;
+             data = ctxt->vctxt.userData;
+         } else {
+-            if (level == XML_ERR_WARNING)
++            /* xmlSchemaValidateStream uses contexts without SAX handler */
++            if (ctxt->sax == NULL)
++                channel = NULL;
++            else if (level == XML_ERR_WARNING)
+                 channel = ctxt->sax->warning;
+             else
+                 channel = ctxt->sax->error;
+-- 
+2.43.0
+

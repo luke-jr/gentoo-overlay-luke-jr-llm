@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 23:19:56 +0000
+Subject: [PATCH] parser: Reset more per-document state in xmlCtxtReset
+
+xmlCtxtReset() (also used by xmlCtxtResetPush(), the xmlCtxtRead*()
+functions and readers reused with xmlReaderNewMemory() and friends)
+left four pieces of state of the previous document:
+
+- Local catalogs added by an oasis-xml-catalog processing instruction
+  (XML_PARSE_CATALOG_PI) leaked: ctxt->catalogs was set to NULL before
+  the check that frees it. Free it, then clear it.
+- ctxt->intSubName kept the previous DOCTYPE name, so
+  xmlCtxtGetDocTypeDecl() returned it while parsing a document without
+  DOCTYPE. (A dictionary string, so this was stale but not freed
+  memory.)
+- The HTML node info stack (nodeInfoNr, nodeInfo) kept the entries of
+  a push parse that stopped inside an element; the next document's node
+  records got their start positions. The entries are only written to,
+  inside the table, so no memory error, but wrong records.
+- ctxt->validate stayed 0 after SAX2 cleared it for a document without
+  DTD, so after xmlCtxtResetPush() an invalid document was reported as
+  valid although XML_PARSE_DTDVALID was still set. Turn it on again if
+  the options ask for DTD validation. (Unlike the reporter's reference
+  patch this doesn't clear the flag when the options lack
+  XML_PARSE_DTDVALID, so code that sets ctxt->validate directly keeps
+  working.)
+
+Clearing the node info stack depends on the NULL check in
+htmlParserFinishElementParsing() (issue 1175), which is applied before
+this patch.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1216
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ parser.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/parser.c b/parser.c
+index f2d26f4..84381a7 100644
+--- a/parser.c
++++ b/parser.c
+@@ -13060,6 +13060,9 @@ xmlCtxtReset(xmlParserCtxt *ctxt)
+     ctxt->nameNr = 0;
+     ctxt->name = NULL;
+ 
++    ctxt->nodeInfoNr = 0;
++    ctxt->nodeInfo = NULL;
++
+     ctxt->nsNr = 0;
+     xmlParserNsReset(ctxt->nsdb);
+ 
+@@ -13079,6 +13082,7 @@ xmlCtxtReset(xmlParserCtxt *ctxt)
+         xmlFree(ctxt->extSubSystem);
+         ctxt->extSubSystem = NULL;
+     }
++    ctxt->intSubName = NULL;
+     if (ctxt->directory != NULL) {
+         xmlFree(ctxt->directory);
+         ctxt->directory = NULL;
+@@ -13098,6 +13102,12 @@ xmlCtxtReset(xmlParserCtxt *ctxt)
+     ctxt->nsWellFormed = 1;
+     ctxt->disableSAX = 0;
+     ctxt->valid = 1;
++    /*
++     * SAX2 clears ctxt->validate for a document without DTD. Turn it on
++     * again if the options ask for validation.
++     */
++    if ((!ctxt->html) && (ctxt->options & XML_PARSE_DTDVALID))
++        ctxt->validate = 1;
+     /* The root and final DTD checks are due again for the next document */
+     ctxt->vctxt.flags &= ~XML_VCTXT_DTD_VALIDATED;
+     ctxt->record_info = 0;
+@@ -13106,7 +13116,6 @@ xmlCtxtReset(xmlParserCtxt *ctxt)
+     ctxt->inSubset = 0;
+     ctxt->errNo = XML_ERR_OK;
+     ctxt->depth = 0;
+-    ctxt->catalogs = NULL;
+     ctxt->sizeentities = 0;
+     ctxt->sizeentcopy = 0;
+     xmlInitNodeInfoSeq(&ctxt->node_seq);
+@@ -13124,6 +13133,7 @@ xmlCtxtReset(xmlParserCtxt *ctxt)
+     if (ctxt->catalogs != NULL)
+ 	xmlCatalogFreeLocal(ctxt->catalogs);
+ #endif
++    ctxt->catalogs = NULL;
+     ctxt->nbErrors = 0;
+     ctxt->nbWarnings = 0;
+     if (ctxt->lastError.code != XML_ERR_OK)
+-- 
+2.43.0
+

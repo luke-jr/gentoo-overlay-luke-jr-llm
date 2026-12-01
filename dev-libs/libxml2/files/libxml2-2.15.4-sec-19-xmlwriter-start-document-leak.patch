@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 23:29:16 +0000
+Subject: [PATCH] xmlwriter: Release the previous encoder in
+ xmlTextWriterStartDocument
+
+Writing several documents with one xmlTextWriter (EndDocument, then
+StartDocument again) leaked: xmlTextWriterStartDocument() installed the
+new document's encoder in the output buffer without closing the one
+already there, and without an encoding it set the conversion buffer to
+NULL without freeing it. Both belong to the output buffer, which frees
+them when it is closed (xmlOutputBufferClose).
+
+Close the previous encoder before installing the new one, and free the
+conversion buffer when no encoding is used.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1217
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ xmlwriter.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/xmlwriter.c b/xmlwriter.c
+index 607d7ca..419fa49 100644
+--- a/xmlwriter.c
++++ b/xmlwriter.c
+@@ -515,6 +515,12 @@ xmlTextWriterStartDocument(xmlTextWriter *writer, const char *version,
+         }
+     }
+ 
++    /*
++     * The output buffer owns its encoder and conversion buffer. Release
++     * the ones of a previous document written with this writer.
++     */
++    if (writer->out->encoder != NULL)
++        xmlCharEncCloseFunc(writer->out->encoder);
+     writer->out->encoder = encoder;
+     if (encoder != NULL) {
+ 	if (writer->out->conv == NULL) {
+@@ -523,8 +529,11 @@ xmlTextWriterStartDocument(xmlTextWriter *writer, const char *version,
+         xmlCharEncOutput(writer->out, 1);
+         if ((writer->doc != NULL) && (writer->doc->encoding == NULL))
+             writer->doc->encoding = xmlStrdup((xmlChar *)writer->out->encoder->name);
+-    } else
++    } else {
++        if (writer->out->conv != NULL)
++            xmlBufFree(writer->out->conv);
+         writer->out->conv = NULL;
++    }
+ 
+     sum = 0;
+     count = xmlOutputBufferWriteString(writer->out, "<?xml version=");
+-- 
+2.43.0
+

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 23:27:57 +0000
+Subject: [PATCH] schemas: Don't keep the document if xmlSchemaValidateDoc
+ returns early
+
+xmlSchemaValidateDoc() stores the document in the validation context.
+For a document without a document element it reported
+XML_SCHEMAV_DOCUMENT_ELEMENT_MISSING and returned without clearing
+ctxt->doc (the normal path clears it in xmlSchemaPostRun()). A later
+xmlSchemaValidateStream() or xmlSchemaValidateFile() on the same context
+saw ctxt->doc in xmlSchemaVStart() and walked that document instead of
+reading its input: heap-use-after-free in xmlDocGetRootElement() if the
+caller had freed it, a NULL dereference in xmlSchemaFormatNodeForError()
+otherwise. Error messages also took the file name from it.
+
+Clear ctxt->doc on that early return, and when xmlSchemaPreRun() fails
+(allocation failure), which returns before xmlSchemaPostRun() too.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1211
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ xmlschemas.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/xmlschemas.c b/xmlschemas.c
+index 192a449..5b96a5f 100644
+--- a/xmlschemas.c
++++ b/xmlschemas.c
+@@ -27674,8 +27674,11 @@ xmlSchemaVStart(xmlSchemaValidCtxtPtr vctxt)
+ {
+     int ret = 0;
+ 
+-    if (xmlSchemaPreRun(vctxt) < 0)
++    if (xmlSchemaPreRun(vctxt) < 0) {
++        /* xmlSchemaPostRun isn't reached, don't keep the document */
++        vctxt->doc = NULL;
+         return(-1);
++    }
+ 
+     if (vctxt->doc != NULL) {
+ 	/*
+@@ -27752,6 +27755,8 @@ xmlSchemaValidateDoc(xmlSchemaValidCtxt *ctxt, xmlDoc *doc)
+ 	    XML_SCHEMAV_DOCUMENT_ELEMENT_MISSING,
+ 	    (xmlNodePtr) doc, NULL,
+ 	    "The document has no document element", NULL, NULL);
++        /* Don't keep the document for later validations */
++        ctxt->doc = NULL;
+         return (ctxt->err);
+     }
+     ctxt->validationRoot = ctxt->node;
+-- 
+2.43.0
+
