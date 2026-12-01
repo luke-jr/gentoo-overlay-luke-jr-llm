@@ -40,7 +40,7 @@ ICU4X_COMMIT="031d9e89f6a3fd26a14491e090729d46094328fd" # 2.4.0
 TEMPORAL_COMMIT="6a5d18375acd62ba778726df68cdc9dd3d09f285" # timezone_provider 0.2.6
 ICU_DATA_COMMIT="6e2dfbcdd5da2148f13e78e15c22fec5637ee4a2" # icu-data: tzdata 2025c
 TZDATA_VER="2025c"
-HARFRUST_COMMIT="0de7fe25ded6672336733163b8ff8c7c83b80732" # harfrust_capi 0.16.0
+HARFRUST_COMMIT="bc38b4e8f1e42a67b063e23151346edcabdb0a91" # harfrust_capi 0.16.2
 
 # The crates the generators are built with (from their Cargo.lock files: the
 # tools' own, or files/*.Cargo.lock for those that don't commit one), minus
@@ -765,7 +765,7 @@ src_install() {
 	_ins icu_properties-v2 2.4.0 src "${i}/components/properties/src/enum_values.rs"
 	_ins timezone_provider-v0_2 0.2.6 src/data "${w}/temporal-${TEMPORAL_COMMIT}"/provider/src/data/*.rs.data
 	_ins zoneinfo64-v0_3 0.3.0 src/data "${out}/zoneinfo64/zoneinfo64.res"
-	_ins harfrust_capi-v0_16 0.16.0 include "${out}/harfrust_capi/hr.h"
+	_ins harfrust_capi-v0_16 0.16.2 include "${out}/harfrust_capi/hr.h"
 	unset -f _ins
 
 	local dir
