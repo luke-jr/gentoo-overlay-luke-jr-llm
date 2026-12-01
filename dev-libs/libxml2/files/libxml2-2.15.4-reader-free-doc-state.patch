@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 22:44:57 +0000
+Subject: [PATCH] xmlreader: Free per-document state before the document goes
+ away
+
+The reader keeps state that points into the current document:
+
+- reader->faketext, the text node returned by
+  xmlTextReaderReadAttributeValue() for a namespace declaration, has
+  its doc pointer set to the document, and xmlFreeNode() reads
+  doc->dict.
+- the DTD validation states (ctxt->vctxt.vstateTab) point to element
+  declarations of the document's DTD and to its nodes, and popping them
+  runs the content model regexp of the declaration and may report an
+  error with the node's name.
+
+Only xmlTextReaderClose() freed this state. The reuse functions
+(xmlReaderNewMemory/Doc/File/Fd/IO via xmlTextReaderSetup, and
+xmlReaderNewWalker) reset the parser context, which frees the
+document, but left the state in place; xmlTextReaderGetRemainder()
+freed the document as well. The next xmlTextReaderClose() or
+xmlFreeTextReader() then popped validation states into the freed DTD
+(heap-use-after-free in xmlValidatePopElement, contents of freed memory
+can end up in validation error messages) or freed faketext reading the
+freed document (heap-use-after-free in xmlFreeNode).
+
+Move the cleanup from xmlTextReaderClose() into a helper and also call
+it when the reader is reused and in xmlTextReaderGetRemainder(), before
+the document is freed. Free faketext without looking at its document:
+its content never comes from a dictionary, and the document may already
+have been freed by a caller who got it from xmlTextReaderCurrentDoc()
+after parsing had finished, or who passed it to xmlReaderWalker().
+
+Upstream issues:
+https://gitlab.gnome.org/GNOME/libxml2/-/issues/1163
+https://gitlab.gnome.org/GNOME/libxml2/-/issues/1208 (faketext part)
+CVE: CVE-2026-137067, CVE-2026-137068
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ xmlreader.c | 69 ++++++++++++++++++++++++++++++++++++++++-------------
+ 1 file changed, 53 insertions(+), 16 deletions(-)
+
+diff --git a/xmlreader.c b/xmlreader.c
+index 4a03243..6c5c7b4 100644
+--- a/xmlreader.c
++++ b/xmlreader.c
+@@ -547,6 +547,51 @@ xmlTextReaderFreeDoc(xmlTextReaderPtr reader, xmlDocPtr cur) {
+     xmlFree(cur);
+ }
+ 
++#ifdef LIBXML_VALID_ENABLED
++/*
++ * Pop and free the DTD validation states. They point into the DTD of
++ * the current document, so this must be done while it still exists.
++ */
++static void
++xmlTextReaderFreeValidStates(xmlTextReaderPtr reader) {
++    if (reader->ctxt == NULL)
++        return;
++    if ((reader->ctxt->vctxt.vstateTab != NULL) &&
++        (reader->ctxt->vctxt.vstateMax > 0)) {
++#ifdef LIBXML_REGEXP_ENABLED
++        while (reader->ctxt->vctxt.vstateNr > 0)
++            xmlValidatePopElement(&reader->ctxt->vctxt, NULL, NULL, NULL);
++#endif /* LIBXML_REGEXP_ENABLED */
++        xmlFree(reader->ctxt->vctxt.vstateTab);
++        reader->ctxt->vctxt.vstateTab = NULL;
++        reader->ctxt->vctxt.vstateMax = 0;
++    }
++}
++#endif /* LIBXML_VALID_ENABLED */
++
++/*
++ * Free the state the reader keeps for the current document: the fake
++ * text node and the DTD validation states. This must be done before
++ * the document is freed or reset, and before the reader is reused.
++ */
++static void
++xmlTextReaderFreeDocState(xmlTextReaderPtr reader) {
++    if (reader->faketext != NULL) {
++        /*
++         * The content of faketext never comes from a dictionary, so
++         * don't let xmlFreeNode look at its document: that may have
++         * been freed already by the caller who got it from
++         * xmlTextReaderCurrentDoc or passed it to xmlReaderWalker.
++         */
++        reader->faketext->doc = NULL;
++        xmlFreeNode(reader->faketext);
++        reader->faketext = NULL;
++    }
++#ifdef LIBXML_VALID_ENABLED
++    xmlTextReaderFreeValidStates(reader);
++#endif
++}
++
+ /************************************************************************
+  *									*
+  *			The reader core parser				*
+@@ -2204,23 +2249,8 @@ xmlTextReaderClose(xmlTextReader *reader) {
+     reader->node = NULL;
+     reader->curnode = NULL;
+     reader->mode = XML_TEXTREADER_MODE_CLOSED;
+-    if (reader->faketext != NULL) {
+-        xmlFreeNode(reader->faketext);
+-        reader->faketext = NULL;
+-    }
++    xmlTextReaderFreeDocState(reader);
+     if (reader->ctxt != NULL) {
+-#ifdef LIBXML_VALID_ENABLED
+-	if ((reader->ctxt->vctxt.vstateTab != NULL) &&
+-	    (reader->ctxt->vctxt.vstateMax > 0)){
+-#ifdef LIBXML_REGEXP_ENABLED
+-            while (reader->ctxt->vctxt.vstateNr > 0)
+-                xmlValidatePopElement(&reader->ctxt->vctxt, NULL, NULL, NULL);
+-#endif /* LIBXML_REGEXP_ENABLED */
+-	    xmlFree(reader->ctxt->vctxt.vstateTab);
+-	    reader->ctxt->vctxt.vstateTab = NULL;
+-	    reader->ctxt->vctxt.vstateMax = 0;
+-	}
+-#endif /* LIBXML_VALID_ENABLED */
+ 	xmlStopParser(reader->ctxt);
+ 	if (reader->ctxt->myDoc != NULL) {
+ 	    if (reader->preserve == 0)
+@@ -2447,6 +2477,7 @@ xmlTextReaderGetRemainder(xmlTextReader *reader) {
+     reader->mode = XML_TEXTREADER_MODE_EOF;
+     if (reader->ctxt != NULL) {
+ 	xmlStopParser(reader->ctxt);
++	xmlTextReaderFreeDocState(reader);
+ 	if (reader->ctxt->myDoc != NULL) {
+ 	    if (reader->preserve == 0)
+ 		xmlTextReaderFreeDoc(reader, reader->ctxt->myDoc);
+@@ -4780,6 +4811,11 @@ xmlTextReaderSetup(xmlTextReader *reader,
+     reader->node = NULL;
+     reader->curnode = NULL;
+     if (input != NULL) {
++        /*
++         * Drop the state of the previous document before the parser
++         * context is reset, which frees that document.
++         */
++        xmlTextReaderFreeDocState(reader);
+         if (xmlBufUse(reader->input->buffer) < 4) {
+             xmlParserInputBufferRead(input, 4);
+         }
+@@ -5176,6 +5212,7 @@ xmlReaderNewWalker(xmlTextReader *reader, xmlDoc *doc)
+     if (reader == NULL)
+         return (-1);
+ 
++    xmlTextReaderFreeDocState(reader);
+     if ((reader->input != NULL) && (reader->allocs & XML_TEXTREADER_INPUT)) {
+         xmlFreeParserInputBuffer(reader->input);
+     }
+-- 
+2.43.0
+

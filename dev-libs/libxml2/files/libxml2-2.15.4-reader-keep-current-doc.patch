@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 22:46:30 +0000
+Subject: [PATCH] xmlreader: Don't free a document from xmlTextReaderCurrentDoc
+ on reuse
+
+xmlTextReaderCurrentDoc() documents that the reader will not destroy
+the returned document and that the caller must free it, and
+xmlTextReaderClose() and xmlFreeTextReader() respect that. The reuse
+functions (xmlReaderNewMemory/Doc/File/Fd/IO via xmlTextReaderSetup,
+and xmlReaderNewWalker) did not: xmlCtxtReset() freed the document, so
+a caller following the documentation freed it a second time (double
+free in xmlFreeDoc), and any later access to it was a use-after-free.
+
+Detach a document handed to the caller before resetting the parser
+context, as xmlTextReaderClose() does.
+
+example/reader4.c relied on the old behaviour: it called
+xmlTextReaderCurrentDoc() for every file but freed only the last
+document. Free each document in processDoc() instead. Applications
+written like the old example now leak one document per reuse instead
+of risking a double free; applications that follow the documented
+contract (or call xmlTextReaderClose() before reusing the reader) are
+fixed.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1163
+(case "m2")
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ example/reader4.c | 21 ++++++++-------------
+ xmlreader.c       | 17 ++++++++++++++---
+ 2 files changed, 22 insertions(+), 16 deletions(-)
+
+diff --git a/example/reader4.c b/example/reader4.c
+index 3c0d1b9..f991ef3 100644
+--- a/example/reader4.c
++++ b/example/reader4.c
+@@ -44,16 +44,21 @@ static void processDoc(xmlTextReaderPtr readerPtr) {
+ 
+     if (ret != 0) {
+       fprintf(stderr, "%s: Failed to parse\n", URL);
+-      return;
++    } else {
++      printf("%s: Processed ok\n", (const char *)URL);
+     }
+ 
+-    printf("%s: Processed ok\n", (const char *)URL);
++    /*
++     * Since we've called xmlTextReaderCurrentDoc, we now have to
++     * clean up after ourselves: the reader doesn't free the document,
++     * not even when it is reused for the next file.
++     */
++    xmlFreeDoc(docPtr);
+ }
+ 
+ int main(int argc, char **argv) {
+     xmlTextReaderPtr readerPtr;
+     int i;
+-    xmlDocPtr docPtr;
+ 
+     if (argc < 2)
+         return(1);
+@@ -88,16 +93,6 @@ int main(int argc, char **argv) {
+         processDoc(readerPtr);
+     }
+ 
+-    /*
+-     * Since we've called xmlTextReaderCurrentDoc, we now have to
+-     * clean up after ourselves.  We only have to do this the last
+-     * time, because xmlReaderNewFile calls xmlCtxtReset which takes
+-     * care of it.
+-     */
+-    docPtr = xmlTextReaderCurrentDoc(readerPtr);
+-    if (docPtr != NULL)
+-      xmlFreeDoc(docPtr);
+-
+     /*
+      * Clean up the reader.
+      */
+diff --git a/xmlreader.c b/xmlreader.c
+index 35595f0..c65f3f6 100644
+--- a/xmlreader.c
++++ b/xmlreader.c
+@@ -3928,7 +3928,8 @@ xmlTextReaderPreservePattern(xmlTextReader *reader, const xmlChar *pattern,
+  * Hacking interface allowing to get the xmlDoc corresponding to the
+  * current document being accessed by the xmlTextReader.
+  * NOTE: as a result of this call, the reader will not destroy the
+- *       associated XML document and calling #xmlFreeDoc on the result
++ *       associated XML document, not even when it is closed or reused
++ *       for another document, and calling #xmlFreeDoc on the result
+  *       is needed once the reader parsing has finished.
+  *
+  * @param reader  the xmlTextReader used
+@@ -4852,8 +4853,13 @@ xmlTextReaderSetup(xmlTextReader *reader,
+ 	    xmlParserInputPtr inputStream;
+ 	    xmlParserInputBufferPtr buf;
+ 
++	    /*
++	     * A document obtained with xmlTextReaderCurrentDoc belongs
++	     * to the caller, don't let the reset free it.
++	     */
++	    if (reader->preserve)
++	        reader->ctxt->myDoc = NULL;
+ 	    xmlCtxtReset(reader->ctxt);
+-	    /* The reset freed the previous document */
+ 	    reader->preserve = 0;
+ 	    buf = xmlAllocParserInputBuffer(XML_CHAR_ENCODING_NONE);
+ 	    if (buf == NULL) return(-1);
+@@ -5232,8 +5238,13 @@ xmlReaderNewWalker(xmlTextReader *reader, xmlDoc *doc)
+         xmlFreeParserInputBuffer(reader->input);
+     }
+     if (reader->ctxt != NULL) {
++	/*
++	 * A document obtained with xmlTextReaderCurrentDoc belongs
++	 * to the caller, don't let the reset free it.
++	 */
++	if (reader->preserve)
++	    reader->ctxt->myDoc = NULL;
+ 	xmlCtxtReset(reader->ctxt);
+-	/* The reset freed the previous document */
+ 	reader->preserve = 0;
+ 	/* The walked document isn't validated */
+ 	reader->ctxt->validate = 0;
+-- 
+2.43.0
+

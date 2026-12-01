@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 22:49:17 +0000
+Subject: [PATCH] xmlreader: Don't pop validation states into a document given
+ away
+
+xmlTextReaderCurrentDoc() hands the document to the caller, who frees
+it with xmlFreeDoc() once parsing has finished. With DTD validation,
+the reader keeps validation states that point to element declarations
+in the document's DTD and to its nodes until it is closed or reused. If
+the document ended with an error inside an element, or the caller
+stopped reading early, xmlTextReaderClose() or xmlFreeTextReader()
+after xmlFreeDoc(), which the documentation allows, popped these
+states: heap-use-after-free in xmlValidatePopElement reading the freed
+element declaration, running its freed content model and possibly
+reporting freed memory in an error message. Reusing the reader after
+freeing the document did the same.
+
+Add an internal function that frees the states without looking at
+what they point to, and use it instead of popping when the document
+was handed to the caller. To know which states own a regexp execution
+context without reading the declaration, always initialize the exec
+field in vstateVPush.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1208
+(DTD validation part)
+CVE: CVE-2026-137072
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/private/parser.h |  5 +++++
+ valid.c                  | 24 ++++++++++++++++++++++++
+ xmlreader.c              | 13 +++++++++++--
+ 3 files changed, 40 insertions(+), 2 deletions(-)
+
+diff --git a/include/private/parser.h b/include/private/parser.h
+index 5750659..935ee18 100644
+--- a/include/private/parser.h
++++ b/include/private/parser.h
+@@ -27,6 +27,11 @@
+  */
+ #define XML_VCTXT_IN_ENTITY (1u << 3)
+ 
++#if defined(LIBXML_VALID_ENABLED) && defined(LIBXML_REGEXP_ENABLED)
++XML_HIDDEN void
++xmlValidFreeElementStates(xmlValidCtxt *ctxt);
++#endif
++
+ /*
+  * TODO: Rename to avoid confusion with xmlParserInputFlags
+  */
+diff --git a/valid.c b/valid.c
+index 774f51a..5b392f4 100644
+--- a/valid.c
++++ b/valid.c
+@@ -235,6 +235,7 @@ vstateVPush(xmlValidCtxtPtr ctxt, xmlElementPtr elemDecl, xmlNodePtr node) {
+     ctxt->vstate = &ctxt->vstateTab[ctxt->vstateNr];
+     ctxt->vstateTab[ctxt->vstateNr].elemDecl = elemDecl;
+     ctxt->vstateTab[ctxt->vstateNr].node = node;
++    ctxt->vstateTab[ctxt->vstateNr].exec = NULL;
+     if ((elemDecl != NULL) && (elemDecl->etype == XML_ELEMENT_TYPE_ELEMENT)) {
+ 	if (elemDecl->contModel == NULL)
+ 	    xmlValidBuildContentModel(ctxt, elemDecl);
+@@ -5431,6 +5432,29 @@ xmlValidatePopElement(xmlValidCtxt *ctxt, xmlDoc *doc ATTRIBUTE_UNUSED,
+     }
+     return(ret);
+ }
++
++/**
++ * Free the states pushed by #xmlValidatePushElement without popping
++ * them. Unlike #xmlValidatePopElement, this doesn't access the element
++ * declarations and nodes the states refer to, so it can be used after
++ * the document or its DTD has been freed.
++ *
++ * @param ctxt  the validation context
++ */
++void
++xmlValidFreeElementStates(xmlValidCtxt *ctxt) {
++    if (ctxt == NULL)
++        return;
++
++    while (ctxt->vstateNr > 0) {
++        ctxt->vstateNr--;
++        xmlRegFreeExecCtxt(ctxt->vstateTab[ctxt->vstateNr].exec);
++        ctxt->vstateTab[ctxt->vstateNr].exec = NULL;
++        ctxt->vstateTab[ctxt->vstateNr].elemDecl = NULL;
++        ctxt->vstateTab[ctxt->vstateNr].node = NULL;
++    }
++    ctxt->vstate = NULL;
++}
+ #endif /* LIBXML_REGEXP_ENABLED */
+ 
+ /**
+diff --git a/xmlreader.c b/xmlreader.c
+index 6c5c7b4..8a90e7b 100644
+--- a/xmlreader.c
++++ b/xmlreader.c
+@@ -559,8 +559,17 @@ xmlTextReaderFreeValidStates(xmlTextReaderPtr reader) {
+     if ((reader->ctxt->vctxt.vstateTab != NULL) &&
+         (reader->ctxt->vctxt.vstateMax > 0)) {
+ #ifdef LIBXML_REGEXP_ENABLED
+-        while (reader->ctxt->vctxt.vstateNr > 0)
+-            xmlValidatePopElement(&reader->ctxt->vctxt, NULL, NULL, NULL);
++        if (reader->preserve) {
++            /*
++             * The document was handed to the caller with
++             * xmlTextReaderCurrentDoc, who may have freed it already.
++             * Free the states without looking at its DTD.
++             */
++            xmlValidFreeElementStates(&reader->ctxt->vctxt);
++        } else {
++            while (reader->ctxt->vctxt.vstateNr > 0)
++                xmlValidatePopElement(&reader->ctxt->vctxt, NULL, NULL, NULL);
++        }
+ #endif /* LIBXML_REGEXP_ENABLED */
+         xmlFree(reader->ctxt->vctxt.vstateTab);
+         reader->ctxt->vctxt.vstateTab = NULL;
+-- 
+2.43.0
+

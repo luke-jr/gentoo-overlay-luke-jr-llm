@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 22:44:02 +0000
+Subject: [PATCH] xmlreader: Don't free the input in xmlReaderNewWalker unless
+ owned
+
+xmlReaderNewWalker() freed reader->input unconditionally. The input
+belongs to the reader only if XML_TEXTREADER_INPUT is set in
+reader->allocs:
+
+- xmlTextReaderClose() frees the input and clears that flag but left
+  reader->input pointing to the freed buffer, so xmlTextReaderClose()
+  followed by xmlReaderNewWalker() freed it a second time.
+- A reader created with xmlNewTextReader() doesn't own its input; the
+  caller frees it, so xmlReaderNewWalker() caused a double free there
+  as well.
+
+Check reader->allocs in xmlReaderNewWalker() like the other functions
+do, and reset reader->input in xmlTextReaderClose() after freeing it.
+
+Upstream issue: https://gitlab.gnome.org/GNOME/libxml2/-/issues/1212
+CVE: CVE-2026-137073
+Not in upstream libxml2 as of 2026-12-01.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ xmlreader.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/xmlreader.c b/xmlreader.c
+index 2878615..b6b86ae 100644
+--- a/xmlreader.c
++++ b/xmlreader.c
+@@ -2230,6 +2230,7 @@ xmlTextReaderClose(xmlTextReader *reader) {
+     }
+     if ((reader->input != NULL)  && (reader->allocs & XML_TEXTREADER_INPUT)) {
+ 	xmlFreeParserInputBuffer(reader->input);
++	reader->input = NULL;
+ 	reader->allocs -= XML_TEXTREADER_INPUT;
+     }
+     return(0);
+@@ -5175,7 +5176,7 @@ xmlReaderNewWalker(xmlTextReader *reader, xmlDoc *doc)
+     if (reader == NULL)
+         return (-1);
+ 
+-    if (reader->input != NULL) {
++    if ((reader->input != NULL) && (reader->allocs & XML_TEXTREADER_INPUT)) {
+         xmlFreeParserInputBuffer(reader->input);
+     }
+     if (reader->ctxt != NULL) {
+-- 
+2.43.0
+
