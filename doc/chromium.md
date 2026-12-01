@@ -37,7 +37,7 @@ masked) keeps the previous set and its packages.
    and the same for the overlay package versions only they build with (for 160: `=dev-build/gn-0.2658 **`,
    `dev-util/chromium-node-modules:160 **`, `dev-util/chromium-rust-crates:160 **`,
    `dev-util/chromium-icu4x-datagen:160 **` and the `dev-util/crubit` build for your Rust, e.g.
-   `=dev-util/crubit-1.98.1_p20261124 **`; `emerge`
+   `=dev-util/crubit-1.98.1_p20261126 **`; `emerge`
    names any it is missing; gn is one slot and 158/159 can't use 160's gn, so building one of them
    swaps gn back to 0.2616). Don't unmask `www-client/chromium`: since
    2026-11-05 (bug #982204), `::gentoo`'s `profiles/package.mask` masks only
@@ -339,12 +339,14 @@ OpenXR's with `USE=-openxr`, XNNPACK's RISC-V kernels).
 
 ## 160
 
-`160.0.8191.0` is 160's port ahead of its Beta (Google's Linux Canary release of 2026-11-29:
-`SLOT="canary"`, no keywords), from Google's lite tarball (160 branches on 2026-11-30, Beta
-2026-12-02). It replaced 160.0.8171.0 (Linux Dev, 2026-11-20), the Canary being much closer to
-what becomes the branch. Differences from 159:
-- Pins: gn 0.2658; Crubit commit 20261124 (`dev-util/crubit-*_p20261124`, for Rust 1.98.1,
-  1.99.0 and 1.99.1); Node 26.13.1 (`NODE_VER`, which pulls a newer `net-libs/nodejs` into the
+`160.0.8195.3` is 160's port ahead of its Beta: the newest tag of 160's release branch
+(`refs/branch-heads/8195`, cut 2026-12-01; Linux Dev moves to it: `SLOT="unstable"`, no keywords),
+from Google's lite tarball (Beta expected 2026-12-02). Before the branch point the port followed
+Google's Linux Canary (160.0.8191.0, 2026-11-29, `SLOT="canary"`), which had replaced 160.0.8171.0
+(Linux Dev, 2026-11-20). Differences from 159:
+- Pins: gn 0.2658 (8195.3 pins 0.2660, two internal cleanups later); Crubit commit 20261126
+  (`dev-util/crubit-*_p20261126`, for Rust 1.98.1, 1.99.0, 1.99.1 and 1.100.0; 8191.0 had
+  20261124); Node 26.13.1 (`NODE_VER`, which pulls a newer `net-libs/nodejs` into the
   build); the WebDriver BiDi Web Bluetooth spec at an unmerged pull request's head (whatwg/bluetooth
   #672), because chromium-bidi hand-added `simulateGattMtuChange`, which only that PR has.
 - Crubit's `rust_api_from_cpp` (C++ to Rust bindings, `rs_bindings_from_cc`), which 160 turns on,
@@ -361,14 +363,17 @@ what becomes the branch. Differences from 159:
 - New checked-in generated file (160.0.8191.0): harfrust_capi's `include/hr.h` (HarfRust's C
   API, which Blink includes even with USE=system-harfbuzz), made by cbindgen:
   `dev-util/chromium-rust-crates:160` regenerates it.
-- Per-major packages: `dev-util/chromium-rust-crates:160` (160.1), `chromium-node-modules:160`
+- Per-major packages: `dev-util/chromium-rust-crates:160` (160.2: harfrust_capi 0.16.2 in 8195.3,
+  which has upstream the four patches Chromium had applied to 0.16.0), `chromium-node-modules:160`
   (160.1: puppeteer-core 25.19.0) and `chromium-icu4x-datagen:160` (8191's icu4x_datagen compiles
   Chromium's own transliterator rule sets, `third_party/rust/icu4x_data/transliterators/`);
   `gnrt:158` is reused (8191's gnrt only drops a crate setting its config no longer uses). The
-  npm keep list is 156's (traced on the builds of 160.0.8171.0 and 160.0.8191.0: same packages).
+  npm keep list is 156's (traced on the builds of 160.0.8171.0, 160.0.8191.0 and 160.0.8195.3: same packages).
 - 160.0.8191.0's `.gn` names a vendored Python as a list: copium's `cr160-no-python-vendoring.patch`
   restores a single `script_executable` for the eclass to set. grit compresses `.pak` resources
-  with the zstd executable by default: copium's `cr160-unbundle-zstd-executable.patch` (USE=system-zstd).
+  with the zstd executable by default: copium's `cr160-unbundle-zstd-executable.patch` (USE=system-zstd)
+  added a `//third_party/zstd:zstd` target copying the system's; 8195.3's `build/linux/unbundle/zstd.gn`
+  has it (the patch is dropped: it still applied, and gn stopped on the duplicate target).
 - Patches rebased: `chromium-160-no-runtime-executable-downloads.patch` (8191: TranslateKit's
   library source and CanTranslate moved; the new Autofill Custom Form Control Scripts component,
   page JavaScript, is not registered either), `chromium-160-hardened-0183-seccomp-restrict-dynamic-code-support.patch`,

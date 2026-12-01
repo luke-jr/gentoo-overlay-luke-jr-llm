@@ -10,8 +10,8 @@ EAPI=8
 GN_MIN_VER=0.2658
 # chromium-tools/get-chromium-toolchain-strings.py (or just use Chromicler)
 TEST_FONT="9c07d19d9c5ee1ff94f717e6fb17e0c8c354e6f9"
-BUNDLED_CLANG_VER="llvmorg-24-init-22088-g7ba4f04e-3"
-BUNDLED_RUST_VER="277240238554297f93fa9ee3c7643dfa03ccbbb4-3"
+BUNDLED_CLANG_VER="llvmorg-24-init-22876-g87a9299d-2"
+BUNDLED_RUST_VER="b8794ab3b96cbe1cd0698ecec35b7ffcedc9e995-1"
 # third_party/node/update_node_binaries (NODE_VERSION)
 NODE_VER="26.13.1"
 GO_MIN_VER="1.25.0"
@@ -40,7 +40,7 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 # The dev-util/crubit this version needs: <Rust version>_p<CRUBIT_DATE>, the commit date of
 # CRUBIT_REVISION in tools/rust/update_rust.py (each Crubit version has its own slot). BDEPEND
 # names the one for RUST_MIN_VER, the only Rust that goes with LLVM_COMPAT.
-CRUBIT_DATE="20261124"
+CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
@@ -188,9 +188,10 @@ LICENSE+=" IJG ISC LGPL-2 LGPL-2.1 MIT MPL-1.1 MPL-2.0 Ms-PL Old-MIT PSF-2 SGI-B
 LICENSE+=" Unicode-DFS-2015 Unlicense UoI-NCSA ZLIB libtiff openssl"
 LICENSE+=" rar? ( unRAR )"
 
-# The next major, ahead of its Beta: Google's Linux Canary release (SLOT = the Linux channel);
-# no keywords (accepted only explicitly, with **).
-SLOT="canary"
+# The next major, ahead of its Beta: a tag of its release branch (refs/branch-heads/8195), which
+# Linux Dev moves to; SLOT = the Linux channel ("unstable" is Dev), without the "fixes" sub-slot
+# while it has nothing beyond Google's tag. No keywords (accepted only explicitly, with **).
+SLOT="unstable"
 
 # The overlay's patches, after the Gentoo patchset's common ones.
 CHROMIUM_PATCHES=(
@@ -252,9 +253,8 @@ CHROMIUM_COPIUM_PATCHES=(
 	# 160.0.8191.0's .gn names a vendored Python as a list (script_executable = [ ... ]), which
 	# the eclass's one-line substitution can't replace; this makes it "python3" again.
 	cr160-no-python-vendoring.patch
-	# grit compresses .pak resources with the zstd executable by default since 160.0.8191.0:
-	# with USE=system-zstd, a //third_party/zstd:zstd target that copies the system's.
-	cr160-unbundle-zstd-executable.patch
+	# (cr160-unbundle-zstd-executable.patch, which 160.0.8191.0 needed: 160.0.8195.3's
+	# build/linux/unbundle/zstd.gn has the same //third_party/zstd:zstd target.)
 )
 
 # 158 supports a system Crubit (dev-util/crubit, rust_crubit_root) with the prebuilt system
