@@ -368,7 +368,7 @@ Google's Linux Canary (160.0.8191.0, 2026-11-29, `SLOT="canary"`), which had rep
   (160.1: puppeteer-core 25.19.0) and `chromium-icu4x-datagen:160` (8191's icu4x_datagen compiles
   Chromium's own transliterator rule sets, `third_party/rust/icu4x_data/transliterators/`);
   `gnrt:158` is reused (8191's gnrt only drops a crate setting its config no longer uses). The
-  npm keep list is 156's (traced on the builds of 160.0.8171.0 and 160.0.8191.0: same packages).
+  npm keep list is 156's (traced on the builds of 160.0.8171.0, 160.0.8191.0 and 160.0.8195.3: same packages).
 - 160.0.8191.0's `.gn` names a vendored Python as a list: copium's `cr160-no-python-vendoring.patch`
   restores a single `script_executable` for the eclass to set. grit compresses `.pak` resources
   with the zstd executable by default: copium's `cr160-unbundle-zstd-executable.patch` (USE=system-zstd)
