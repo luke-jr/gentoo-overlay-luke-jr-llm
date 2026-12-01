@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-c4973512b7a1c3e8232941b03e36ed0037044462 (refs/branch-heads/8154@{#2314}), for the
+d2636f4d835f76b3dcf1b9332a28277eb52c6405 (refs/branch-heads/8154@{#2323}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2314}.
+8154@{#2323}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..c4973512b7a1 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..d2636f4d835f and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), third_party/devtools-frontend/src 3d48567555b6..c9c1d13c34cf (under
 third_party/devtools-frontend/src/), third_party/libvpx/source/libvpx
@@ -223,6 +223,12 @@ Commits contributing to it (oldest first):
   7ce774aa68d7 [M159][iOS][RA] Add feature flag for no-passwords UI (8154@{#2309})
   e36c3f2f8f09 [M159] [Reading mode] Validate link nodes in `OnLinkClicked()` (8154@{#2313})
   c4973512b7a1 Roll commits from side projects in M159 (Skia b28bf388e7fb..0426edc17189, 8154@{#2314})
+  72804a7db08c [M159] [Actor] Let the user stop a running ExecuteJs script (8154@{#2315})
+  143be99403a9 Revert "[Dictation] Do not show dictation IPH without a microphone" (8154@{#2318})
+  9fdf9c84306d [M159] net: Run SSPI calls one at a time on a shared sequence (8154@{#2319})
+  f288b28f85f2 [M159] [contextual-tasks] Hide Lens homework page action while ABA cue shows (8154@{#2320})
+  83b8f2246f12 [M159] [LHS] Add standalone <ntp-lhs-brandmark> component (8154@{#2321})
+  d2636f4d835f [M159] cc: Release resources exported to a dismissed unbounded frame sink (8154@{#2323})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -280,7 +286,7 @@ Dependency commits of those rolls that touch kept files:
   f2f87d7723b0 Version 15.9.128.52 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at c4973512b7a1 (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
+version at d2636f4d835f (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
 c9c1d13c34cf) (or third_party/libvpx/source/libvpx's 6f89cfbcc99f) (or Skia's 0426edc17189)
 (or V8's f2f87d7723b0).
 
@@ -313,7 +319,7 @@ index 03ba44ef..c7828e2 100644
  
      # Animation test files.
 diff --git a/cc/trees/layer_tree_host_impl.cc b/cc/trees/layer_tree_host_impl.cc
-index 3ac369fa..552e3a8 100644
+index 3ac369fa..1b88721d 100644
 --- a/cc/trees/layer_tree_host_impl.cc
 +++ b/cc/trees/layer_tree_host_impl.cc
 @@ -501,6 +501,33 @@
@@ -367,29 +373,70 @@ index 3ac369fa..552e3a8 100644
  
        // Create a capture render pass if we're in the capture phase for this
        // render surface.
+@@ -4538,6 +4569,11 @@
+   // this assumption is violated, we may modify resources no longer considered
+   // as exported while the display compositor is still making use of them,
+   // leading to visual mistakes.
++  // The unbounded frame sink's frames use these resources too, so it can't be
++  // used anymore either. Dismissing it first releases its own exports.
++  if (unbounded_frame_sink_handler_) {
++    unbounded_frame_sink_handler_->DismissFrameSink();
++  }
+   resource_provider_->ReleaseAllExportedResources(/*lose=*/true);
+ 
+   // We don't know if the next LayerTreeFrameSink will support GPU
 diff --git a/cc/trees/unbounded_frame_sink_handler.cc b/cc/trees/unbounded_frame_sink_handler.cc
-index 34e081a..fc65f4c 100644
+index 34e081a..71065e7f 100644
 --- a/cc/trees/unbounded_frame_sink_handler.cc
 +++ b/cc/trees/unbounded_frame_sink_handler.cc
-@@ -29,6 +29,9 @@
+@@ -5,12 +5,15 @@
+ #include "cc/trees/unbounded_frame_sink_handler.h"
+ 
+ #include <utility>
++#include <vector>
+ 
+ #include "cc/trees/layer_tree_host_impl.h"
+ #include "components/viz/client/client_resource_provider.h"
+ #include "components/viz/common/quads/compositor_frame.h"
+ #include "components/viz/common/resources/returned_resource.h"
+ #include "components/viz/common/resources/transferable_resource.h"
++#include "gpu/command_buffer/client/client_shared_image.h"
++#include "ui/gfx/gpu_fence_handle.h"
+ 
+ namespace cc {
+ 
+@@ -27,6 +30,7 @@
+ void UnboundedFrameSinkHandler::SetFrameSink(
+     std::unique_ptr<LayerTreeFrameSink> frame_sink,
      const viz::LocalSurfaceId& local_surface_id) {
++  DismissFrameSink();
    frame_sink_ = std::move(frame_sink);
    local_surface_id_ = local_surface_id;
-+  last_submitted_local_surface_id_ = viz::LocalSurfaceId();
-+  last_submitted_size_in_pixels_ = gfx::Size();
-+  last_requested_size_in_pixels_ = gfx::Size();
    if (frame_sink_) {
-     frame_sink_->BindToClient(this);
-     frame_sink_->SetLocalSurfaceId(local_surface_id);
-@@ -43,6 +46,7 @@
+@@ -43,6 +47,22 @@
    local_surface_id_ = viz::LocalSurfaceId();
    last_submitted_local_surface_id_ = viz::LocalSurfaceId();
    last_submitted_size_in_pixels_ = gfx::Size();
 +  last_requested_size_in_pixels_ = gfx::Size();
++
++  if (exported_resources_.empty()) {
++    return;
++  }
++  // Viz can't return resources to a detached sink, so release this sink's
++  // references as lost because Viz may still be using them.
++  std::vector<viz::ReturnedResource> lost_resources;
++  lost_resources.reserve(exported_resources_.size());
++  for (const auto& [id, count] : exported_resources_) {
++    lost_resources.emplace_back(id, gpu::SharedImageExportResult(),
++                                gfx::GpuFenceHandle(), count, /*lost=*/true);
++  }
++  exported_resources_.clear();
++  host_impl_->resource_provider()->ReceiveReturnsFromParent(
++      std::move(lost_resources));
  }
  
  void UnboundedFrameSinkHandler::SetLocalSurfaceId(
-@@ -55,12 +59,30 @@
+@@ -55,14 +75,39 @@
  
  void UnboundedFrameSinkHandler::SubmitFrame(viz::CompositorFrame frame) {
    if (frame_sink_ && local_surface_id_.is_valid()) {
@@ -419,12 +466,50 @@ index 34e081a..fc65f4c 100644
 +    last_requested_size_in_pixels_ = requested_size_in_pixels;
      last_submitted_size_in_pixels_ = frame.size_in_pixels();
      last_submitted_local_surface_id_ = local_surface_id_;
++    // In TreesInViz, Viz returns unbounded resources directly to
++    // LayerContextImpl.
++    if (!host_impl_->settings().trees_in_viz_in_viz_process) {
++      for (const viz::TransferableResource& resource : frame.resource_list) {
++        ++exported_resources_[resource.id];
++      }
++    }
      frame_sink_->SubmitCompositorFrame(std::move(frame),
+                                        /*hit_test_data_changed=*/false);
+   } else {
+@@ -71,7 +116,8 @@
+     std::vector<viz::ReturnedResource> returned_resources =
+         viz::TransferableResource::ReturnResources(frame.resource_list);
+     if (!returned_resources.empty()) {
+-      ReclaimResources(std::move(returned_resources));
++      host_impl_->resource_provider()->ReceiveReturnsFromParent(
++          std::move(returned_resources));
+     }
+   }
+ }
+@@ -83,6 +129,18 @@
+ 
+ void UnboundedFrameSinkHandler::ReclaimResources(
+     std::vector<viz::ReturnedResource> resources) {
++  for (const viz::ReturnedResource& resource : resources) {
++    auto it = exported_resources_.find(resource.id);
++    if (it == exported_resources_.end()) {
++      // Exports aren't tracked in the Viz process (see SubmitFrame()).
++      continue;
++    }
++    CHECK_GE(it->second, resource.count);
++    it->second -= resource.count;
++    if (it->second == 0) {
++      exported_resources_.erase(it);
++    }
++  }
+   host_impl_->resource_provider()->ReceiveReturnsFromParent(
+       std::move(resources));
+ }
 diff --git a/cc/trees/unbounded_frame_sink_handler.h b/cc/trees/unbounded_frame_sink_handler.h
-index cb69cac..ee2dd335 100644
+index cb69cac..6e311f49 100644
 --- a/cc/trees/unbounded_frame_sink_handler.h
 +++ b/cc/trees/unbounded_frame_sink_handler.h
-@@ -9,6 +9,7 @@
+@@ -9,11 +9,14 @@
  #include <vector>
  
  #include "base/memory/raw_ptr.h"
@@ -432,7 +517,14 @@ index cb69cac..ee2dd335 100644
  #include "cc/trees/layer_tree_frame_sink.h"
  #include "cc/trees/layer_tree_frame_sink_client.h"
  #include "components/viz/common/hit_test/hit_test_region_list.h"
-@@ -24,7 +25,7 @@
++#include "components/viz/common/resources/resource_id.h"
+ #include "components/viz/common/resources/returned_resource.h"
+ #include "components/viz/common/surfaces/local_surface_id.h"
++#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
+ #include "ui/gfx/geometry/size.h"
+ 
+ namespace viz {
+@@ -24,7 +27,7 @@
  
  class LayerTreeHostImpl;
  
@@ -441,8 +533,13 @@ index cb69cac..ee2dd335 100644
   public:
    explicit UnboundedFrameSinkHandler(LayerTreeHostImpl* host_impl);
    ~UnboundedFrameSinkHandler() override;
-@@ -65,7 +66,11 @@
+@@ -63,9 +66,16 @@
+  private:
+   const raw_ptr<LayerTreeHostImpl> host_impl_;
    std::unique_ptr<LayerTreeFrameSink> frame_sink_;
++  // Unreturned export counts for resources submitted through `frame_sink_`,
++  // tracked so dismissing or replacing it releases only this sink's references.
++  absl::flat_hash_map<viz::ResourceId, int> exported_resources_;
    viz::LocalSurfaceId local_surface_id_;
    viz::LocalSurfaceId last_submitted_local_surface_id_;
 +  // Size of the last submitted frame, which later frames under the same
@@ -1634,6 +1731,239 @@ index d35590a..5a80584 100644
  
      {"contextual-tasks-ephemeral-branded-entry-point",
       contextual_tasks::flag_descriptions::
+diff --git a/chrome/browser/actor/tools/execute_js_tool_host.cc b/chrome/browser/actor/tools/execute_js_tool_host.cc
+index efe27443..e3cfa17 100644
+--- a/chrome/browser/actor/tools/execute_js_tool_host.cc
++++ b/chrome/browser/actor/tools/execute_js_tool_host.cc
+@@ -42,21 +42,32 @@
+     ToolDelegate& tool_delegate,
+     ActorSurfaceHandle target_actor_surface_handle,
+     const base::UnguessableToken& target_document_id,
+-    mojom::ToolActionPtr action)
++    std::string script_code,
++    uint32_t timeout_ms)
+     : Tool(task_id, tool_delegate),
+       actor_surface_handle_(target_actor_surface_handle),
+       target_document_id_(target_document_id),
+-      action_(std::move(action)) {}
++      script_code_(std::move(script_code)),
++      timeout_ms_(timeout_ms) {}
+ 
+ ExecuteJsToolHost::~ExecuteJsToolHost() {
+   TearDown();
+ }
+ 
+ void ExecuteJsToolHost::TearDown() {
++  // Unless the renderer finished the tool, cancel it there, whatever ended it
++  // early, e.g. its tab moving to another window or closing. Otherwise, its
++  // script could keep blocking the renderer, which other pages can share,
++  // until the script times out.
++  if (lifecycle_ == Lifecycle::kInvokeSent) {
++    CancelInRenderer();
++  }
++  lifecycle_ = Lifecycle::kDone;
+   timeout_timer_.Stop();
+   Observe(nullptr);
+   tab_will_detach_subscription_ = {};
+   target_document_render_frame_.reset();
++  canceller_.reset();
+   weak_ptr_factory_.InvalidateWeakPtrs();
+ }
+ 
+@@ -112,10 +123,10 @@
+   AggregatedJournalRenderFrameBinder::EnsureBound(journal(), *frame);
+   tool_done_callback_ = std::move(callback);
+ 
+-  const auto& execute_js_action = action_->get_execute_js();
+-
+   auto invocation = actor::mojom::ToolInvocation::New();
+-  invocation->action = action_->Clone();
++  invocation->action =
++      mojom::ToolAction::NewExecuteJs(mojom::ExecuteJsAction::New(
++          script_code_, timeout_ms_, canceller_.BindNewPipeAndPassReceiver()));
+   invocation->task_id = task_id();
+   invocation->target =
+       actor::mojom::ToolTarget::NewDomNodeId(kRootElementDomNodeId);
+@@ -139,9 +150,7 @@
+ 
+   // Mirror the renderer's handling of the timeout.
+   base::TimeDelta timeout =
+-      execute_js_action->timeout_ms
+-          ? base::Milliseconds(execute_js_action->timeout_ms)
+-          : kExecuteJsDefaultTimeout;
++      timeout_ms_ ? base::Milliseconds(timeout_ms_) : kExecuteJsDefaultTimeout;
+   timeout = std::min(timeout, kExecuteJsMaxTimeout);
+   timeout_timer_.Start(FROM_HERE, timeout + kRendererTimeoutSlack,
+                        base::BindOnce(&ExecuteJsToolHost::OnToolTimeout,
+@@ -150,19 +159,15 @@
+ 
+ void ExecuteJsToolHost::Cancel() {
+   if (lifecycle_ == Lifecycle::kInvokeSent) {
+-    if (target_document_render_frame_) {
+-      target_document_render_frame_->CancelTool(task_id());
+-    }
+     PostErrorResult(std::move(tool_done_callback_),
+                     mojom::ActionResultCode::kInvokeCanceled);
+   }
+ }
+ 
+ std::string ExecuteJsToolHost::DebugString() const {
+-  return absl::StrFormat(
+-      "ExecuteJsToolHost: script_code:%s",
+-      base::TruncateUTF8ToByteSize(action_->get_execute_js()->script_code,
+-                                   kExecuteJsMaxLoggedScriptBytes));
++  return absl::StrFormat("ExecuteJsToolHost: script_code:%s",
++                         base::TruncateUTF8ToByteSize(
++                             script_code_, kExecuteJsMaxLoggedScriptBytes));
+ }
+ 
+ GURL ExecuteJsToolHost::JournalURL() const {
+@@ -246,7 +251,6 @@
+ void ExecuteJsToolHost::PostErrorResult(ToolCallback tool_callback,
+                                         mojom::ActionResultCode code,
+                                         const std::string& message) {
+-  lifecycle_ = Lifecycle::kDone;
+   TearDown();
+   if (tool_callback) {
+     std::move(tool_callback)
+@@ -255,14 +259,23 @@
+ }
+ 
+ void ExecuteJsToolHost::OnToolTimeout() {
+-  if (target_document_render_frame_) {
+-    target_document_render_frame_->CancelTool(task_id());
+-  }
+   PostErrorResult(std::move(tool_done_callback_),
+                   mojom::ActionResultCode::kExecuteJsTimeout,
+                   "The renderer did not finish the script in time.");
+ }
+ 
++void ExecuteJsToolHost::CancelInRenderer() {
++  // The renderer handles `CancelTool()` on its main thread, which the script
++  // blocks while it runs, so also cancel through `canceller_`, which the
++  // renderer handles off the main thread.
++  if (canceller_) {
++    canceller_->Cancel();
++  }
++  if (target_document_render_frame_) {
++    target_document_render_frame_->CancelTool(task_id());
++  }
++}
++
+ void ExecuteJsToolHost::RenderFrameDeleted(content::RenderFrameHost* rfh) {
+   if (lifecycle_ == Lifecycle::kInvokeSent &&
+       rfh == target_document_.AsRenderFrameHostIfValid()) {
+@@ -292,9 +305,6 @@
+       !navigation_handle->IsSameDocument()) {
+     // The RenderFrame, and the tool in it, can outlive the document, so stop
+     // the tool rather than let it wait for a promise until its timeout.
+-    if (target_document_render_frame_) {
+-      target_document_render_frame_->CancelTool(task_id());
+-    }
+     PostErrorResult(std::move(tool_done_callback_),
+                     mojom::ActionResultCode::kExecuteJsNavigated,
+                     "The target frame navigated while the script was running.");
+diff --git a/chrome/browser/actor/tools/execute_js_tool_host.h b/chrome/browser/actor/tools/execute_js_tool_host.h
+index 997abec..6243f4bc 100644
+--- a/chrome/browser/actor/tools/execute_js_tool_host.h
++++ b/chrome/browser/actor/tools/execute_js_tool_host.h
+@@ -5,19 +5,21 @@
+ #ifndef CHROME_BROWSER_ACTOR_TOOLS_EXECUTE_JS_TOOL_HOST_H_
+ #define CHROME_BROWSER_ACTOR_TOOLS_EXECUTE_JS_TOOL_HOST_H_
+ 
++#include <cstdint>
+ #include <memory>
+ #include <string>
+ 
+ #include "base/timer/timer.h"
+ #include "chrome/browser/actor/actor_surface_handle.h"
+ #include "chrome/browser/actor/tools/tool.h"
+-#include "chrome/common/actor.mojom-forward.h"
++#include "chrome/common/actor.mojom.h"
+ #include "chrome/common/chrome_render_frame.mojom.h"
+ #include "components/actor/public/mojom/actor_types.mojom-forward.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "mojo/public/cpp/bindings/associated_remote.h"
++#include "mojo/public/cpp/bindings/remote.h"
+ 
+ namespace actor {
+ 
+@@ -28,7 +30,8 @@
+                     ToolDelegate& tool_delegate,
+                     ActorSurfaceHandle target_actor_surface_handle,
+                     const base::UnguessableToken& target_document_id,
+-                    mojom::ToolActionPtr action);
++                    std::string script_code,
++                    uint32_t timeout_ms);
+   ~ExecuteJsToolHost() override;
+ 
+   // actor::Tool implementation.
+@@ -67,16 +70,25 @@
+                        mojom::ActionResultCode code,
+                        const std::string& message = "");
+   void OnToolTimeout();
++  // Cancels the tool in the renderer, terminating its script if it is running.
++  void CancelInRenderer();
++  // Stops waiting for the tool, and cancels it in the renderer unless it
++  // finished there.
+   void TearDown();
+ 
+   Lifecycle lifecycle_{Lifecycle::kInitial};
+   ActorSurfaceHandle actor_surface_handle_;
+   const base::UnguessableToken target_document_id_;
+-  const mojom::ToolActionPtr action_;
++  const std::string script_code_;
++  // See `mojom::ExecuteJsAction::timeout_ms`.
++  const uint32_t timeout_ms_;
+   ToolCallback tool_done_callback_;
+ 
+   mojo::AssociatedRemote<chrome::mojom::ChromeRenderFrame>
+       target_document_render_frame_;
++  // Cancels the tool off the renderer's main thread, which its script can
++  // block.
++  mojo::Remote<mojom::ExecuteJsCanceller> canceller_;
+   content::WeakDocumentPtr target_document_;
+   content::FrameTreeNodeId target_frame_tree_node_id_;
+ 
+diff --git a/chrome/browser/actor/tools/execute_js_tool_request.cc b/chrome/browser/actor/tools/execute_js_tool_request.cc
+index d0cb994d..844d52dc 100644
+--- a/chrome/browser/actor/tools/execute_js_tool_request.cc
++++ b/chrome/browser/actor/tools/execute_js_tool_request.cc
+@@ -7,7 +7,6 @@
+ #include "chrome/browser/actor/actor_surface_handle.h"
+ #include "chrome/browser/actor/tools/execute_js_tool_host.h"
+ #include "chrome/browser/actor/tools/tool_request_visitor_functor.h"
+-#include "chrome/common/actor.mojom.h"
+ #include "chrome/common/actor/action_result.h"
+ #include "components/actor/public/mojom/actor_types.mojom.h"
+ 
+@@ -52,10 +51,9 @@
+                        "The target surface is no longer present.")};
+   }
+ 
+-  auto action = mojom::ExecuteJsAction::New(script_code_, timeout_ms_);
+   return {std::make_unique<ExecuteJsToolHost>(
+               task_id, tool_delegate, actor_surface_handle, target_document_id_,
+-              mojom::ToolAction::NewExecuteJs(std::move(action))),
++              script_code_, timeout_ms_),
+           MakeOkResult()};
+ }
+ 
+diff --git a/chrome/browser/actor/tools/script_tool_host.cc b/chrome/browser/actor/tools/script_tool_host.cc
+index 026a51ca..232540f5 100644
+--- a/chrome/browser/actor/tools/script_tool_host.cc
++++ b/chrome/browser/actor/tools/script_tool_host.cc
+@@ -170,7 +170,7 @@
+   RecordScriptToolInputSizeBytes(script_tool->input_arguments.size());
+ 
+   auto invocation = actor::mojom::ToolInvocation::New();
+-  invocation->action = action_->Clone();
++  invocation->action = mojom::ToolAction::NewScriptTool(script_tool.Clone());
+   invocation->task_id = task_id();
+   invocation->execution_id = execution_id_;
+   invocation->target =
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 index 66fc9124..2437a874 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
@@ -1687,8 +2017,53 @@ index 66fc9124..2437a874 100644
          return true;
        }
      }
+diff --git a/chrome/browser/contextual_cueing/contextual_cueing_controller.cc b/chrome/browser/contextual_cueing/contextual_cueing_controller.cc
+index fb0be69..df8270c 100644
+--- a/chrome/browser/contextual_cueing/contextual_cueing_controller.cc
++++ b/chrome/browser/contextual_cueing/contextual_cueing_controller.cc
+@@ -1699,6 +1699,8 @@
+       kActionAnchoredContextualCue);
+   page_action_controller->ClearOverrideTooltip(kActionAnchoredContextualCue);
+   page_action_controller->HideAnchoredMessage(kActionAnchoredContextualCue);
++  // The anchored message collapses to a suggestion chip when it times out.
++  page_action_controller->HideSuggestionChip(kActionAnchoredContextualCue);
+   page_action_controller->Hide(kActionAnchoredContextualCue);
+ #endif
+ }
+@@ -1730,6 +1732,14 @@
+   return iter != cue_targets_.end() ? iter->second.get() : nullptr;
+ }
+ 
++std::optional<CueTargetType>
++ContextualCueingController::GetShowingCueTargetType() const {
++  if (!active_cue_data_) {
++    return std::nullopt;
++  }
++  return active_cue_data_->cue_type;
++}
++
+ bool ContextualCueingController::ShouldRecordUcbStats(
+     CueTargetType type) const {
+   if (!base::FeatureList::IsEnabled(
+diff --git a/chrome/browser/contextual_cueing/contextual_cueing_controller.h b/chrome/browser/contextual_cueing/contextual_cueing_controller.h
+index 629bb55..5491a04f 100644
+--- a/chrome/browser/contextual_cueing/contextual_cueing_controller.h
++++ b/chrome/browser/contextual_cueing/contextual_cueing_controller.h
+@@ -135,6 +135,12 @@
+   // Returns the CueTarget for the given CueTargetType, or nullptr if there is
+   // none.
+   CueTarget* GetTarget(CueTargetType type);
++
++  // Returns the type of the target whose cue is showing on this tab, if any.
++  // It's set before the cue's page action is shown and cleared before it's
++  // hidden.
++  std::optional<CueTargetType> GetShowingCueTargetType() const;
++
+   bool ShouldRecordUcbStats(CueTargetType type) const;
+ 
+   void OnCueInteraction(
 diff --git a/chrome/browser/contextual_tasks/BUILD.gn b/chrome/browser/contextual_tasks/BUILD.gn
-index 68e386f..1086131b 100644
+index 68e386f..5063f46 100644
 --- a/chrome/browser/contextual_tasks/BUILD.gn
 +++ b/chrome/browser/contextual_tasks/BUILD.gn
 @@ -257,6 +257,7 @@
@@ -1721,7 +2096,15 @@ index 68e386f..1086131b 100644
    public_deps = [
      "//components/browser_apis/ui_controllers/toolbar:mojom_data_model",
      "//components/omnibox/browser:mojo_bindings",
-@@ -924,6 +933,7 @@
+@@ -759,6 +768,7 @@
+       "//components/contextual_search:test_support",
+       "//components/contextual_tasks/public:feature_list",
+       "//components/contextual_tasks/public:test_support",
++      "//components/lens:features",
+       "//components/omnibox/browser:test_support",
+       "//components/omnibox/common:features",
+       "//components/optimization_guide/content/browser:page_context_eligibility",
+@@ -924,6 +934,7 @@
    if (!is_android) {
      deps += [
        "//chrome/app:branded_strings",
@@ -1729,7 +2112,7 @@ index 68e386f..1086131b 100644
        "//chrome/browser/feature_engagement",
        "//chrome/browser/ui:browser_actions",
        "//chrome/browser/ui/hats:test_support",
-@@ -1124,6 +1134,7 @@
+@@ -1124,6 +1135,7 @@
        "//components/infobars/content",
        "//components/infobars/core",
        "//components/lens:enterprise_policy",
@@ -4905,7 +5288,7 @@ index 344bac2e..44da8ace 100644
    </ntp-iframe>
  ` : ''}
 diff --git a/chrome/browser/resources/new_tab_page/left_hand_side.ts b/chrome/browser/resources/new_tab_page/left_hand_side.ts
-index 2832e08..b606151 100644
+index 2832e08..43c343a5 100644
 --- a/chrome/browser/resources/new_tab_page/left_hand_side.ts
 +++ b/chrome/browser/resources/new_tab_page/left_hand_side.ts
 @@ -6,6 +6,8 @@
@@ -4917,39 +5300,15 @@ index 2832e08..b606151 100644
  import {EventTracker} from 'chrome://resources/js/event_tracker.js';
  import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
  import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
-@@ -14,23 +16,68 @@
+@@ -14,6 +16,7 @@
  import type {IframeElement} from './iframe.js';
  import {getCss} from './left_hand_side.css.js';
  import {getHtml} from './left_hand_side.html.js';
-+import {recordBoolean, recordDuration, recordEnumeration} from './metrics_utils.js';
++import {recordBoolean, recordDuration, recordThreadsRailExpandedAction, ThreadsRailExpandedAction} from './metrics_utils.js';
  import {WindowProxy} from './window_proxy.js';
  
  const DEFAULT_EXPANDED_LHS_WIDTH_PX = 261;
- 
-+// LINT.IfChange(NTPThreadsRailExpandedAction)
-+/**
-+ * User actions within the expanded threads rail forwarded to Chrome. This enum
-+ * must match the numbering for NTPThreadsRailExpandedAction in enums.xml. These
-+ * values are persisted to logs. Entries should not be renumbered, removed or
-+ * reused.
-+ */
-+export enum ThreadsRailExpandedAction {
-+  CLOSE_CLICKED = 0,
-+  NEW_THREAD_CLICKED = 1,
-+  NAVIGATE_CLICKED = 2,
-+  MAX_VALUE = NAVIGATE_CLICKED,
-+}
-+// LINT.ThenChange(//tools/metrics/histograms/metadata/new_tab_page/enums.xml:NTPThreadsRailExpandedAction)
-+
-+function recordThreadsRailExpandedAction(action: ThreadsRailExpandedAction) {
-+  recordEnumeration(
-+      'NewTabPage.ThreadsRail.ExpandedAction', action,
-+      ThreadsRailExpandedAction.MAX_VALUE + 1);
-+}
-+
- type NtpLhsThemeKey = keyof NtpLhsThemePalette;
- 
- interface NtpLhsSetThemeMessage {
+@@ -24,13 +27,36 @@
    type: NtpLhsMessageType.NTP_LHS_SET_THEME;
    theme: NtpLhsThemePalette;
    isDark?: boolean;
@@ -4986,7 +5345,7 @@ index 2832e08..b606151 100644
  };
  
  export enum NtpLhsMessageType {
-@@ -62,27 +109,53 @@
+@@ -62,27 +88,53 @@
  export type SearchToChromeLhsMessage = NtpLhsReadyMessage|NtpLhsCloseMessage|
      NtpLhsNewThreadMessage|NtpLhsNavigateMessage;
  
@@ -5049,7 +5408,7 @@ index 2832e08..b606151 100644
  export class LeftHandSideElement extends CrLitElement {
    static get is() {
      return 'cr-left-hand-side';
-@@ -98,13 +171,8 @@
+@@ -98,13 +150,8 @@
  
    static override get properties() {
      return {
@@ -5063,7 +5422,7 @@ index 2832e08..b606151 100644
        isDark: {
          type: Boolean,
          reflect: true,
-@@ -114,6 +182,7 @@
+@@ -114,6 +161,7 @@
          reflect: true,
        },
        isExpandedReady_: {type: Boolean},
@@ -5071,7 +5430,7 @@ index 2832e08..b606151 100644
        threadsRailPreloadDebounceMs_: {type: Number},
        view_: {
          type: String,
-@@ -123,32 +192,42 @@
+@@ -123,32 +171,42 @@
    }
  
    accessor isDark: boolean|undefined = undefined;
@@ -5121,7 +5480,7 @@ index 2832e08..b606151 100644
  
    override connectedCallback() {
      super.connectedCallback();
-@@ -159,13 +238,14 @@
+@@ -159,13 +217,14 @@
      this.eventTracker_.add(
          ColorChangeUpdater.forDocument().eventTarget, COLOR_PROVIDER_CHANGED,
          this.postThemeColors_);
@@ -5138,7 +5497,7 @@ index 2832e08..b606151 100644
      this.cancelPreloadTimer_();
    }
  
-@@ -176,20 +256,31 @@
+@@ -176,20 +235,31 @@
  
    override firstUpdated(changedProperties: PropertyValues<this>) {
      super.firstUpdated(changedProperties);
@@ -5178,7 +5537,7 @@ index 2832e08..b606151 100644
        this.setHostWidth_(
            this.isExpanded_ ? this.expandedWidth_ : this.collapsedWidth_);
      }
-@@ -200,13 +291,10 @@
+@@ -200,13 +270,10 @@
    // views, including hiding the folded rail while the ghost loader replaces
    // it, are handled in left_hand_side.css.
    protected getVisibleView_(): LhsView {
@@ -5195,7 +5554,7 @@ index 2832e08..b606151 100644
    }
  
    private setHostWidth_(width: number) {
-@@ -214,66 +302,79 @@
+@@ -214,66 +281,79 @@
          '--cr-left-hand-side-width', `${Math.round(width)}px`);
    }
  
@@ -5319,7 +5678,7 @@ index 2832e08..b606151 100644
    protected async onFoldedClick_() {
      await this.expand_();
    }
-@@ -283,7 +384,7 @@
+@@ -283,7 +363,7 @@
    }
  
    private schedulePreloadExpanded_() {
@@ -5328,7 +5687,7 @@ index 2832e08..b606151 100644
        return;
      }
      if (this.preloadTimerId_ !== null) {
-@@ -307,17 +408,37 @@
+@@ -307,17 +387,37 @@
    }
  
    private async preloadExpanded_() {
@@ -5368,7 +5727,7 @@ index 2832e08..b606151 100644
      this.cancelPreloadTimer_();
      await this.preloadExpanded_();
      this.isExpanded_ = true;
-@@ -342,21 +463,36 @@
+@@ -342,21 +442,36 @@
  
      switch (data.type) {
        case NtpLhsMessageType.NTP_LHS_READY: {
@@ -5408,7 +5767,7 @@ index 2832e08..b606151 100644
          this.fire('open-composebox');
          break;
        }
-@@ -370,6 +506,8 @@
+@@ -370,6 +485,8 @@
          if (url.protocol !== 'http:' && url.protocol !== 'https:') {
            return;
          }
@@ -5417,7 +5776,7 @@ index 2832e08..b606151 100644
          WindowProxy.getInstance().navigate(data.url);
          break;
        }
-@@ -378,11 +516,53 @@
+@@ -378,11 +495,53 @@
      }
    };
  
@@ -5473,7 +5832,7 @@ index 2832e08..b606151 100644
        return;
      }
      const computedStyle = getComputedStyle(this);
-@@ -394,10 +574,15 @@
+@@ -394,10 +553,15 @@
                             `--color-new-tab-page-threads-rail-${cssVarSuffix}`)
                         .trim();
      }
@@ -5489,6 +5848,403 @@ index 2832e08..b606151 100644
      };
      expanded.postMessage(message);
    };
+diff --git a/chrome/browser/resources/new_tab_page/lhs_brandmark.css b/chrome/browser/resources/new_tab_page/lhs_brandmark.css
+new file mode 100644
+index 0000000..246fc53
+--- /dev/null
++++ b/chrome/browser/resources/new_tab_page/lhs_brandmark.css
+@@ -0,0 +1,226 @@
++/* Copyright 2026 The Chromium Authors
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file. */
++
++/* #css_wrapper_metadata_start
++ * #type=style-lit
++ * #css_wrapper_metadata_end */
++
++/* "Search:" blocks are copied from Search (paths relative to
++ * google3/java/com/google/gws/plugins/magi/jslayout/ghosttaco/ unless noted).
++ * "NTP:" marks NTP-specific code. Mapping doc: go/ntp-lhs-brandmark. */
++
++:host {
++  /* Search: gws.sds.tokens.sys.Motion */
++  --brandmark-accelerate-easing: cubic-bezier(0.3, 0.0, 0.8, 0.15);
++  --brandmark-standard-easing: cubic-bezier(0.2, 0.0, 0, 1.0);
++  /* Search: aim_header_brandmark.html .lhs-brandmark-superg and
++   * .lhs-brandmark-wordmark path */
++  --brandmark-spring-easing: cubic-bezier(0.4, 1.38, 0.22, 0.96);
++  /* NTP: collapse stagger constants (5 * 6ms + 80ms = 110ms) from
++   * aim_header_brandmark.html .lhs-brandmark-wordmark. */
++  --brandmark-collapse-letter-duration: 80ms;
++  --brandmark-collapse-letter-step-delay: 6ms;
++  --brandmark-last-letter-index: 5;
++  --brandmark-super-g-url: url(
++      chrome://resources/cr_components/searchbox/icons/google_g_gradient.svg);
++  /* NTP: zero inline-size keeps the 92px wordmark from widening
++   * <cr-left-hand-side>'s initial fit-content width while #container paints
++   * above #folded and #expanded. */
++  align-self: start;
++  display: block;
++  inline-size: 0;
++  overflow: visible;
++  pointer-events: none;
++}
++
++/* Search: aim_header_brandmark.html .lhs-brandmark */
++#container {
++  display: grid;
++  pointer-events: none;
++  /* NTP: Search uses position: fixed; inline-size: 100%; z-index: 1001. */
++  inline-size: 0;
++  overflow: visible;
++  position: relative;
++  z-index: 1;
++}
++
++/* Search: aim_header_brandmark.html .lhs-brandmark-superg and .superg-logo
++ * (26px Super G at top: 37px, left: 18.5px). */
++#logoButton {
++  align-self: start;
++  grid-area: 1 / 1;
++  justify-self: start;
++  opacity: 1;
++  transform: scale(1);
++  visibility: visible;
++  /* NTP: 40px <cr-icon-button> matching cr_components/composebox/
++   * threads_rail.css #logoButton (30px top / 12px inline-start margin places
++   * the centered 26px glyph at top: 37px, inline-start: 19px). */
++  --cr-icon-button-fill-color: transparent;
++  --cr-icon-button-focus-outline-color: var(
++      --threads-rail-focus-outline-color, var(--cr-focus-outline-color));
++  --cr-icon-button-hover-background-color:
++      var(--color-new-tab-page-threads-rail-hover-background);
++  --cr-icon-button-icon-size: 26px;
++  --cr-icon-button-size: 40px;
++  align-items: center;
++  background-image: var(--brandmark-super-g-url);
++  background-position: center;
++  background-repeat: no-repeat;
++  background-size: 26px;
++  border-radius: 12px;
++  display: flex;
++  justify-content: center;
++  margin: 0;
++  margin-block-start: 30px;
++  margin-inline-start: 12px;
++  pointer-events: var(--lhs-folded-pointer-events, auto);
++}
++
++/* NTP: matches cr_components/composebox/threads_rail.css #logoButton. */
++@media (forced-colors: active) {
++  #logoButton {
++    --cr-icon-image: var(--brandmark-super-g-url);
++  }
++}
++
++/* Search: aim_header_brandmark.html .lhs-brandmark[data-lhsx]
++ * .lhs-brandmark-superg */
++:host([expanded]) #logoButton {
++  opacity: 0;
++  pointer-events: none;
++  /* 16.6px / 26px ~= 0.64 aligns the 26px Super G with the 92x30 wordmark's
++   * cap-height at the handoff point. */
++  transform: scale(0.64);
++  visibility: hidden;
++}
++
++/* Search: aim_header_brandmark.html .lhs-brandmark-wordmark */
++#wordmark {
++  align-items: center;
++  align-self: start;
++  block-size: 44px;
++  display: flex;
++  grid-area: 1 / 1;
++  justify-self: start;
++  margin-inline-start: 20px;
++  pointer-events: none;
++  visibility: hidden;
++  /* NTP: Search uses position: sticky; top: 32px. */
++  border-radius: 4px;
++  margin-block-start: 32px;
++  text-decoration: none;
++}
++
++/* NTP: matches the folded rail's focus ring. */
++#wordmark:focus-visible {
++  outline: 2px solid
++      var(--threads-rail-focus-outline-color, var(--cr-focus-outline-color));
++  outline-offset: 2px;
++}
++
++/* NTP: overflow: visible keeps spring-tilted glyphs unclipped. */
++#wordmark svg {
++  display: block;
++  forced-color-adjust: none;
++  overflow: visible;
++}
++
++/* Search: aim_header_brandmark.html .lhs-brandmark-wordmark path */
++#wordmark path {
++  opacity: 0;
++  transform: translate(-8px, 6px) scale(0.76) rotate(-6deg);
++  transform-box: fill-box;
++  transform-origin: 50% 100%;
++}
++
++/* Search: aim_header_brandmark.html .lhs-brandmark-wordmark
++ * .gws-output-pages-elements-search_form_logo__letter-1 */
++#wordmark path:first-child {
++  transform: translateY(4px) scale(0.84) rotate(-4deg);
++}
++
++/* Search: aim_header_brandmark.html .lhs-brandmark[data-lhsx]
++ * .lhs-brandmark-wordmark */
++:host([expanded]) #wordmark {
++  pointer-events: auto;
++  visibility: visible;
++}
++
++/* Search: aim_header_brandmark.html .lhs-brandmark[data-lhsx]
++ * .lhs-brandmark-wordmark path */
++:host([expanded]) #wordmark path {
++  opacity: 1;
++  transform: none;
++}
++
++/* Search: aim_header_brandmark.html .lhs-brandmark[data-lhsx]
++ * .lhs-brandmark-wordmark path (sds_color.constant_on_dark = #fff).
++ * NTP: uses the themed dark-rail brand foreground token. */
++:host([expanded][is-dark]) #wordmark path {
++  fill: var(--color-new-tab-page-threads-rail-brand-primary-font, #fff);
++}
++
++/* cr_shared_vars.css only defines --cr-animations-disabled: 1 under
++ * prefers-reduced-motion: reduce (leaving it unset otherwise), so animate
++ * whenever it is not 1. */
++@container not style(--cr-animations-disabled: 1) {
++  /* Search: aim_header_brandmark.html .lhs-brandmark-superg (non-hover-toggle
++   * branch). */
++  #logoButton {
++    transition: opacity 65ms linear 28ms,
++        transform 260ms var(--brandmark-spring-easing) 28ms,
++        visibility 0s;
++  }
++
++  /* Search: aim_header_brandmark.html .lhs-brandmark[data-lhsx]
++   * .lhs-brandmark-superg */
++  :host([expanded]) #logoButton {
++    transition: opacity 50ms linear 34ms,
++        transform 140ms var(--brandmark-spring-easing),
++        visibility 0s linear 140ms;
++  }
++
++  /* Search: aim_header_brandmark.html .lhs-brandmark-wordmark (delays hiding
++   * until letter 0 finishes its 5 * 6ms delay + 80ms transform = 110ms). */
++  #wordmark {
++    transition: visibility 0s linear calc(
++        var(--brandmark-last-letter-index) *
++            var(--brandmark-collapse-letter-step-delay) +
++        var(--brandmark-collapse-letter-duration));
++  }
++
++  /* Search: aim_header_brandmark.html .lhs-brandmark-wordmark path and
++   * .gws-output-pages-elements-search_form_logo__letter-1..6. step-end holds
++   * the expanded dark-mode fill past the 55ms opacity fade-out so letters do
++   * not flash back to brand colors while collapsing. */
++  #wordmark path {
++    transition:
++        transform var(--brandmark-collapse-letter-duration)
++            var(--brandmark-accelerate-easing),
++        opacity 55ms linear,
++        fill var(--brandmark-collapse-letter-duration) step-end;
++    transition-delay: calc(
++        (var(--brandmark-last-letter-index) - var(--i)) *
++        var(--brandmark-collapse-letter-step-delay));
++  }
++
++  /* Search: aim_header_brandmark.html .lhs-brandmark[data-lhsx]
++   * .lhs-brandmark-wordmark */
++  :host([expanded]) #wordmark {
++    transition: visibility 0s;
++  }
++
++  /* Search: aim_header_brandmark.html .lhs-brandmark[data-lhsx]
++   * .lhs-brandmark-wordmark path and
++   * .gws-output-pages-elements-search_form_logo__letter-1..6. */
++  :host([expanded]) #wordmark path {
++    transition: transform 420ms var(--brandmark-spring-easing),
++        opacity 95ms linear,
++        fill 280ms var(--brandmark-standard-easing);
++    transition-delay: calc(40ms + var(--i) * 22ms),
++        calc(40ms + var(--i) * 22ms),
++        calc(120ms + var(--i) * 30ms);
++  }
++}
+diff --git a/chrome/browser/resources/new_tab_page/lhs_brandmark.html.ts b/chrome/browser/resources/new_tab_page/lhs_brandmark.html.ts
+new file mode 100644
+index 0000000..a5de0903
+--- /dev/null
++++ b/chrome/browser/resources/new_tab_page/lhs_brandmark.html.ts
+@@ -0,0 +1,32 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {html, nothing} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import type {LhsBrandmarkElement} from './lhs_brandmark.js';
++import {getHtml as getGoogleWordmarkHtml} from './lhs_google_wordmark.html.js';
++
++export function getHtml(this: LhsBrandmarkElement) {
++  // clang-format off
++  return html`<!--_html_template_start_-->
++<div id="container">
++  <!-- Search: aim_header_brandmark.html .lhs-brandmark-superg /
++       #DesktopSuperGLogo (tooltip matches #GoogleSearchTooltip).
++       NTP: uses cr-icon-button to match the folded rail's #logoButton
++       (see cr_components/composebox/threads_rail.html.ts). -->
++  <cr-icon-button id="logoButton" suppress-rtl-flip ?inert="${this.expanded}"
++      title="${this.i18n('aimThreadsGoogleSearchLabel')}"
++      @click="${this.onLogoClick_}">
++  </cr-icon-button>
++  <!-- Search: aim_header_brandmark.html .lhs-brandmark-wordmark -->
++  <a id="wordmark" href="${this.getGoogleBaseUrl_() || nothing}"
++      ?inert="${!this.expanded}"
++      aria-label="${this.i18n('aimThreadsGoogleSearchLabel')}"
++      @click="${this.onLogoClick_}">
++    ${getGoogleWordmarkHtml.bind(this)()}
++  </a>
++</div>
++<!--_html_template_end_-->`;
++  // clang-format on
++}
+diff --git a/chrome/browser/resources/new_tab_page/lhs_brandmark.ts b/chrome/browser/resources/new_tab_page/lhs_brandmark.ts
+new file mode 100644
+index 0000000..70056bf4
+--- /dev/null
++++ b/chrome/browser/resources/new_tab_page/lhs_brandmark.ts
+@@ -0,0 +1,121 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
++
++import {recordThreadsRailAction, ThreadsRailAction} from 'chrome://resources/cr_components/composebox/threads_rail.js';
++import type {CrIconButtonElement} from 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
++import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import {I18nMixinLit, loadTimeData} from './i18n_setup.js';
++import {getCss} from './lhs_brandmark.css.js';
++import {getHtml} from './lhs_brandmark.html.js';
++import {recordThreadsRailExpandedAction, ThreadsRailExpandedAction} from './metrics_utils.js';
++import {WindowProxy} from './window_proxy.js';
++
++/**
++ * @fileoverview Persistent Google brandmark overlay for <cr-left-hand-side>
++ * that transitions between the folded 26px Super G button and the expanded
++ * 92x30 Google wordmark across the rail's expand/collapse cross-fade. The
++ * wordmark markup, styles and motion timings are copied from Search. Keep in
++ * sync. Mapping doc: go/ntp-lhs-brandmark.
++ */
++
++const LhsBrandmarkElementBase = I18nMixinLit(CrLitElement);
++
++export interface LhsBrandmarkElement {
++  $: {
++    logoButton: CrIconButtonElement,
++    wordmark: HTMLAnchorElement,
++  };
++}
++
++export class LhsBrandmarkElement extends LhsBrandmarkElementBase {
++  static get is() {
++    return 'ntp-lhs-brandmark';
++  }
++
++  static override get styles() {
++    return getCss();
++  }
++
++  override render() {
++    return getHtml.bind(this)();
++  }
++
++  static override get properties() {
++    return {
++      expanded: {
++        type: Boolean,
++        reflect: true,
++      },
++      googleBaseUrl_: {type: String},
++      isDark: {
++        type: Boolean,
++        reflect: true,
++      },
++    };
++  }
++
++  // Mirrors Search's data-lhsx attribute on .lhs-brandmark.
++  accessor expanded: boolean = false;
++  // Selects the dark-mode wordmark fill in lhs_brandmark.css.
++  accessor isDark: boolean = false;
++  private accessor googleBaseUrl_: string =
++      loadTimeData.valueExists('googleBaseUrl') ?
++      loadTimeData.getString('googleBaseUrl') :
++      '';
++
++  protected getGoogleBaseUrl_(): string {
++    return this.parseHttpUrl_(this.googleBaseUrl_) ? this.googleBaseUrl_ : '';
++  }
++
++  // NTP: stopPropagation prevents folded logo clicks from bubbling up to expand
++  // the rail; modified <a> clicks fall through to native new-tab/window
++  // navigation.
++  protected onLogoClick_(e: MouseEvent) {
++    if (e.button !== 0) {
++      return;
++    }
++    e.stopPropagation();
++    const googleBaseUrl = this.getGoogleBaseUrl_();
++    if (!googleBaseUrl) {
++      e.preventDefault();
++      return;
++    }
++    if (this.expanded) {
++      recordThreadsRailExpandedAction(ThreadsRailExpandedAction.LOGO_CLICKED);
++    } else {
++      recordThreadsRailAction(ThreadsRailAction.LOGO_CLICKED);
++    }
++    // Let native <a> handling open modified clicks (e.g. Ctrl/Cmd+Click for a
++    // new tab) without overriding them via WindowProxy.navigate().
++    if (e.currentTarget instanceof HTMLAnchorElement &&
++        (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)) {
++      return;
++    }
++    e.preventDefault();
++    WindowProxy.getInstance().navigate(googleBaseUrl);
++  }
++
++  private parseHttpUrl_(rawUrl: string): URL|null {
++    if (!rawUrl) {
++      return null;
++    }
++    try {
++      const url = new URL(rawUrl);
++      return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
++    } catch {
++      return null;
++    }
++  }
++}
++
++declare global {
++  interface HTMLElementTagNameMap {
++    'ntp-lhs-brandmark': LhsBrandmarkElement;
++  }
++}
++
++customElements.define(LhsBrandmarkElement.is, LhsBrandmarkElement);
 diff --git a/chrome/browser/resources/new_tab_page/lhs_ghost_loader.css b/chrome/browser/resources/new_tab_page/lhs_ghost_loader.css
 index d160ea0..5290784 100644
 --- a/chrome/browser/resources/new_tab_page/lhs_ghost_loader.css
@@ -5669,19 +6425,160 @@ index 870dbfd..c50e37e5 100644
  }
  
  declare global {
+diff --git a/chrome/browser/resources/new_tab_page/lhs_google_wordmark.html.ts b/chrome/browser/resources/new_tab_page/lhs_google_wordmark.html.ts
+new file mode 100644
+index 0000000..3f0f1a12
+--- /dev/null
++++ b/chrome/browser/resources/new_tab_page/lhs_google_wordmark.html.ts
+@@ -0,0 +1,70 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import type {LhsBrandmarkElement} from './lhs_brandmark.js';
++
++/**
++ * @fileoverview 6-letter inline Google wordmark SVG (92x30, G-o-o-g-l-e
++ * ordered --i: 0..5). Keep in sync with Search. Mapping doc:
++ * go/ntp-lhs-brandmark.
++ *
++ * Search: google3/gws/output/pages/elements/search_form_logo.html #SRPLogo
++ * (googledata/html/images/branding/google_wordmark/v1/svg/
++ * googlelogo_color_92x30dp.svg).
++ * NTP: uses --i: 0..5 instead of .letter-1..6 classes so lhs_brandmark.css can
++ * compute per-letter stagger delays via calc(). Rendered inline rather than via
++ * <img> or background-image so Shadow DOM CSS can animate each glyph's
++ * transform and dark-mode fill independently.
++ */
++export function getHtml(this: LhsBrandmarkElement) {
++  // clang-format off
++  return html`
++<svg aria-hidden="true" width="92" height="30" viewBox="0 0 92 30"
++    xmlns="http://www.w3.org/2000/svg">
++  <path style="--i: 0" fill="#3186ff"
++      d="M10.35 23.1c5.89.06 9.9-3.9 9.9-9.98q0-.75-.14-1.7
++             h-9.8v2.93h6.87c-.36 3.83-3.06 5.82-6.76 5.82-4.15
++             0-7.33-3.12-7.33-7.66 0-4.47 3.03-7.6 7.33-7.6 2.16 0
++             3.76.67 5.35 2.3l2.05-2.14c-1.8-2.1-4.4-3.1-7.44-3.1
++             -5.9 0-10.49 4.43-10.49 10.5 0 5.8 4.43 10.58 10.46
++             10.64">
++  </path>
++  <path style="--i: 1" fill="#fc413d"
++      d="M29.33 23.1c4.41 0 7.6-3.23 7.6-7.72
++             0-4.4-3.12-7.67-7.6-7.67-4.23 0-7.57 3-7.57 7.67 0
++             4.45 3.15 7.73 7.57 7.73m0-2.68c-2.68 0-4.56-2.2-4.56
++             -5.04s1.98-4.99 4.56-4.99c2.73 0 4.57 2.2 4.57 5 0
++             2.87-1.88 5.03-4.57 5.03">
++  </path>
++  <path style="--i: 2" fill="#ffbe00"
++      d="M45.76 23.1c4.44 0 7.6-3.24 7.6-7.72
++             0-4.4-3.12-7.67-7.6-7.67-4.24 0-7.57 3-7.57 7.67 0
++             4.45 3.15 7.73 7.57 7.73m0-2.68c-2.68 0-4.56-2.2-4.56
++             -5.04s1.98-4.99 4.56-4.99c2.73 0 4.57 2.2 4.57 5 0
++             2.87-1.88 5.03-4.57 5.03">
++  </path>
++  <path style="--i: 3" fill="#3186ff"
++      d="M61.77 29.2q7.18 0 7.17-8.22V8.23h-2.93v1.8h-.06
++             c-.92-1.43-2.66-2.23-4.62-2.23-4.24 0-6.82 3.23-6.82
++             7.54 0 4.3 2.51 7.46 6.93 7.46a5.5 5.5 0 0 0
++             4.47-2.26h.1v1.31c0 2.9-1.5 4.6-4.29 4.6-1.82 0-3.03
++             -1-3.92-2.68l-2.66 1.17c1.4 2.96 3.4 4.26 6.63 4.26
++             m0-9.2c-2.59 0-4.24-1.9-4.24-4.75 0-2.74 1.64-4.71
++             4.25-4.71s4.23 1.83 4.23 4.7c0 2.9-1.7 4.76-4.24
++             4.76">
++  </path>
++  <path style="--i: 4" fill="#00af57" d="M74.3 2.41h-3.08v20.23h3.08z"></path>
++  <path style="--i: 5" fill="#fc413d"
++      d="M83.4 23.08a7.4 7.4 0 0 0 6.34-3.52l-2.3-1.5a4.8 4.8
++             0 0 1-3.9 2.2 4.6 4.6 0 0 1-3.99-2.4l10.33-4.39a7 7 0
++             0 0-.28-1.07c-1.23-3.16-3.38-4.6-6.28-4.6-4.42
++             0-7.43 3.22-7.43 7.68 0 4.56 3.17 7.6 7.5 7.6
++             m-4.51-7.61v-.17c0-2.93 1.68-4.9 4.32-4.9 1.26 0
++             2.39.57 3.15 1.9z">
++  </path>
++</svg>`;
++  // clang-format on
++}
+diff --git a/chrome/browser/resources/new_tab_page/metrics_utils.ts b/chrome/browser/resources/new_tab_page/metrics_utils.ts
+index 588580e..dd69b932 100644
+--- a/chrome/browser/resources/new_tab_page/metrics_utils.ts
++++ b/chrome/browser/resources/new_tab_page/metrics_utils.ts
+@@ -194,3 +194,26 @@
+   recordEnumeration(
+       'NewTabPage.VoiceActions', action, VoiceAction.MAX_VALUE + 1);
+ }
++
++// LINT.IfChange(NTPThreadsRailExpandedAction)
++/**
++ * User actions within the expanded threads rail handled in Chrome. This enum
++ * must match the numbering for NTPThreadsRailExpandedAction in enums.xml. These
++ * values are persisted to logs. Entries should not be renumbered, removed or
++ * reused.
++ */
++export enum ThreadsRailExpandedAction {
++  CLOSE_CLICKED = 0,
++  NEW_THREAD_CLICKED = 1,
++  NAVIGATE_CLICKED = 2,
++  LOGO_CLICKED = 3,
++  MAX_VALUE = LOGO_CLICKED,
++}
++// LINT.ThenChange(//tools/metrics/histograms/metadata/new_tab_page/enums.xml:NTPThreadsRailExpandedAction)
++
++export function recordThreadsRailExpandedAction(
++    action: ThreadsRailExpandedAction) {
++  recordEnumeration(
++      'NewTabPage.ThreadsRail.ExpandedAction', action,
++      ThreadsRailExpandedAction.MAX_VALUE + 1);
++}
+diff --git a/chrome/browser/resources/new_tab_page/new_tab_page.gni b/chrome/browser/resources/new_tab_page/new_tab_page.gni
+index 54bdbae..21a30c9 100644
+--- a/chrome/browser/resources/new_tab_page/new_tab_page.gni
++++ b/chrome/browser/resources/new_tab_page/new_tab_page.gni
+@@ -20,8 +20,11 @@
+                  "left_hand_side.html.ts",
+                  "left_hand_side.ts",
+                  "lens_upload_dialog_icons.html.ts",
++                 "lhs_brandmark.html.ts",
++                 "lhs_brandmark.ts",
+                  "lhs_ghost_loader.html.ts",
+                  "lhs_ghost_loader.ts",
++                 "lhs_google_wordmark.html.ts",
+                  "metrics_utils.ts",
+                  "new_tab_page_eager.ts",
+                  "new_tab_page.ts",
+@@ -55,6 +58,7 @@
+       "left_hand_side.css",
+       "lens_form.css",
+       "lens_upload_dialog.css",
++      "lhs_brandmark.css",
+       "lhs_ghost_loader.css",
+       "logo.css",
+       "ntp_composebox.css",
 diff --git a/chrome/browser/resources/new_tab_page/new_tab_page.ts b/chrome/browser/resources/new_tab_page/new_tab_page.ts
-index f1b8cb1..0f1ba7ff 100644
+index f1b8cb1..2023fc8 100644
 --- a/chrome/browser/resources/new_tab_page/new_tab_page.ts
 +++ b/chrome/browser/resources/new_tab_page/new_tab_page.ts
-@@ -30,7 +30,7 @@
- export {CustomizeDialogPage} from './customize_dialog_types.js';
+@@ -11,6 +11,7 @@
+ 
+ export {COLOR_PROVIDER_CHANGED, ColorChangeUpdater} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
+ export {GlifAnimationState} from 'chrome://resources/cr_components/composebox/common.js';
++export {ThreadsRailAction} from 'chrome://resources/cr_components/composebox/threads_rail.js';
+ export {PlaceholderTextCycler} from 'chrome://resources/cr_components/searchbox/placeholder_text_cycler.js';
+ export {SearchboxBrowserProxy} from 'chrome://resources/cr_components/searchbox/searchbox_browser_proxy.js';
+ export {SearchboxIconElement} from 'chrome://resources/cr_components/searchbox/searchbox_icon.js';
+@@ -31,8 +32,9 @@
  export {C2PA_MARKER, hasC2paMetadata, MAX_C2PA_PIXELS, MAX_C2PA_SEARCH_BYTES, processFile, SUPPORTED_C2PA_FILE_TYPES} from './image_processor.js';
  export type {ProcessedFile} from './image_processor.js';
--export {LeftHandSideElement, NtpLhsMessageType} from './left_hand_side.js';
-+export {LeftHandSideElement, NtpLhsMessageType, ThreadsRailExpandedAction} from './left_hand_side.js';
+ export {LeftHandSideElement, NtpLhsMessageType} from './left_hand_side.js';
++export {LhsBrandmarkElement} from './lhs_brandmark.js';
  export {LogoElement} from './logo.js';
- export {recordBoolean, recordDuration, recordEnumeration, recordLinearValue, recordLogValue, recordOccurrence, recordPerdecage, recordSmallCount, recordSparseValueWithPersistentHash, recordVoiceAction, VoiceAction, VoiceError} from './metrics_utils.js';
+-export {recordBoolean, recordDuration, recordEnumeration, recordLinearValue, recordLogValue, recordOccurrence, recordPerdecage, recordSmallCount, recordSparseValueWithPersistentHash, recordVoiceAction, VoiceAction, VoiceError} from './metrics_utils.js';
++export {recordBoolean, recordDuration, recordEnumeration, recordLinearValue, recordLogValue, recordOccurrence, recordPerdecage, recordSmallCount, recordSparseValueWithPersistentHash, recordThreadsRailExpandedAction, recordVoiceAction, ThreadsRailExpandedAction, VoiceAction, VoiceError} from './metrics_utils.js';
  export {NtpSearchboxElement} from './ntp_searchbox.js';
+ export {checkTransparency, isBMP, isPNG, isWebP} from './transparency.js';
+ export {$$} from './utils.js';
 diff --git a/chrome/browser/resources/new_tab_page/ntp_searchbox.ts b/chrome/browser/resources/new_tab_page/ntp_searchbox.ts
 index e360776..56d343e 100644
 --- a/chrome/browser/resources/new_tab_page/ntp_searchbox.ts
@@ -10041,6 +10938,88 @@ index 764c065..d3aaf365 100644
    base::TimeTicks NowTicks() const;
    void SettlePendingOpenClick(OpenSidePanelSessionCounts& counts,
                                bool closed_by_user);
+diff --git a/chrome/browser/ui/views/dictation/BUILD.gn b/chrome/browser/ui/views/dictation/BUILD.gn
+index bb5df5ba..872475bd 100644
+--- a/chrome/browser/ui/views/dictation/BUILD.gn
++++ b/chrome/browser/ui/views/dictation/BUILD.gn
+@@ -92,7 +92,6 @@
+     ":iph",
+     "//chrome/app:branded_strings",
+     "//chrome/browser/dictation",
+-    "//chrome/browser/media/webrtc",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui/user_education",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+@@ -153,7 +152,6 @@
+     "//chrome/browser/dictation:features",
+     "//chrome/browser/dictation:impl",
+     "//chrome/browser/dictation:test_support",
+-    "//chrome/browser/media/webrtc",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/ui:browser_element_identifiers",
+     "//chrome/browser/user_education",
+diff --git a/chrome/browser/ui/views/dictation/dictation_iph_controller.cc b/chrome/browser/ui/views/dictation/dictation_iph_controller.cc
+index 0000223..0e197ebf 100644
+--- a/chrome/browser/ui/views/dictation/dictation_iph_controller.cc
++++ b/chrome/browser/ui/views/dictation/dictation_iph_controller.cc
+@@ -8,7 +8,6 @@
+ #include "base/notreached.h"
+ #include "chrome/browser/dictation/dictation_keyed_service.h"
+ #include "chrome/browser/dictation/hotkey_manager.h"
+-#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+ #include "chrome/browser/ui/views/dictation/dictation_iph.h"
+@@ -69,12 +68,6 @@
+   NOTREACHED();
+ }
+ 
+-bool HasMicrophone() {
+-  return !MediaCaptureDevicesDispatcher::GetInstance()
+-              ->GetAudioCaptureDevices()
+-              .empty();
+-}
+-
+ }  // namespace
+ 
+ DictationIphController::DictationIphController(tabs::TabInterface& tab)
+@@ -90,9 +83,6 @@
+         dictation_service->AddSessionEndedCallback(base::BindRepeating(
+             &DictationIphController::OnSessionEnded, base::Unretained(this)));
+   }
+-  // Start audio device enumeration early so the cached list is populated by the
+-  // time the user focuses a field.
+-  MediaCaptureDevicesDispatcher::GetInstance()->GetAudioCaptureDevices();
+ }
+ 
+ DictationIphController::~DictationIphController() = default;
+@@ -207,9 +197,8 @@
+       break;
+   }
+ 
+-  // Users who already use dictation or have no microphone are not shown the
+-  // IPH.
+-  if (!can_start_promo || HasUsedDictation() || !HasMicrophone()) {
++  // Users who already use dictation don't need to discover it.
++  if (!can_start_promo || HasUsedDictation()) {
+     return;
+   }
+ 
+diff --git a/chrome/browser/ui/views/dictation/dictation_iph_controller.h b/chrome/browser/ui/views/dictation/dictation_iph_controller.h
+index 855ea09..2bd0bee 100644
+--- a/chrome/browser/ui/views/dictation/dictation_iph_controller.h
++++ b/chrome/browser/ui/views/dictation/dictation_iph_controller.h
+@@ -42,8 +42,8 @@
+ // Tab-scoped controller for the dictation IPHs, which are anchored next to a
+ // medium or large editable field:
+ //  - The discovery IPH shows when the user focuses such a field with the mouse
+-//    or keyboard. Users who have already completed dictation onboarding or have
+-//    no microphone never see it.
++//    or keyboard. Users who have already completed dictation onboarding never
++//    see it.
+ //  - The hotkey IPH shows when a dictation session invoked on the focused
+ //    field ends, once the user has invoked dictation at least twice.
+ //
 diff --git a/chrome/browser/ui/views/frame/browser_widget.cc b/chrome/browser/ui/views/frame/browser_widget.cc
 index 73fdb23..e9995732 100644
 --- a/chrome/browser/ui/views/frame/browser_widget.cc
@@ -10112,6 +11091,194 @@ index adee49f4..2adcd941 100644
 +  DCHECK(incognito_profile_->IsPrimaryOTRProfileWithRegularParent());
    SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
    SetShowCloseButton(true);
+ 
+diff --git a/chrome/browser/ui/views/location_bar/BUILD.gn b/chrome/browser/ui/views/location_bar/BUILD.gn
+index c2985c8f..b58241b 100644
+--- a/chrome/browser/ui/views/location_bar/BUILD.gn
++++ b/chrome/browser/ui/views/location_bar/BUILD.gn
+@@ -111,6 +111,7 @@
+       "//chrome/browser/actor/ui",
+       "//chrome/browser/autocomplete",
+       "//chrome/browser/autocomplete:aim_eligibility_service",
++      "//chrome/browser/contextual_cueing",
+       "//chrome/browser/contextual_search",
+       "//chrome/browser/contextual_tasks:ui",
+       "//chrome/browser/extensions",
+diff --git a/chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_controller.cc b/chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_controller.cc
+index 53eb19e..9d5aa13 100644
+--- a/chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_controller.cc
++++ b/chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_controller.cc
+@@ -6,6 +6,8 @@
+ 
+ #include "base/functional/bind.h"
+ #include "build/build_config.h"
++#include "chrome/browser/contextual_cueing/contextual_cueing_controller.h"
++#include "chrome/browser/contextual_cueing/cue_target.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+ #include "chrome/browser/glic/public/glic_enabling.h"
+ #include "chrome/browser/lens/region_search/lens_region_search_controller.h"
+@@ -38,10 +40,15 @@
+         tabs::TabInterface& tab_interface,
+         Profile& profile,
+         page_actions::PageActionController& page_action_controller)
+-    : profile_(profile),
++    : page_actions::PageActionObserver(kActionAnchoredContextualCue),
++      profile_(profile),
+       tab_(tab_interface),
+       page_action_controller_(page_action_controller),
+       scoped_unowned_user_data_(tab_interface.GetUnownedUserDataHost(), *this) {
++  tab_did_activate_subscription_ =
++      tab_interface.RegisterDidActivate(base::BindRepeating(
++          &LensOverlayHomeworkPageActionController::OnTabDidActivate,
++          base::Unretained(this)));
+   tab_will_detach_subscription_ =
+       tab_interface.RegisterWillDetach(base::BindRepeating(
+           &LensOverlayHomeworkPageActionController::OnTabWillDetach,
+@@ -51,6 +58,7 @@
+           &LensOverlayHomeworkPageActionController::OnTabWillDiscardContents,
+           base::Unretained(this)));
+   Observe(tab_->GetContents());
++  RegisterAsPageActionObserver(page_action_controller);
+ }
+ 
+ LensOverlayHomeworkPageActionController::
+@@ -65,6 +73,7 @@
+ void LensOverlayHomeworkPageActionController::UpdatePageActionIcon() {
+   CHECK(tab_->GetContents());
+ 
++  search_journey_cue_showing_ = IsSearchJourneyCueShowing();
+   if (ShouldShow()) {
+     if (!scoped_call_to_action_lock_) {
+       scoped_call_to_action_lock_ =
+@@ -122,6 +131,10 @@
+     return false;
+   }
+ 
++  if (IsSearchJourneyCueShowing()) {
++    return false;
++  }
++
+   if (profile_->IsOffTheRecord()) {
+     return false;
+   }
+@@ -182,6 +195,15 @@
+   return lens_overlay_entry_point_controller->IsUrlEduEligible(entry->GetURL());
+ }
+ 
++bool LensOverlayHomeworkPageActionController::IsSearchJourneyCueShowing()
++    const {
++  const auto* cueing_controller =
++      contextual_cueing::ContextualCueingController::From(&tab_.get());
++  return cueing_controller &&
++         cueing_controller->GetShowingCueTargetType() ==
++             contextual_cueing::CueTargetType::kAbaSearchJourney;
++}
++
+ void LensOverlayHomeworkPageActionController::DidFinishNavigation(
+     content::NavigationHandle* navigation_handle) {
+   // Since ShouldShow cares about the current URL, we need to update after
+@@ -189,9 +211,36 @@
+   UpdatePageActionIcon();
+ }
+ 
++void LensOverlayHomeworkPageActionController::OnPageActionIconShown(
++    const page_actions::PageActionState& page_action) {
++  OnContextualCueChanged();
++}
++
++void LensOverlayHomeworkPageActionController::OnPageActionIconHidden(
++    const page_actions::PageActionState& page_action) {
++  OnContextualCueChanged();
++}
++
++void LensOverlayHomeworkPageActionController::OnContextualCueChanged() {
++  const bool search_journey_cue_showing = IsSearchJourneyCueShowing();
++  if (search_journey_cue_showing == search_journey_cue_showing_) {
++    return;
++  }
++  search_journey_cue_showing_ = search_journey_cue_showing;
++  UpdatePageActionIcon();
++}
++
++void LensOverlayHomeworkPageActionController::OnTabDidActivate(
++    tabs::TabInterface* tab) {
++  OnContextualCueChanged();
++}
++
+ void LensOverlayHomeworkPageActionController::OnTabWillDetach(
+     tabs::TabInterface* tab,
+     tabs::TabInterface::DetachReason reason) {
++  if (reason == tabs::TabInterface::DetachReason::kDelete) {
++    search_journey_cue_showing_ = false;
++  }
+   scoped_call_to_action_lock_.reset();
+ }
+ 
+diff --git a/chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_controller.h b/chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_controller.h
+index 21693929b..2a21e900 100644
+--- a/chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_controller.h
++++ b/chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_controller.h
+@@ -10,6 +10,7 @@
+ #include "base/callback_list.h"
+ #include "base/memory/raw_ref.h"
+ #include "chrome/browser/ui/page_action/page_action_controller.h"
++#include "chrome/browser/ui/page_action/page_action_observer.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+@@ -27,7 +28,8 @@
+ // interactions. An instance of this class is created and owned by
+ // `tabs::TabFeatures` and is associated with a specific tab.
+ class LensOverlayHomeworkPageActionController
+-    : public content::WebContentsObserver {
++    : public content::WebContentsObserver,
++      public page_actions::PageActionObserver {
+  public:
+   DECLARE_USER_DATA(LensOverlayHomeworkPageActionController);
+ 
+@@ -58,6 +60,19 @@
+   void DidFinishNavigation(
+       content::NavigationHandle* navigation_handle) override;
+ 
++  // page_actions::PageActionObserver, observing the contextual cue:
++  void OnPageActionIconShown(
++      const page_actions::PageActionState& page_action) override;
++  void OnPageActionIconHidden(
++      const page_actions::PageActionState& page_action) override;
++
++  // Updates the chip if the ABA search journey cue started or stopped showing.
++  // The contextual cue's page action also hides and shows again when the tab
++  // is deactivated and reactivated, which doesn't change whether the cue is
++  // showing.
++  void OnContextualCueChanged();
++
++  void OnTabDidActivate(tabs::TabInterface* tab);
+   void OnTabWillDetach(tabs::TabInterface* tab,
+                        tabs::TabInterface::DetachReason reason);
+   void OnTabWillDiscardContents(tabs::TabInterface* tab,
+@@ -67,6 +82,11 @@
+   // Determines whether the page action icon should be shown.
+   bool ShouldShow();
+ 
++  // Returns whether the ABA search journey cue is showing on this tab. It
++  // offers to restore the user's search in the side panel, which this chip
++  // would duplicate.
++  bool IsSearchJourneyCueShowing() const;
++
+   // Unowned reference to the profile associated with `tab_`.
+   const raw_ref<Profile> profile_;
+ 
+@@ -82,6 +102,11 @@
+   ui::ScopedUnownedUserData<LensOverlayHomeworkPageActionController>
+       scoped_unowned_user_data_;
+ 
++  // Whether the ABA search journey cue was showing when the contextual cue
++  // last changed.
++  bool search_journey_cue_showing_ = false;
++
++  base::CallbackListSubscription tab_did_activate_subscription_;
+   base::CallbackListSubscription tab_will_discard_contents_subscription_;
+   base::CallbackListSubscription tab_will_detach_subscription_;
  
 diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
 index 4c8ba30..a6921243 100644
@@ -14212,6 +15379,39 @@ index f2af8d6f..a405551e 100644
      // For a new app, automatically choose if we want to install it locally.
      web_app->SetInstallState(
          AreAppsLocallyInstalledBySync()
+diff --git a/chrome/common/actor.mojom b/chrome/common/actor.mojom
+index 93e3c8cd..181e51e 100644
+--- a/chrome/common/actor.mojom
++++ b/chrome/common/actor.mojom
+@@ -159,6 +159,18 @@
+   blink.mojom.ScriptToolToken? tool_id;
+ };
+ 
++// Cancels an ExecuteJs tool. The renderer runs the tool's script on its main
++// thread, so it can't handle `ChromeRenderFrame.CancelTool()` until the script
++// returns. It handles this interface off the main thread instead, so that the
++// browser can stop a script that doesn't return, e.g. when the user stops the
++// task.
++interface ExecuteJsCanceller {
++  // Terminates the tool's script if it is running. The tool then finishes with
++  // `kInvokeCanceled`, without running more script, e.g. to convert the result.
++  // Callbacks that the script scheduled, such as timers, can still run.
++  Cancel();
++};
++
+ // Executes dynamic JavaScript code string in the document, in an isolated
+ // world. If the script returns a promise, waits for it to settle.
+ struct ExecuteJsAction {
+@@ -167,6 +179,9 @@
+   // `actor::kExecuteJsDefaultTimeout`. Longer values are clamped to
+   // `actor::kExecuteJsMaxTimeout`.
+   uint32 timeout_ms;
++  // Lets the browser cancel the tool while its script blocks the renderer's
++  // main thread.
++  pending_receiver<ExecuteJsCanceller> canceller;
+ };
+ 
+ // Union of tool-specific actions.
 diff --git a/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc b/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
 index 4e66d6e..b4623d3 100644
 --- a/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
@@ -14234,6 +15434,791 @@ index 4e66d6e..b4623d3 100644
    // Recreating active_distiller_ destructs the previous instance,
    // canceling its in-flight operations and dropping pending callbacks.
    active_distiller_ = distiller_factory_->CreateDistiller(
+diff --git a/chrome/renderer/actor/BUILD.gn b/chrome/renderer/actor/BUILD.gn
+index 318d3c5..15015feb 100644
+--- a/chrome/renderer/actor/BUILD.gn
++++ b/chrome/renderer/actor/BUILD.gn
+@@ -69,13 +69,16 @@
+     sources = [
+       "execute_js_console_capture_browsertest.cc",
+       "execute_js_v8_utils_browsertest.cc",
++      "tool_executor_browsertest.cc",
+       "tool_utils_browsertest.cc",
+     ]
+     deps = [
+       ":actor",
+       "//base/test:test_support",
++      "//chrome/common",
+       "//chrome/test/base:chrome_render_view_test",
+       "//content/test:test_support",
++      "//gin",
+       "//testing/gtest",
+       "//third_party/blink/public:blink",
+     ]
+diff --git a/chrome/renderer/actor/execute_js_console_capture.cc b/chrome/renderer/actor/execute_js_console_capture.cc
+index 38aa8805..3135f0e 100644
+--- a/chrome/renderer/actor/execute_js_console_capture.cc
++++ b/chrome/renderer/actor/execute_js_console_capture.cc
+@@ -72,8 +72,10 @@
+   ConsoleCaptureState(v8::Isolate* isolate,
+                       v8::Local<v8::Context> local_context,
+                       v8::Local<v8::Object> console_obj,
+-                      base::TimeTicks deadline)
++                      base::TimeTicks deadline,
++                      scoped_refptr<ScriptCanceller> canceller)
+       : deadline(deadline),
++        canceller(std::move(canceller)),
+         context(isolate, local_context),
+         console(isolate, console_obj) {}
+ 
+@@ -180,6 +182,8 @@
+   std::string buffer;
+   size_t line_count = 0;
+   base::TimeTicks deadline;
++  // Cancels formatting outside the caller's watchdogs, along with the script.
++  scoped_refptr<ScriptCanceller> canceller;
+   bool capped = false;
+   bool in_capture = false;
+   bool has_active_watchdog = false;
+@@ -340,8 +344,9 @@
+ // Lazily arms an async formatting watchdog on the first argument whose
+ // conversion can run user JS or unbounded formatting, avoiding a delayed
+ // ThreadPool task for 0-arg or primitive-only calls and avoiding an overlapping
+-// watchdog when another invocation already guards `isolate`. Returns false if
+-// the capture deadline has already elapsed.
++// watchdog when another invocation already guards `isolate`. Like the tool's
++// own watchdogs, it also stops formatting when the tool is cancelled. Returns
++// false if the capture deadline has already elapsed.
+ bool EnsureAsyncWatchdog(v8::Isolate* isolate,
+                          const ConsoleCaptureState& state,
+                          std::optional<v8::TryCatch>& async_try_catch,
+@@ -355,7 +360,7 @@
+     return false;
+   }
+   async_try_catch.emplace(isolate);
+-  async_watchdog.emplace(isolate, remaining);
++  async_watchdog.emplace(isolate, remaining, state.canceller);
+   return true;
+ }
+ 
+@@ -589,7 +594,8 @@
+ std::unique_ptr<ConsoleCapture> ConsoleCapture::Install(
+     v8::Isolate* isolate,
+     v8::Local<v8::Context> context,
+-    base::TimeTicks deadline) {
++    base::TimeTicks deadline,
++    scoped_refptr<ScriptCanceller> canceller) {
+   v8::MicrotasksScope microtasks_scope(
+       isolate, context->GetMicrotaskQueue(),
+       v8::MicrotasksScope::kDoNotRunMicrotasks);
+@@ -608,8 +614,8 @@
+   }
+   v8::Local<v8::Object> console_obj = console_val.As<v8::Object>();
+ 
+-  auto state = base::MakeRefCounted<ConsoleCaptureState>(isolate, context,
+-                                                         console_obj, deadline);
++  auto state = base::MakeRefCounted<ConsoleCaptureState>(
++      isolate, context, console_obj, deadline, std::move(canceller));
+   const uint32_t capture_id = AddActiveConsoleCapture(state);
+   auto capture =
+       base::WrapUnique(new ConsoleCapture(isolate, capture_id, state));
+diff --git a/chrome/renderer/actor/execute_js_console_capture.h b/chrome/renderer/actor/execute_js_console_capture.h
+index 90f09b8e..641df38 100644
+--- a/chrome/renderer/actor/execute_js_console_capture.h
++++ b/chrome/renderer/actor/execute_js_console_capture.h
+@@ -18,6 +18,7 @@
+ namespace actor {
+ 
+ struct ConsoleCaptureState;
++class ScriptCanceller;
+ 
+ // Temporarily wraps `console.{log,info,warn,error}` inside the actor's
+ // isolated world to capture script output (capped at
+@@ -49,10 +50,15 @@
+   // Installs wrappers on `console.{log,info,warn,error}` in `context`. Caller
+   // must hold a v8::HandleScope, v8::Context::Scope for `context`, and
+   // v8::TryCatch (V8 termination is rethrown to it). The returned capture must
+-  // be destroyed before `isolate` is torn down.
+-  static std::unique_ptr<ConsoleCapture> Install(v8::Isolate* isolate,
+-                                                 v8::Local<v8::Context> context,
+-                                                 base::TimeTicks deadline);
++  // be destroyed before `isolate` is torn down. Formatting arguments can run
++  // page JavaScript, e.g. getters. When that happens outside the caller's
++  // watchdogs, e.g. in callbacks that the script scheduled, it is bounded by
++  // `deadline`, and `canceller`, if any, can cancel it.
++  static std::unique_ptr<ConsoleCapture> Install(
++      v8::Isolate* isolate,
++      v8::Local<v8::Context> context,
++      base::TimeTicks deadline,
++      scoped_refptr<ScriptCanceller> canceller);
+ 
+   ConsoleCapture(const ConsoleCapture&) = delete;
+   ConsoleCapture& operator=(const ConsoleCapture&) = delete;
+diff --git a/chrome/renderer/actor/execute_js_tool.cc b/chrome/renderer/actor/execute_js_tool.cc
+index b3d377c..185105e 100644
+--- a/chrome/renderer/actor/execute_js_tool.cc
++++ b/chrome/renderer/actor/execute_js_tool.cc
+@@ -17,10 +17,12 @@
+ #include "base/containers/flat_map.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/no_destructor.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_util.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+ #include "chrome/common/actor/action_result.h"
+ #include "chrome/common/actor/actor_constants.h"
+@@ -29,6 +31,9 @@
+ #include "chrome/renderer/actor/execute_js_v8_utils.h"
+ #include "components/actor/public/mojom/actor_types.mojom.h"
+ #include "content/public/renderer/render_frame.h"
++#include "content/public/renderer/render_thread.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ #include "third_party/abseil-cpp/absl/strings/str_format.h"
+ #include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
+@@ -55,6 +60,7 @@
+ struct PendingPromise {
+   ExecuteJsTool::ToolFinishedCallback callback;
+   base::TimeTicks deadline;
++  scoped_refptr<ScriptCanceller> canceller;
+   std::unique_ptr<ConsoleCapture> console_capture;
+ };
+ 
+@@ -97,13 +103,16 @@
+ 
+ // Converts `value`, which a script produced, to text: JSON if it can be
+ // serialized (after normalizing DOM/built-in objects), and its string
+-// conversion otherwise. Both can run JavaScript (normalization, toJSON(),
+-// toString()), so the conversion is bounded by `deadline`. Returns std::nullopt
+-// if the deadline passes first.
+-std::optional<ScriptValueText> ConvertResult(v8::Isolate* isolate,
+-                                             v8::Local<v8::Context> context,
+-                                             v8::Local<v8::Value> value,
+-                                             base::TimeTicks deadline) {
++// conversion otherwise. Both can run JavaScript (normalization, `toJSON()`,
++// `toString()`), so the conversion is bounded by `deadline`, and `canceller`
++// can cancel it. Returns `std::nullopt` if the deadline passes or the
++// conversion is cancelled first.
++std::optional<ScriptValueText> ConvertResult(
++    v8::Isolate* isolate,
++    v8::Local<v8::Context> context,
++    v8::Local<v8::Value> value,
++    base::TimeTicks deadline,
++    scoped_refptr<ScriptCanceller> canceller) {
+   if (value->IsUndefined()) {
+     return ScriptValueText();
+   }
+@@ -116,7 +125,7 @@
+       isolate, context->GetMicrotaskQueue(),
+       v8::MicrotasksScope::kDoNotRunMicrotasks);
+   v8::TryCatch try_catch(isolate);
+-  ScopedTimeoutWatchdog watchdog(isolate, remaining);
++  ScopedTimeoutWatchdog watchdog(isolate, remaining, std::move(canceller));
+   v8::Local<v8::Value> normalized = value;
+   if (value->IsBigInt() || (value->IsObject() && !value->IsFunction())) {
+     if (!NormalizeResultValue(isolate, context, value).ToLocal(&normalized)) {
+@@ -280,11 +289,12 @@
+ 
+ // Describes `error`, a thrown exception or a rejection reason, for the failure
+ // message. Its string conversion can run page JavaScript, so it is bounded by
+-// `deadline`.
++// `deadline`, and `canceller` can cancel it.
+ std::string DescribeError(v8::Isolate* isolate,
+                           v8::Local<v8::Context> context,
+                           v8::Local<v8::Value> error,
+-                          base::TimeTicks deadline) {
++                          base::TimeTicks deadline,
++                          scoped_refptr<ScriptCanceller> canceller) {
+   static constexpr char kUnknownError[] = "The script failed.";
+   const base::TimeDelta remaining = deadline - base::TimeTicks::Now();
+   if (!remaining.is_positive()) {
+@@ -292,7 +302,7 @@
+   }
+   v8::Context::Scope context_scope(context);
+   v8::TryCatch try_catch(isolate);
+-  ScopedTimeoutWatchdog watchdog(isolate, remaining);
++  ScopedTimeoutWatchdog watchdog(isolate, remaining, std::move(canceller));
+   v8::Local<v8::String> text;
+   if (!error->ToString(context).ToLocal(&text)) {
+     return kUnknownError;
+@@ -338,13 +348,16 @@
+ 
+ // Returns the result for a script whose promise was rejected with `error`. The
+ // description of `error` is both the failure message and `js_error_message`.
+-mojom::ActionResultPtr MakeJsErrorResult(v8::Isolate* isolate,
+-                                         v8::Local<v8::Context> context,
+-                                         v8::Local<v8::Value> error,
+-                                         base::TimeTicks deadline,
+-                                         std::string console_logs = {}) {
+-  return MakeJsErrorResult(DescribeError(isolate, context, error, deadline),
+-                           std::move(console_logs));
++mojom::ActionResultPtr MakeJsErrorResult(
++    v8::Isolate* isolate,
++    v8::Local<v8::Context> context,
++    v8::Local<v8::Value> error,
++    base::TimeTicks deadline,
++    scoped_refptr<ScriptCanceller> canceller,
++    std::string console_logs = {}) {
++  return MakeJsErrorResult(
++      DescribeError(isolate, context, error, deadline, std::move(canceller)),
++      std::move(console_logs));
+ }
+ 
+ // Returns the result for a script that produced `value`.
+@@ -352,9 +365,10 @@
+                                        v8::Local<v8::Context> context,
+                                        v8::Local<v8::Value> value,
+                                        base::TimeTicks deadline,
++                                       scoped_refptr<ScriptCanceller> canceller,
+                                        std::string console_logs = {}) {
+   std::optional<ScriptValueText> text =
+-      ConvertResult(isolate, context, value, deadline);
++      ConvertResult(isolate, context, value, deadline, std::move(canceller));
+   if (!text) {
+     return MakeTimeoutResult("Timed out converting the script result.",
+                              std::move(console_logs));
+@@ -367,6 +381,20 @@
+   return result;
+ }
+ 
++// Finishes the tool with `result`, unless `canceller` cancelled it. Then, its
++// script may have been terminated midway, so the tool reports that it was
++// cancelled instead.
++void FinishTool(scoped_refptr<ScriptCanceller> canceller,
++                ExecuteJsTool::ToolFinishedCallback callback,
++                mojom::ActionResultPtr result) {
++  if (canceller->IsCancelled()) {
++    result = MakeResult(mojom::ActionResultCode::kInvokeCanceled,
++                        /*requires_page_stabilization=*/false,
++                        "The script was cancelled.");
++  }
++  std::move(callback).Run(std::move(result));
++}
++
+ void OnPromiseSettled(const v8::FunctionCallbackInfo<v8::Value>& info,
+                       bool fulfilled) {
+   std::optional<PendingPromise> pending_promise =
+@@ -382,11 +410,12 @@
+   v8::Local<v8::Context> context = isolate->GetCurrentContext();
+   mojom::ActionResultPtr result =
+       fulfilled
+-          ? MakeValueResult(isolate, context, info[0],
+-                            pending_promise->deadline, std::move(console_logs))
+-          : MakeJsErrorResult(isolate, context, info[0],
+-                              pending_promise->deadline,
+-                              std::move(console_logs));
++          ? MakeValueResult(
++                isolate, context, info[0], pending_promise->deadline,
++                std::move(pending_promise->canceller), std::move(console_logs))
++          : MakeJsErrorResult(
++                isolate, context, info[0], pending_promise->deadline,
++                std::move(pending_promise->canceller), std::move(console_logs));
+   std::move(pending_promise->callback).Run(std::move(result));
+ }
+ 
+@@ -398,6 +427,32 @@
+   OnPromiseSettled(info, /*fulfilled=*/false);
+ }
+ 
++// Handles the browser's request to cancel the tool. Bound on the IO thread,
++// since the tool's script can block the main thread.
++class CancellerImpl : public mojom::ExecuteJsCanceller {
++ public:
++  explicit CancellerImpl(scoped_refptr<ScriptCanceller> canceller)
++      : canceller_(std::move(canceller)) {}
++
++  CancellerImpl(const CancellerImpl&) = delete;
++  CancellerImpl& operator=(const CancellerImpl&) = delete;
++
++  ~CancellerImpl() override = default;
++
++  // mojom::ExecuteJsCanceller:
++  void Cancel() override { canceller_->Cancel(); }
++
++ private:
++  const scoped_refptr<ScriptCanceller> canceller_;
++};
++
++void BindCanceller(mojo::PendingReceiver<mojom::ExecuteJsCanceller> receiver,
++                   scoped_refptr<ScriptCanceller> canceller) {
++  mojo::MakeSelfOwnedReceiver(
++      std::make_unique<CancellerImpl>(std::move(canceller)),
++      std::move(receiver));
++}
++
+ }  // namespace
+ 
+ ExecuteJsTool::ExecuteJsTool(content::RenderFrame& frame,
+@@ -411,7 +466,16 @@
+                journal,
+                std::move(target),
+                std::move(observed_target)),
+-      action_(std::move(action)) {}
++      action_(std::move(action)),
++      canceller_(base::MakeRefCounted<ScriptCanceller>()) {
++  if (action_) {
++    // The script blocks the main thread while it runs, so receive the
++    // browser's cancellation on the IO thread instead.
++    content::RenderThread::Get()->GetIOTaskRunner()->PostTask(
++        FROM_HERE, base::BindOnce(&BindCanceller, std::move(action_->canceller),
++                                  canceller_));
++  }
++}
+ 
+ ExecuteJsTool::~ExecuteJsTool() {
+   Cancel();
+@@ -427,13 +491,9 @@
+ }
+ 
+ void ExecuteJsTool::Execute(ToolFinishedCallback callback) {
++  callback = base::BindOnce(&FinishTool, canceller_, std::move(callback));
++
+   blink::WebLocalFrame* web_frame = frame_->GetWebFrame();
+-  if (!web_frame) {
+-    std::move(callback).Run(MakeResult(mojom::ActionResultCode::kFrameWentAway,
+-                                       /*requires_page_stabilization=*/false,
+-                                       "RenderFrame is no longer valid."));
+-    return;
+-  }
+ 
+   // The script can spin a nested run loop (e.g. by calling window.print()) in
+   // which this tool is cancelled and destroyed. Copy what is needed after the
+@@ -441,6 +501,7 @@
+   const base::TimeDelta timeout = GetTimeout(action_->timeout_ms);
+   const base::TimeTicks deadline = base::TimeTicks::Now() + timeout;
+   const std::string script_code = action_->script_code;
++  scoped_refptr<ScriptCanceller> canceller = canceller_;
+   base::WeakPtr<ExecuteJsTool> weak_this = weak_ptr_factory_.GetWeakPtr();
+ 
+   v8::Isolate* isolate = web_frame->GetAgentGroupScheduler()->Isolate();
+@@ -466,12 +527,13 @@
+     // Also bounds the microtasks the script queues, since they run before
+     // script execution returns. Later continuations, e.g. after a timer or a
+     // fetch, run as regular page tasks.
+-    ScopedTimeoutWatchdog watchdog(isolate, timeout);
++    ScopedTimeoutWatchdog watchdog(isolate, timeout, canceller);
+     CompiledScript compiled =
+         CompileScript(isolate, context, script_code, &timed_out);
+     line_offset = compiled.line_offset;
+     if (!timed_out && !compiled.script.IsEmpty()) {
+-      console_capture_ = ConsoleCapture::Install(isolate, context, deadline);
++      console_capture_ =
++          ConsoleCapture::Install(isolate, context, deadline, canceller);
+       active_watchdog_guard.emplace(console_capture_.get());
+       if (!try_catch.HasTerminated()) {
+         v8::MicrotasksScope microtasks_scope(
+@@ -494,6 +556,8 @@
+   }
+ 
+   if (timed_out) {
++    // If the script was terminated because the tool was cancelled, `callback`
++    // reports that instead.
+     std::move(callback).Run(MakeTimeoutResult(
+         "The script timed out.", TakeConsoleLogs(std::move(console_capture_))));
+     return;
+@@ -512,9 +576,9 @@
+       std::move(callback).Run(
+           MakeJsErrorResult(std::move(*description), std::move(console_logs)));
+     } else {
+-      std::move(callback).Run(MakeJsErrorResult(isolate, context,
+-                                                try_catch.Exception(), deadline,
+-                                                std::move(console_logs)));
++      std::move(callback).Run(
++          MakeJsErrorResult(isolate, context, try_catch.Exception(), deadline,
++                            std::move(canceller), std::move(console_logs)));
+     }
+     return;
+   }
+@@ -534,13 +598,14 @@
+         break;
+       case v8::Promise::kRejected:
+         promise->MarkAsHandled();
+-        std::move(callback).Run(
+-            MakeJsErrorResult(isolate, context, promise->Result(), deadline,
+-                              TakeConsoleLogs(std::move(console_capture_))));
++        std::move(callback).Run(MakeJsErrorResult(
++            isolate, context, promise->Result(), deadline, std::move(canceller),
++            TakeConsoleLogs(std::move(console_capture_))));
+         return;
+       case v8::Promise::kPending: {
+-        const uint32_t id = AddPendingPromise(
+-            {std::move(callback), deadline, std::move(console_capture_)});
++        const uint32_t id = AddPendingPromise({std::move(callback), deadline,
++                                               std::move(canceller),
++                                               std::move(console_capture_)});
+         v8::Local<v8::Value> data = v8::Integer::NewFromUnsigned(isolate, id);
+         v8::Local<v8::Function> on_fulfilled;
+         v8::Local<v8::Function> on_rejected;
+@@ -571,16 +636,23 @@
+   }
+ 
+   std::move(callback).Run(
+-      MakeValueResult(isolate, context, value, deadline,
++      MakeValueResult(isolate, context, value, deadline, std::move(canceller),
+                       TakeConsoleLogs(std::move(console_capture_))));
+ }
+ 
+ void ExecuteJsTool::Cancel() {
++  // Restore the console first, so that cancelling the script below can't
++  // interrupt the restoration.
+   console_capture_.reset();
+   if (pending_promise_id_) {
+     std::ignore = TakePendingPromise(std::exchange(pending_promise_id_, 0));
+   }
+   promise_timeout_timer_.Stop();
++
++  // Terminates the script if it is still running, which it can only be here if
++  // it spun a nested run loop. While the script blocks the main thread, the
++  // browser cancels it off the main thread instead.
++  canceller_->Cancel();
+ }
+ 
+ std::string ExecuteJsTool::DebugString() const {
+diff --git a/chrome/renderer/actor/execute_js_tool.h b/chrome/renderer/actor/execute_js_tool.h
+index 7cf2cf0..a7093abd71 100644
+--- a/chrome/renderer/actor/execute_js_tool.h
++++ b/chrome/renderer/actor/execute_js_tool.h
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <string>
+ 
++#include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/timer/timer.h"
+ #include "chrome/common/actor.mojom.h"
+@@ -21,11 +22,14 @@
+ namespace actor {
+ 
+ class ConsoleCapture;
++class ScriptCanceller;
+ 
+ // A tool that executes a dynamic JavaScript code string in the target frame,
+ // in the actor's isolated world.
+ class ExecuteJsTool : public ToolBase {
+  public:
++  // Binds `action`'s canceller, to receive the browser's request to cancel the
++  // tool while its script blocks the main thread.
+   ExecuteJsTool(content::RenderFrame& frame,
+                 TaskId task_id,
+                 Journal& journal,
+@@ -46,6 +50,10 @@
+ 
+   mojom::ExecuteJsActionPtr action_;
+ 
++  // Cancels the script this tool runs. Shared with the receiver of the
++  // browser's cancellation, which runs off the main thread.
++  const scoped_refptr<ScriptCanceller> canceller_;
++
+   // Active console capture for the synchronous portion of Execute().
+   // Transferred to PendingPromise if the script returns a pending promise, or
+   // reset on completion, Cancel(), or destruction.
+diff --git a/chrome/renderer/actor/execute_js_v8_utils.cc b/chrome/renderer/actor/execute_js_v8_utils.cc
+index 3d3e308..5a43253 100644
+--- a/chrome/renderer/actor/execute_js_v8_utils.cc
++++ b/chrome/renderer/actor/execute_js_v8_utils.cc
+@@ -11,6 +11,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/check.h"
+ #include "base/containers/flat_map.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+@@ -457,10 +458,12 @@
+ 
+ }  // namespace
+ 
+-// State shared by a ScopedTimeoutWatchdog and its timeout task, which runs on
+-// the thread pool. A shared lock serializes TerminateExecution() and
+-// CancelTerminateExecution() across overlapping watchdogs on the same isolate
+-// so an inner watchdog cannot cancel another still-active watchdog's timeout.
++// State shared by a `ScopedTimeoutWatchdog`, its timeout task, which runs on
++// the thread pool, and its `ScriptCanceller`, if any, which can run on any
++// thread. A shared lock serializes `TerminateExecution()` and
++// `CancelTerminateExecution()` across overlapping watchdogs on the same isolate
++// so an inner watchdog cannot cancel another still-active watchdog's
++// termination.
+ class ScopedTimeoutWatchdog::WatchdogState
+     : public base::RefCountedThreadSafe<WatchdogState> {
+  public:
+@@ -482,7 +485,9 @@
+     return it != active.end() && !it->second.empty();
+   }
+ 
+-  void OnTimeout() {
++  // Terminates script on the isolate, unless the watchdog stopped. Called when
++  // the timeout elapses, or when the watchdog's `ScriptCanceller` cancels.
++  void Terminate() {
+     base::AutoLock lock(GetLock());
+     if (cancelled_ || !isolate_) {
+       return;
+@@ -491,11 +496,11 @@
+     isolate_->TerminateExecution();
+   }
+ 
+-  // Unregisters this watchdog and prevents any future OnTimeout() from
++  // Unregisters this watchdog and prevents any future `Terminate()` from
+   // terminating execution. If this watchdog terminated execution and no other
+   // still-active watchdog on `isolate` has also terminated, cancels V8's
+   // pending termination under the same lock so it cannot race with another
+-  // watchdog's OnTimeout(). Returns whether this watchdog terminated script.
++  // watchdog's `Terminate()`. Returns whether this watchdog terminated script.
+   bool CancelAndUnregister(v8::Isolate* isolate) {
+     base::AutoLock lock(GetLock());
+     cancelled_ = true;
+@@ -546,13 +551,20 @@
+   bool terminated_ GUARDED_BY(GetLock()) = false;
+ };
+ 
+-ScopedTimeoutWatchdog::ScopedTimeoutWatchdog(v8::Isolate* isolate,
+-                                             base::TimeDelta timeout)
+-    : isolate_(isolate), state_(base::MakeRefCounted<WatchdogState>(isolate)) {
++ScopedTimeoutWatchdog::ScopedTimeoutWatchdog(
++    v8::Isolate* isolate,
++    base::TimeDelta timeout,
++    scoped_refptr<ScriptCanceller> canceller)
++    : isolate_(isolate),
++      state_(base::MakeRefCounted<WatchdogState>(isolate)),
++      canceller_(std::move(canceller)) {
+   WatchdogState::Register(isolate, state_);
+   base::ThreadPool::PostDelayedTask(
+       FROM_HERE, {base::TaskPriority::USER_BLOCKING},
+-      base::BindOnce(&WatchdogState::OnTimeout, state_), timeout);
++      base::BindOnce(&WatchdogState::Terminate, state_), timeout);
++  if (canceller_) {
++    canceller_->StartWatching(state_);
++  }
+ }
+ 
+ ScopedTimeoutWatchdog::~ScopedTimeoutWatchdog() {
+@@ -567,11 +579,48 @@
+ bool ScopedTimeoutWatchdog::Stop() {
+   if (!stopped_) {
+     stopped_ = true;
++    // Stop the cancellation before clearing the termination, so that the
++    // canceller can't terminate script afterwards.
++    if (canceller_) {
++      canceller_->StopWatching();
++    }
+     terminated_ = state_->CancelAndUnregister(isolate_);
+   }
+   return terminated_;
+ }
+ 
++ScriptCanceller::ScriptCanceller() = default;
++
++ScriptCanceller::~ScriptCanceller() = default;
++
++void ScriptCanceller::Cancel() {
++  base::AutoLock lock(lock_);
++  cancelled_ = true;
++  if (watched_state_) {
++    watched_state_->Terminate();
++  }
++}
++
++bool ScriptCanceller::IsCancelled() const {
++  base::AutoLock lock(lock_);
++  return cancelled_;
++}
++
++void ScriptCanceller::StartWatching(
++    scoped_refptr<ScopedTimeoutWatchdog::WatchdogState> state) {
++  base::AutoLock lock(lock_);
++  CHECK(!watched_state_);
++  watched_state_ = std::move(state);
++  if (cancelled_) {
++    watched_state_->Terminate();
++  }
++}
++
++void ScriptCanceller::StopWatching() {
++  base::AutoLock lock(lock_);
++  watched_state_ = nullptr;
++}
++
+ ScriptValueText ToUtf8(v8::Isolate* isolate,
+                        v8::Local<v8::String> str,
+                        size_t max_bytes) {
+diff --git a/chrome/renderer/actor/execute_js_v8_utils.h b/chrome/renderer/actor/execute_js_v8_utils.h
+index 59c1f9d..eea4dfa 100644
+--- a/chrome/renderer/actor/execute_js_v8_utils.h
++++ b/chrome/renderer/actor/execute_js_v8_utils.h
+@@ -9,20 +9,28 @@
+ #include <string>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/ref_counted.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/synchronization/lock.h"
++#include "base/thread_annotations.h"
+ #include "base/time/time.h"
+ #include "v8/include/v8-forward.h"
+ #include "v8/include/v8-local-handle.h"
+ 
+ namespace actor {
+ 
+-// Terminates JavaScript running on `isolate` once `timeout` elapses. Scope it
+-// to the call that runs page JavaScript: stopping or destroying it stops the
+-// timeout and clears any termination it requested, so the termination can't
+-// hit unrelated script that runs later.
++class ScriptCanceller;
++
++// Terminates JavaScript running on `isolate` once `timeout` elapses, or when
++// `canceller`, if any, cancels it. Scope it to the call that runs page
++// JavaScript: stopping or destroying it stops the timeout and the cancellation,
++// and clears any termination they requested, so the termination can't hit
++// unrelated script that runs later.
+ class ScopedTimeoutWatchdog {
+  public:
+-  ScopedTimeoutWatchdog(v8::Isolate* isolate, base::TimeDelta timeout);
++  ScopedTimeoutWatchdog(v8::Isolate* isolate,
++                        base::TimeDelta timeout,
++                        scoped_refptr<ScriptCanceller> canceller = nullptr);
+ 
+   ScopedTimeoutWatchdog(const ScopedTimeoutWatchdog&) = delete;
+   ScopedTimeoutWatchdog& operator=(const ScopedTimeoutWatchdog&) = delete;
+@@ -32,18 +40,61 @@
+   // Returns whether any ScopedTimeoutWatchdog is currently active on `isolate`.
+   static bool HasActiveWatchdog(v8::Isolate* isolate);
+ 
+-  // Returns whether the watchdog terminated script.
++  // Returns whether the watchdog terminated script, because the timeout
++  // elapsed or the script was cancelled.
+   bool Stop();
+ 
+  private:
++  friend class ScriptCanceller;
+   class WatchdogState;
+ 
+   const raw_ptr<v8::Isolate> isolate_;
+   const scoped_refptr<WatchdogState> state_;
++  const scoped_refptr<ScriptCanceller> canceller_;
+   bool stopped_ = false;
+   bool terminated_ = false;
+ };
+ 
++// Cancels the script that `ScopedTimeoutWatchdog`s watch for it, e.g. the
++// script an `ExecuteJsTool` runs. Can be used on any thread, so that the
++// browser can cancel script that blocks the main thread. Only terminates script
++// while a `ScopedTimeoutWatchdog` watches it, and the lock makes terminating
++// and stopping watching mutually exclusive, so cancelling never terminates
++// unrelated script.
++class ScriptCanceller : public base::RefCountedThreadSafe<ScriptCanceller> {
++ public:
++  ScriptCanceller();
++
++  ScriptCanceller(const ScriptCanceller&) = delete;
++  ScriptCanceller& operator=(const ScriptCanceller&) = delete;
++
++  // Terminates the watched script, if any, and any script watched later.
++  void Cancel();
++
++  bool IsCancelled() const;
++
++ private:
++  friend class base::RefCountedThreadSafe<ScriptCanceller>;
++  friend class ScopedTimeoutWatchdog;
++
++  ~ScriptCanceller();
++
++  // Watches the script that `state`'s watchdog watches until `StopWatching()`.
++  // If already cancelled, terminates the script right away. Watchdogs that
++  // share a canceller must not overlap: it watches one at a time.
++  void StartWatching(scoped_refptr<ScopedTimeoutWatchdog::WatchdogState> state);
++
++  // Once this returns, `Cancel()` no longer terminates script.
++  void StopWatching();
++
++  mutable base::Lock lock_;
++  bool cancelled_ GUARDED_BY(lock_) = false;
++  // Only set while a watchdog watches script, so that cancelling terminates
++  // only that script.
++  scoped_refptr<ScopedTimeoutWatchdog::WatchdogState> watched_state_
++      GUARDED_BY(lock_);
++};
++
+ struct ScriptValueText {
+   std::string text;
+   bool truncated = false;
+diff --git a/chrome/renderer/actor/tool_executor.cc b/chrome/renderer/actor/tool_executor.cc
+index 9aaaa09..d91c3d2 100644
+--- a/chrome/renderer/actor/tool_executor.cc
++++ b/chrome/renderer/actor/tool_executor.cc
+@@ -20,6 +20,7 @@
+ #include "chrome/renderer/actor/click_tool.h"
+ #include "chrome/renderer/actor/drag_and_release_tool.h"
+ #include "chrome/renderer/actor/execute_js_tool.h"
++#include "chrome/renderer/actor/execute_js_v8_utils.h"
+ #include "chrome/renderer/actor/journal.h"
+ #include "chrome/renderer/actor/mouse_move_tool.h"
+ #include "chrome/renderer/actor/no_op_tool.h"
+@@ -31,6 +32,7 @@
+ #include "components/actor/core/journal_details_builder.h"
+ #include "components/actor/public/mojom/actor_types.mojom.h"
+ #include "content/public/renderer/render_frame.h"
++#include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
+ #include "third_party/blink/public/web/web_node.h"
+ #include "ui/gfx/geometry/point_conversions.h"
+@@ -40,6 +42,26 @@
+ 
+ namespace actor {
+ 
++namespace {
++
++// Returns whether script that a `ScopedTimeoutWatchdog` watches is still on the
++// stack, e.g. an ExecuteJs script that spun a nested run loop, even if its tool
++// was cancelled. The script can be in any frame that shares `web_frame`'s
++// isolate, e.g. in another tab. Its termination can be pending, and would hit
++// the script that a tool runs or triggers instead.
++bool IsWatchedScriptRunning(WebLocalFrame& web_frame) {
++  return ScopedTimeoutWatchdog::HasActiveWatchdog(
++      web_frame.GetAgentGroupScheduler()->Isolate());
++}
++
++mojom::ActionResultPtr MakeWatchedScriptRunningResult() {
++  return MakeResult(mojom::ActionResultCode::kExecutorBusy,
++                    /*requires_page_stabilization=*/false,
++                    "A script from an earlier action is still running.");
++}
++
++}  // namespace
++
+ ToolExecutor::ToolExecutor(RenderFrame* frame, Journal& journal)
+     : frame_(*frame), journal_(journal) {
+   CHECK(base::FeatureList::IsEnabled(features::kGlicActor));
+@@ -85,6 +107,11 @@
+         MakeResult(mojom::ActionResultCode::kFrameWentAway));
+   }
+ 
++  if (IsWatchedScriptRunning(*web_frame)) {
++    return mojom::InitializeToolResult::NewErrorResult(
++        MakeWatchedScriptRunningResult());
++  }
++
+   switch (invocation->action->which()) {
+     case actor::mojom::ToolAction::Tag::kClick: {
+       tool_ = std::make_unique<ClickTool>(
+@@ -215,6 +242,13 @@
+   CHECK_EQ(tool_->task_id(), task_id);
+   CHECK(!completion_callback_);
+   completion_callback_ = std::move(callback);
++  // In split execution, watched script can also start after `InitializeTool()`,
++  // e.g. in another frame that shares the isolate, and spin the nested run loop
++  // in which this runs.
++  if (IsWatchedScriptRunning(*frame_->GetWebFrame())) {
++    ToolFinished(MakeWatchedScriptRunningResult());
++    return;
++  }
+   if (is_split_execution_) {
+     tool_->MarkAsRevalidation();
+     ValidationResult revalidation = tool_->Validate();
 diff --git a/chrome/test/data/webui/contextual_tasks/BUILD.gn b/chrome/test/data/webui/contextual_tasks/BUILD.gn
 index 5b703172..89e5f3d 100644
 --- a/chrome/test/data/webui/contextual_tasks/BUILD.gn
@@ -14270,6 +16255,18 @@ index 6f1eb2e..fbaa65f 100644
      "//ui/webui/resources/cr_components/searchbox:build_ts",
      "//ui/webui/resources/js:build_ts",
      "//ui/webui/resources/mojo:build_ts",
+diff --git a/chrome/test/data/webui/new_tab_page/BUILD.gn b/chrome/test/data/webui/new_tab_page/BUILD.gn
+index d39f2dd..883b272 100644
+--- a/chrome/test/data/webui/new_tab_page/BUILD.gn
++++ b/chrome/test/data/webui/new_tab_page/BUILD.gn
+@@ -28,6 +28,7 @@
+             "left_hand_side_test.ts",
+             "lens_form_test.ts",
+             "lens_upload_dialog_test.ts",
++            "lhs_brandmark_test.ts",
+             "logo_test.ts",
+             "metrics_utils_test.ts",
+             "test_support.ts",
 diff --git a/chrome/test/data/webui/omnibox_everywhere/BUILD.gn b/chrome/test/data/webui/omnibox_everywhere/BUILD.gn
 index 009b824..d8ddca2 100644
 --- a/chrome/test/data/webui/omnibox_everywhere/BUILD.gn
@@ -19640,6 +21637,35 @@ index 5433c95..2b4d665 100644
    void FilterAndSortAvailableDecoders();
    void SelectDecoderInternal(SelectDecoderCB select_decoder_cb,
                               typename Decoder::OutputCB output_cb,
+diff --git a/net/base/features.cc b/net/base/features.cc
+index c45efd2..8a0219c 100644
+--- a/net/base/features.cc
++++ b/net/base/features.cc
+@@ -355,6 +355,8 @@
+ 
+ BASE_FEATURE(kTcpSocketIoCompletionPortWin, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
++BASE_FEATURE(kSerializeSspiCalls, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ BASE_FEATURE(kDeferConnectionTypeAtStartup, base::FEATURE_DISABLED_BY_DEFAULT);
+ #endif
+ 
+diff --git a/net/base/features.h b/net/base/features.h
+index 74243f7..58099b4 100644
+--- a/net/base/features.h
++++ b/net/base/features.h
+@@ -434,6 +434,11 @@
+ // handler to be notified of completed reads and writes, instead of an event.
+ NET_EXPORT BASE_DECLARE_FEATURE(kTcpSocketIoCompletionPortWin);
+ 
++// Runs all SSPI calls one at a time on one shared thread, off the network
++// thread (crbug.com/584383272). When disabled, each handler has its own
++// sequence.
++NET_EXPORT BASE_DECLARE_FEATURE(kSerializeSspiCalls);
++
+ // Whether to defer the initial connection type computation from the
+ // NetworkChangeNotifierWin constructor to an async call in
+ // WatchForAddressChange(), avoiding a synchronous cross-process call that can
 diff --git a/net/disk_cache/blockfile/backend_impl.cc b/net/disk_cache/blockfile/backend_impl.cc
 index 13e8142..5eb79c8c 100644
 --- a/net/disk_cache/blockfile/backend_impl.cc
@@ -23662,7 +25688,7 @@ index d523687..26dacc7 100644
      expires_after="2027-09-25">
    <owner>magchen@chromium.org</owner>
 diff --git a/tools/metrics/histograms/metadata/new_tab_page/histograms.xml b/tools/metrics/histograms/metadata/new_tab_page/histograms.xml
-index 95cce32..78cc12545 100644
+index 95cce32..9f31f3c 100644
 --- a/tools/metrics/histograms/metadata/new_tab_page/histograms.xml
 +++ b/tools/metrics/histograms/metadata/new_tab_page/histograms.xml
 @@ -2568,12 +2568,129 @@
@@ -23680,9 +25706,9 @@ index 95cce32..78cc12545 100644
 +  <owner>bofengchen@google.com</owner>
 +  <owner>chrome-desktop-ntp@google.com</owner>
 +  <summary>
-+    Logs count of each type of user click action forwarded from the expanded
-+    threads rail iframe to Chrome (close rail, start new thread in composebox,
-+    and navigate). Only logged on the 1P NTP. Note that Incognito and Guest mode
++    Logs count of each type of user click action on the expanded threads rail
++    handled in Chrome (close rail, start new thread in composebox, navigate, and
++    logo click). Only logged on the 1P NTP. Note that Incognito and Guest mode
 +    NTPs are not considered 1P and don't log this histogram.
 +  </summary>
 +</histogram>
@@ -24877,7 +26903,7 @@ index 38b3b04..923e1159 100644
      </div>
    </div>
 diff --git a/ui/webui/resources/cr_components/composebox/threads_rail.ts b/ui/webui/resources/cr_components/composebox/threads_rail.ts
-index d4b54a9..04887ae8 100644
+index d4b54a9..2db445bf 100644
 --- a/ui/webui/resources/cr_components/composebox/threads_rail.ts
 +++ b/ui/webui/resources/cr_components/composebox/threads_rail.ts
 @@ -2,7 +2,6 @@
@@ -24888,6 +26914,15 @@ index d4b54a9..04887ae8 100644
  
  import {I18nMixinLit} from '//resources/cr_elements/i18n_mixin_lit.js';
  import {assert} from '//resources/js/assert.js';
+@@ -35,7 +34,7 @@
+ }
+ // LINT.ThenChange(//tools/metrics/histograms/metadata/new_tab_page/enums.xml:NTPThreadsRailAction)
+ 
+-function recordThreadsRailAction(action: ThreadsRailAction) {
++export function recordThreadsRailAction(action: ThreadsRailAction) {
+   recordEnumerationValue(
+       'NewTabPage.ThreadsRail.Action', action, ThreadsRailAction.MAX_VALUE + 1);
+ }
 diff --git a/ui/webui/resources/cr_components/search/BUILD.gn b/ui/webui/resources/cr_components/search/BUILD.gn
 index 3afabca..9080f3aa 100644
 --- a/ui/webui/resources/cr_components/search/BUILD.gn
