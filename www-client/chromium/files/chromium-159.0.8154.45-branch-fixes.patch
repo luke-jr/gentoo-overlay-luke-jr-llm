@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-06186ececb27a2430d9b32af44c714cec5b3ccd6 (refs/branch-heads/8154@{#2394}), for the
+9d19cce01537fb242688f257aa6abba8417a0b8c (refs/branch-heads/8154@{#2400}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2393}.
+8154@{#2397}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..06186ececb27 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..9d19cce01537 and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), Dawn e6ee1e531926..8630c3c627c4 (under third_party/dawn/),
 third_party/devtools-frontend/src 3d48567555b6..40da9a2f224c (under third_party/devtools-
@@ -253,6 +253,8 @@ Commits contributing to it (oldest first):
   794d1dbe577e [M159] [Merch Chips on AL] Update Action Chips color and align them on Android Desktop (8154@{#2387})
   20c15e8e8373 Roll commits from side projects in M159 (Dawn cb583c5c5702..8630c3c627c4, 8154@{#2390})
   c85c9a07065a [M159] [Extensions] Stop using custom V8 external strings (8154@{#2393})
+  5bae65acee2d [M159] Enforce min and max image dimensions for barcode detection (8154@{#2396})
+  b71a571cdb1b Cherry pick "Reland "Only treat primary-page widgets as focused in TextInputManager"" (8154@{#2397})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -313,7 +315,7 @@ Dependency commits of those rolls that touch kept files:
   f2f87d7723b0 Version 15.9.128.52 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at 06186ececb27 (or ANGLE's 2ec7b6db14f2) (or Dawn's 8630c3c627c4) (or
+version at 9d19cce01537 (or ANGLE's 2ec7b6db14f2) (or Dawn's 8630c3c627c4) (or
 third_party/devtools-frontend/src's 40da9a2f224c) (or third_party/libvpx/source/libvpx's
 6f89cfbcc99f) (or Skia's 0426edc17189) (or third_party/webrtc's e4a7ca72d358) (or V8's
 f2f87d7723b0).
@@ -22434,6 +22436,73 @@ index 06f1f36..6f98b91 100644
    }
  }
  
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+index 1ca59a9..3b1710d3 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -2990,6 +2990,7 @@
+     if (input_method) {
+       // Ask the system-wide IME to send all TextInputClient messages to |this|
+       // object.
++      last_text_input_type_ = GetTextInputType();
+       auto weak_this = weak_ptr_factory_.GetWeakPtr();
+       input_method->SetFocusedTextInputClient(this);
+       if (!weak_this) {
+@@ -3590,6 +3591,7 @@
+   if (HasFocus()) {
+     ui::InputMethod* input_method = GetInputMethod();
+     if (input_method) {
++      last_text_input_type_ = GetTextInputType();
+       input_method->SetFocusedTextInputClient(this);
+       if (!weak_this) {
+         return;
+@@ -3635,6 +3637,7 @@
+ void RenderWidgetHostViewAura::DetachFromInputMethod(bool is_removed) {
+   ui::InputMethod* input_method = GetInputMethod();
+   if (input_method) {
++    last_text_input_type_ = ui::TEXT_INPUT_TYPE_NONE;
+     auto weak_this = weak_ptr_factory_.GetWeakPtr();
+     input_method->DetachTextInputClient(this);
+     if (!weak_this) {
+diff --git a/content/browser/renderer_host/text_input_manager.cc b/content/browser/renderer_host/text_input_manager.cc
+index 1aaaaca..110dc33 100644
+--- a/content/browser/renderer_host/text_input_manager.cc
++++ b/content/browser/renderer_host/text_input_manager.cc
+@@ -600,7 +600,18 @@
+     return false;
+   }
+   RenderWidgetHostViewBase* root_view = view->GetRootView();
+-  if (!root_view) {
++  if (!root_view || !root_view->host()) {
++    return false;
++  }
++  // Only the primary main frame's widget (and widgets embedded under it) can
++  // be focused. RenderWidgetHostViewBase::GetFocusedWidget() echoes back any
++  // widget that is not the primary main frame's widget (a routing rule for
++  // popups), so without this check the main-frame widget of a non-primary
++  // page (e.g. in the back-forward cache, prerendering, or pending deletion)
++  // would always report itself as focused.
++  RenderWidgetHostImpl* root_host = root_view->host();
++  if (!root_host->delegate() ||
++      !root_host->delegate()->IsWidgetForPrimaryMainFrame(root_host)) {
+     return false;
+   }
+   RenderWidgetHostImpl* focused_widget = root_view->GetFocusedWidget();
+diff --git a/content/browser/renderer_host/text_input_manager.h b/content/browser/renderer_host/text_input_manager.h
+index c501f3e..698534f1 100644
+--- a/content/browser/renderer_host/text_input_manager.h
++++ b/content/browser/renderer_host/text_input_manager.h
+@@ -295,7 +295,9 @@
+ 
+   // Returns true if |view| is currently the focused view. For popup widgets,
+   // popups do not hold frame focus directly, so this check is performed
+-  // against the focus state of the frame that created the popup.
++  // against the focus state of the frame that created the popup. Views whose
++  // root is not the primary main frame's widget (e.g. pages in the
++  // back-forward cache, prerendering, or pending deletion) are never focused.
+   bool IsViewFocused(RenderWidgetHostViewBase* view) const;
+ 
+   // Add and remove observers for notifications regarding updates in the
 diff --git a/content/browser/renderer_host/unbounded_surface_window_aura.cc b/content/browser/renderer_host/unbounded_surface_window_aura.cc
 index c45ad40..f15a109 100644
 --- a/content/browser/renderer_host/unbounded_surface_window_aura.cc
@@ -25751,6 +25820,30 @@ index f7432fb..9cfd623c 100644
    // Completes the QuicCryptoClientConfigKey by removing the
    // NetworkAnonymizationKey if not applicable, and filling in the current
    // SSLContextConfigGeneration.
+diff --git a/services/BUILD.gn b/services/BUILD.gn
+index 30b6554..a0eaa7d 100644
+--- a/services/BUILD.gn
++++ b/services/BUILD.gn
+@@ -199,6 +199,7 @@
+       "device/serial/android/javatests/src/org/chromium/device/serial/ChromeSerialManagerTest.java",
+       "device/time_zone_monitor/android/junit/src/org/chromium/device/time_zone_monitor/TimeZoneMonitorTest.java",
+       "device/wake_lock/power_save_blocker/android/junit/src/org/chromium/device/power_save_blocker/PowerSaveBlockerTest.java",
++      "shape_detection/android/junit/src/org/chromium/shape_detection/BarcodeDetectionImplTest.java",
+       "shape_detection/android/junit/src/org/chromium/shape_detection/BitmapUtilsTest.java",
+     ]
+     deps = [
+@@ -228,9 +229,11 @@
+       "//services/device/time_zone_monitor:java",
+       "//services/device/wake_lock/power_save_blocker:java",
+       "//services/shape_detection:shape_detection_java",
++      "//services/shape_detection/public/mojom:mojom_java",
+       "//skia/public/mojom:mojom_java",
+       "//third_party/androidx:androidx_annotation_annotation_java",
+       "//third_party/google-truth:google_truth_java",
++      "//ui/gfx/geometry/mojom:mojom_java",
+     ]
+ 
+     # Enable tests for MLKit-based implementations for AICore.
 diff --git a/services/network/accept_ch_frame_interceptor.cc b/services/network/accept_ch_frame_interceptor.cc
 index cd51e265..225c89d 100644
 --- a/services/network/accept_ch_frame_interceptor.cc
@@ -25975,6 +26068,60 @@ index 71cfdd59..79af719b5 100644
 +  // received or while a redirect or response is being processed.
    Clone(pending_receiver<AcceptCHFrameObserver> listener);
  };
+diff --git a/services/shape_detection/BUILD.gn b/services/shape_detection/BUILD.gn
+index a6c5bcc8..1b8fd99 100644
+--- a/services/shape_detection/BUILD.gn
++++ b/services/shape_detection/BUILD.gn
+@@ -146,6 +146,7 @@
+       "//services/shape_detection/public/mojom:mojom_java",
+       "//skia/public/mojom:mojom_java",
+       "//third_party/android_deps:chromium_play_services_availability_java",
++      "//third_party/androidx:androidx_annotation_annotation_java",
+       "//third_party/jni_zero:jni_zero_java",
+       "//ui/gfx/geometry/mojom:mojom_java",
+     ]
+diff --git a/services/shape_detection/barcode_detection_impl_chrome.cc b/services/shape_detection/barcode_detection_impl_chrome.cc
+index 2b7ac6c..9492ac8 100644
+--- a/services/shape_detection/barcode_detection_impl_chrome.cc
++++ b/services/shape_detection/barcode_detection_impl_chrome.cc
+@@ -24,6 +24,10 @@
+ 
+ namespace {
+ 
++// Minimum and maximum image dimensions supported for barcode detection.
++constexpr int kMinImageDimension = 4;
++constexpr int kMaxImageDimension = 2048;
++
+ gfx::RectF CornerPointsToBoundingBox(
+     base::span<const ChromePointF>& corner_points) {
+   float xmin = std::numeric_limits<float>::infinity();
+@@ -151,8 +155,15 @@
+ void BarcodeDetectionImplChrome::Detect(
+     const SkBitmap& bitmap,
+     shape_detection::mojom::BarcodeDetection::DetectCallback callback) {
+-  int width = bitmap.width();
+-  int height = bitmap.height();
++  const int width = bitmap.width();
++  const int height = bitmap.height();
++  if (width < kMinImageDimension || height < kMinImageDimension ||
++      width > kMaxImageDimension || height > kMaxImageDimension) {
++    LOG(ERROR) << "Unsupported bitmap dimensions: " << width << "x" << height;
++    std::move(callback).Run({});
++    return;
++  }
++
+   std::vector<uint8_t> luminances(
+       (base::CheckedNumeric<size_t>(width) * height).ValueOrDie());
+   for (int y = 0; y < height; y++) {
+@@ -161,7 +172,7 @@
+       // Fast and approximate luminance calculation: (2*R + 5*G + B) / 8
+       uint32_t luminance =
+           2 * SkColorGetR(color) + 5 * SkColorGetG(color) + SkColorGetB(color);
+-      luminances[y * width + x] = luminance / 8;
++      luminances[static_cast<size_t>(y) * width + x] = luminance / 8;
+     }
+   }
+ 
 diff --git a/testing/variations/fieldtrial_testing_config.json b/testing/variations/fieldtrial_testing_config.json
 index 1c6e226..cfc9880 100644
 --- a/testing/variations/fieldtrial_testing_config.json
