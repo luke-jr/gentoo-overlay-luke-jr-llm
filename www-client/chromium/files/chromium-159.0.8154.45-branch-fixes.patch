@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-a97302e564bd93912fb2d52baf0930cc56517189 (refs/branch-heads/8154@{#2361}), for the
+78867398270f64f5d1ee1555231b4243386b521d (refs/branch-heads/8154@{#2366}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2361}.
+8154@{#2365}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..a97302e564bd and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..78867398270f and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), third_party/devtools-frontend/src 3d48567555b6..40da9a2f224c (under
 third_party/devtools-frontend/src/), third_party/libvpx/source/libvpx
@@ -241,6 +241,7 @@ Commits contributing to it (oldest first):
   8ee3c148ae53 [M159] HttpCache::Transaction: reset state on restart and 416 (8154@{#2357})
   23c2d5ca079c Roll commits from side projects in M159 (third_party/webrtc a9a462f4232b..e4a7ca72d358, 8154@{#2359})
   a97302e564bd [M159] Propagate correct initial-letter style to ::first-letter text node (8154@{#2361})
+  3aff7a72d6ad [M159] [dns] Keep the dispatcher handle set by a re-entrant Job::Start() (8154@{#2365})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -300,7 +301,7 @@ Dependency commits of those rolls that touch kept files:
   f2f87d7723b0 Version 15.9.128.52 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at a97302e564bd (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
+version at 78867398270f (or ANGLE's 2ec7b6db14f2) (or third_party/devtools-frontend/src's
 40da9a2f224c) (or third_party/libvpx/source/libvpx's 6f89cfbcc99f) (or Skia's 0426edc17189)
 (or third_party/webrtc's e4a7ca72d358) (or V8's f2f87d7723b0).
 
@@ -23384,6 +23385,68 @@ index 9ed9cf8..3d751f8 100644
 +  return base::ReplaceFile(stripped_from, stripped_to, /*error=*/nullptr);
  #endif
  }
+ 
+diff --git a/net/dns/host_resolver_manager.h b/net/dns/host_resolver_manager.h
+index b18110c..e1ea3f8 100644
+--- a/net/dns/host_resolver_manager.h
++++ b/net/dns/host_resolver_manager.h
+@@ -277,6 +277,10 @@
+     return dispatcher_->num_running_jobs();
+   }
+ 
++  size_t num_queued_dispatcher_jobs_for_tests() const {
++    return dispatcher_->num_queued_jobs();
++  }
++
+   size_t num_jobs_for_testing() const { return jobs_.size(); }
+ 
+   bool check_ipv6_on_wifi_for_testing() const { return check_ipv6_on_wifi_; }
+diff --git a/net/dns/host_resolver_manager_job.cc b/net/dns/host_resolver_manager_job.cc
+index dd12033..453cac59 100644
+--- a/net/dns/host_resolver_manager_job.cc
++++ b/net/dns/host_resolver_manager_job.cc
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <optional>
+ #include <set>
++#include <utility>
+ #include <variant>
+ #include <vector>
+ 
+@@ -786,8 +787,20 @@
+ }
+ 
+ void HostResolverManager::Job::UpdatePriority() {
+-  if (is_queued()) {
+-    handle_ = resolver_->dispatcher_->ChangePriority(handle_, priority());
++  if (!is_queued()) {
++    return;
++  }
++  // ChangePriority() may start `this`, and Start() may re-queue it via
++  // Schedule(), setting `handle_`. ChangePriority() then returns a null handle,
++  // which must not overwrite it (same as Schedule()). Otherwise the untracked
++  // queue entry could be started after `this` is destroyed.
++  PrioritizedDispatcher::Handle old_handle = std::exchange(handle_, {});
++  PrioritizedDispatcher::Handle new_handle =
++      resolver_->dispatcher_->ChangePriority(old_handle, priority());
++  if (!new_handle.is_null()) {
++    // The job was not started, so nothing could have re-queued it.
++    CHECK(handle_.is_null());
++    handle_ = new_handle;
+   }
+ }
+ 
+diff --git a/net/dns/host_resolver_manager_unittest.h b/net/dns/host_resolver_manager_unittest.h
+index e319781b..e300964 100644
+--- a/net/dns/host_resolver_manager_unittest.h
++++ b/net/dns/host_resolver_manager_unittest.h
+@@ -104,6 +104,7 @@
+ 
+   // Friendship is not inherited, so use proxies to access those.
+   size_t num_running_dispatcher_jobs() const;
++  size_t num_queued_dispatcher_jobs() const;
+ 
+   void set_allow_fallback_to_systemtask(bool allow_fallback_to_systemtask);
  
 diff --git a/net/http/http_cache_transaction.cc b/net/http/http_cache_transaction.cc
 index ffbae11..f251f99 100644
