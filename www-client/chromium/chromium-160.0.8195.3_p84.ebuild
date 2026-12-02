@@ -194,7 +194,7 @@ LICENSE+=" rar? ( unRAR )"
 # fixes). No keywords (accepted only explicitly, with **).
 SLOT="unstable/fixes"
 
-# The 160 branch's changes after the 160.0.8195.3 tag, up to #81 (see its header).
+# The 160 branch's changes after the 160.0.8195.3 tag, up to #84 (see its header).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.3-branch-fixes.patch
 )
