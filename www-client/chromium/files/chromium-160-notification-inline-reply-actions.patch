@@ -1,0 +1,83 @@
+Carried fix for crbug 574610030 "[Notifications] Guard inline reply lifetime and
+reject actions": pressing Enter in a notification's inline reply runs the
+submit handler, which can close the popup and delete the input container
+before the key handler uses its text field again (a use-after-free); a
+compromised renderer can cause this by sending actions on a non-persistent
+notification, which the browser accepted as long as the action and icon counts
+matched. The key handler now stops if the container is gone, and the browser
+rejects non-persistent notifications with actions as a bad message.
+
+From main bb64f50bd3eb018d7da67faf9443ece91c77e54d (refs/heads/main@{#1758927},
+after 160's branch point), merged to 159 as 37112a86c9e5
+(refs/branch-heads/8154@{#2472}); 160 has no merge yet. Without its unit tests;
+the change is the same as 159's. Drop this patch once 160's branch has the fix.
+
+diff --git a/content/browser/notifications/blink_notification_service_impl.cc b/content/browser/notifications/blink_notification_service_impl.cc
+index 8fe6fb1..a9615c2 100644
+--- a/content/browser/notifications/blink_notification_service_impl.cc
++++ b/content/browser/notifications/blink_notification_service_impl.cc
+@@ -43,6 +43,8 @@ const char kBadMessageInvalidNotificationActionButtons[] =
+     "match the number of actions.";
+ const char kBadMessageNonPersistentNotificationFromServiceWorker[] =
+     "Received a non-persistent notification from a service worker.";
++const char kBadMessageNonPersistentNotificationWithActions[] =
++    "Received a non-persistent notification with actions.";
+ const char kBadMessageEmptyNotificationToken[] =
+     "Received an empty notification token.";
+ const char kBadMessageEmptyNotificationId[] =
+@@ -169,6 +171,12 @@ void BlinkNotificationServiceImpl::DisplayNonPersistentNotification(
+                                             notification_resources))
+     return;
+ 
++  if (!platform_notification_data.actions.empty()) {
++    receiver_.ReportBadMessage(kBadMessageNonPersistentNotificationWithActions);
++    OnConnectionError();
++    return;
++  }
++
+   if (!browser_context_ ||
+       !GetPlatformNotificationServiceFor(browser_context_)) {
+     return;
+diff --git a/ui/message_center/views/notification_input_container.cc b/ui/message_center/views/notification_input_container.cc
+index dd3f0b7..1093098 100644
+--- a/ui/message_center/views/notification_input_container.cc
++++ b/ui/message_center/views/notification_input_container.cc
+@@ -26,6 +26,7 @@
+ #include "ui/views/controls/highlight_path_generator.h"
+ #include "ui/views/controls/textfield/textfield.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/view_tracker.h"
+ 
+ namespace message_center {
+ 
+@@ -170,10 +171,15 @@ bool NotificationInputContainer::HandleKeyEvent(views::Textfield* sender,
+                                                 const ui::KeyEvent& event) {
+   if (event.type() == ui::EventType::kKeyPressed &&
+       event.key_code() == ui::VKEY_RETURN) {
++    views::ViewTracker tracker(this);
+     delegate_->OnNotificationInputSubmit(
+         textfield_->GetProperty(kTextfieldIndexKey),
+         std::u16string(textfield_->GetText()));
+-    textfield_->SetText(std::u16string());
++    // Submitting input may synchronously close the notification and delete
++    // `this`.
++    if (tracker) {
++      textfield_->SetText(std::u16string());
++    }
+     return true;
+   }
+   return event.type() == ui::EventType::kKeyReleased;
+diff --git a/ui/message_center/views/notification_input_container.h b/ui/message_center/views/notification_input_container.h
+index c3bdaea..f7c03ea 100644
+--- a/ui/message_center/views/notification_input_container.h
++++ b/ui/message_center/views/notification_input_container.h
+@@ -28,6 +28,9 @@ namespace message_center {
+ 
+ class MESSAGE_CENTER_EXPORT NotificationInputDelegate {
+  public:
++  // Invoked when inline reply `text` is submitted for the action at `index`.
++  // Implementations may synchronously destroy the calling
++  // `NotificationInputContainer`.
+   virtual void OnNotificationInputSubmit(size_t index,
+                                          const std::u16string& text) = 0;
+   virtual ~NotificationInputDelegate() = default;
