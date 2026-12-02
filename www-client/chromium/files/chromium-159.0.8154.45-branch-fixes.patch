@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-aa5d5920176d86310218b2c4c0c8fd8def60fdec (refs/branch-heads/8154@{#2466}), for the
+026d7828138b058b386b8c1b27bcf76ac20af27c (refs/branch-heads/8154@{#2467}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2466}.
+8154@{#2467}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..aa5d5920176d and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..026d7828138b and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), Dawn e6ee1e531926..cc691e14606b (under third_party/dawn/),
 third_party/devtools-frontend/src 3d48567555b6..40da9a2f224c (under third_party/devtools-
@@ -292,6 +292,7 @@ Commits contributing to it (oldest first):
   23aa415cfbf5 [M159] Reland "Scope SharedWorkerConnectorImpl lifetime to DocumentService" (8154@{#2461})
   738019688990 [M159] Return early after unwrapping inner URLs in GrantCommitURL (8154@{#2465})
   aa5d5920176d [M159] [Views] Copy an optional list of callbacks before calling it (8154@{#2466})
+  026d7828138b [M159] [input] Guard InputRouterImpl ACKs against destruction (8154@{#2467})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -355,7 +356,7 @@ Dependency commits of those rolls that touch kept files:
   1a84d4450e22 Version 15.9.128.53 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at aa5d5920176d (or ANGLE's 2ec7b6db14f2) (or Dawn's cc691e14606b) (or
+version at 026d7828138b (or ANGLE's 2ec7b6db14f2) (or Dawn's cc691e14606b) (or
 third_party/devtools-frontend/src's 40da9a2f224c) (or third_party/libvpx/source/libvpx's
 6f89cfbcc99f) (or Skia's 0426edc17189) (or third_party/webrtc's e4a7ca72d358) (or V8's
 1a84d4450e22).
@@ -19082,7 +19083,7 @@ index 098fa35..d2e9077e 100644
  }
  
 diff --git a/components/input/input_router_impl.cc b/components/input/input_router_impl.cc
-index 51baeda2..c6efe7d 100644
+index 51baeda2..c34d2c9 100644
 --- a/components/input/input_router_impl.cc
 +++ b/components/input/input_router_impl.cc
 @@ -128,8 +128,12 @@
@@ -19290,7 +19291,60 @@ index 51baeda2..c6efe7d 100644
  
    std::unique_ptr<blink::WebCoalescedInputEvent> event =
        ScaleEvent(input_event, device_scale_factor_, latency_info);
-@@ -818,8 +888,13 @@
+@@ -750,6 +820,16 @@
+   base::TaskAnnotator::MarkCurrentTaskAsInterestingForTracing();
+ }
+ 
++bool InputRouterImpl::DecrementInFlightEventCountIfNeeded(
++    blink::mojom::InputEventResultSource source) {
++  if (source == blink::mojom::InputEventResultSource::kBrowser) {
++    return true;
++  }
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
++  client_->DecrementInFlightEventCount(source);
++  return static_cast<bool>(weak_this);
++}
++
+ void InputRouterImpl::KeyboardEventHandled(
+     const NativeWebKeyboardEventWithLatencyInfo& event,
+     KeyboardEventCallback event_result_callback,
+@@ -762,8 +842,9 @@
+                WebInputEvent::GetName(event.event.GetType()), "ack",
+                InputEventResultStateToString(state));
+ 
+-  if (source != blink::mojom::InputEventResultSource::kBrowser)
+-    client_->DecrementInFlightEventCount(source);
++  if (!DecrementInFlightEventCountIfNeeded(source)) {
++    return;
++  }
+   event.latency.AddNewLatencyFrom(latency);
+   std::move(event_result_callback).Run(event, source, state);
+ 
+@@ -785,8 +866,9 @@
+                WebInputEvent::GetName(event.event.GetType()), "ack",
+                InputEventResultStateToString(state));
+ 
+-  if (source != blink::mojom::InputEventResultSource::kBrowser)
+-    client_->DecrementInFlightEventCount(source);
++  if (!DecrementInFlightEventCountIfNeeded(source)) {
++    return;
++  }
+   event.latency.AddNewLatencyFrom(latency);
+   std::move(event_result_callback).Run(event, source, state);
+ }
+@@ -809,8 +891,9 @@
+                     InputEventResultStateToProto(state));
+               });
+ 
+-  if (source != blink::mojom::InputEventResultSource::kBrowser)
+-    client_->DecrementInFlightEventCount(source);
++  if (!DecrementInFlightEventCountIfNeeded(source)) {
++    return;
++  }
+   touch_event.latency.AddNewLatencyFrom(latency);
+ 
+   // The SetTouchAction IPC occurs on a different channel so always
+@@ -818,8 +901,13 @@
    // time the ACK is handled.
    if (touch_action) {
      // For main thread ACKs, Blink will directly call SetTouchActionFromMain.
@@ -19305,7 +19359,16 @@ index 51baeda2..c6efe7d 100644
    }
  
    // TODO(crbug.com/40623448): find a proper way to stop the timeout monitor.
-@@ -854,7 +929,11 @@
+@@ -848,13 +936,18 @@
+                     InputEventResultStateToProto(state));
+               });
+ 
+-  if (source != blink::mojom::InputEventResultSource::kBrowser)
+-    client_->DecrementInFlightEventCount(source);
++  if (!DecrementInFlightEventCountIfNeeded(source)) {
++    return;
++  }
+ 
    if (overscroll) {
      DCHECK_EQ(WebInputEvent::Type::kGestureScrollUpdate,
                gesture_event.event.GetType());
@@ -19317,8 +19380,15 @@ index 51baeda2..c6efe7d 100644
    }
  
    // |gesture_event_queue_| will forward to OnGestureEventAck when appropriate.
-@@ -877,8 +956,13 @@
-     client_->DecrementInFlightEventCount(source);
+@@ -873,12 +966,18 @@
+   TRACE_EVENT2("input", "InputRouterImpl::MouseWheelEventHandled", "type",
+                WebInputEvent::GetName(event.event.GetType()), "ack",
+                InputEventResultStateToString(state));
+-  if (source != blink::mojom::InputEventResultSource::kBrowser)
+-    client_->DecrementInFlightEventCount(source);
++  if (!DecrementInFlightEventCountIfNeeded(source)) {
++    return;
++  }
    event.latency.AddNewLatencyFrom(latency);
  
 -  if (overscroll)
@@ -19332,6 +19402,23 @@ index 51baeda2..c6efe7d 100644
  
    std::move(callback).Run(event, source, state);
  }
+diff --git a/components/input/input_router_impl.h b/components/input/input_router_impl.h
+index 016e1228..073dfc02 100644
+--- a/components/input/input_router_impl.h
++++ b/components/input/input_router_impl.h
+@@ -243,6 +243,12 @@
+       blink::mojom::DidOverscrollParamsPtr overscroll,
+       blink::mojom::TouchActionOptionalPtr touch_action);
+ 
++  // Decrements the in-flight event count on `client_` when `source` is not
++  // `kBrowser`. Returns false if `this` was synchronously destroyed during the
++  // call.
++  [[nodiscard]] bool DecrementInFlightEventCountIfNeeded(
++      blink::mojom::InputEventResultSource source);
++
+   // Called when a touch timeout-affecting bit has changed, in turn toggling the
+   // touch ack timeout feature of the |touch_event_queue_| as appropriate. Input
+   // to that determination includes current view properties and the allowed
 diff --git a/components/input/mouse_wheel_event_queue.cc b/components/input/mouse_wheel_event_queue.cc
 index bfa9ab20..bf38397 100644
 --- a/components/input/mouse_wheel_event_queue.cc
@@ -19430,10 +19517,62 @@ index 01afd243..d8f99948 100644
  
      TouchEventWithLatencyInfoAndAckState event_with_ack_state = event;
 diff --git a/components/input/render_input_router.cc b/components/input/render_input_router.cc
-index cac25fd..0e31e44 100644
+index cac25fd..cc485e2 100644
 --- a/components/input/render_input_router.cc
 +++ b/components/input/render_input_router.cc
-@@ -586,7 +586,8 @@
+@@ -162,11 +162,18 @@
+ void RenderInputRouter::SetupInputRouter(float device_scale_factor) {
+   TRACE_EVENT("input", "RenderInputRouter::SetupInputRouter");
+ 
++  auto weak_this = weak_factory_.GetWeakPtr();
+   in_flight_event_count_ = 0;
+   StopInputEventAckTimeout();
+   delegate_->RendererIsResponsive();
++  if (!weak_this) {
++    return;
++  }
+ 
+   ClearScrollTrackingState();
++  if (!weak_this) {
++    return;
++  }
+ 
+   bool was_active = input_router_ && input_router_->IsActive();
+ 
+@@ -196,7 +203,11 @@
+   // `SendGestureEventWithLatencyInfo()` asserts that `is_in_gesture_scroll_` is
+   // true when processing the synthetic `kGestureScrollEnd` from `StopFling()`.
+   if (input_router_) {
++    auto weak_this = weak_factory_.GetWeakPtr();
+     input_router_->StopFling();
++    if (!weak_this) {
++      return;
++    }
+   }
+   set_is_currently_scrolling_viewport(false);
+   is_in_gesture_scroll_.fill(false);
+@@ -390,7 +401,11 @@
+     return blink::mojom::InputEventResultState::kUnknown;
+   }
+ 
++  auto weak_this = weak_factory_.GetWeakPtr();
+   delegate_->OnInputEventPreDispatch(event);
++  if (!weak_this) {
++    return blink::mojom::InputEventResultState::kUnknown;
++  }
+ 
+   return view_input_ ? view_input_->FilterInputEvent(event)
+                      : blink::mojom::InputEventResultState::kNotConsumed;
+@@ -475,6 +490,8 @@
+     // responsive.
+     StopInputEventAckTimeout();
+     delegate_->RendererIsResponsive();
++    // Do not add code after this since the Delegate may delete this
++    // RenderInputRouter in RendererIsResponsive.
+   } else {
+     // Only restart the hang monitor timer if we got a response from the
+     // main thread.
+@@ -586,7 +603,8 @@
    }
  
    // Delegate must be non-null, due to `IsIgnoringWebInputEvents()` test.
@@ -19443,7 +19582,7 @@ index cac25fd..0e31e44 100644
      return;
    }
  
-@@ -610,17 +611,21 @@
+@@ -610,17 +628,21 @@
  
  DispatchToRendererCallback RenderInputRouter::GetDispatchToRendererCallback() {
    return base::BindOnce(&RenderInputRouter::OnInputDispatchedToRendererResult,
@@ -19466,7 +19605,7 @@ index cac25fd..0e31e44 100644
  
    delegate_->OnWheelEventAck(wheel_event, ack_source, ack_result);
  }
-@@ -629,9 +634,13 @@
+@@ -629,9 +651,13 @@
      const input::TouchEventWithLatencyInfo& event,
      blink::mojom::InputEventResultSource ack_source,
      blink::mojom::InputEventResultState ack_result) {
@@ -19480,7 +19619,7 @@ index cac25fd..0e31e44 100644
  
    auto* input_event_router = delegate_->GetInputEventRouter();
  
-@@ -655,15 +664,22 @@
+@@ -655,15 +681,22 @@
      blink::mojom::InputEventResultState ack_result) {
    TRACE_EVENT1("input", "RenderInputRouter::OnGestureEventAck", "type",
                 blink::WebInputEvent::GetName(event.event.GetType()));
@@ -19503,6 +19642,15 @@ index cac25fd..0e31e44 100644
    }
  
    if (view_input_) {
+@@ -828,6 +861,8 @@
+   if (is_blocked_) {
+     StopInputEventAckTimeout();
+     delegate_->RendererIsResponsive();
++    // Do not add code after this since the Delegate may delete this
++    // RenderInputRouter in RendererIsResponsive.
+   } else {
+     RestartInputEventAckTimeoutIfNecessary();
+   }
 diff --git a/components/input/touchpad_pinch_event_queue.cc b/components/input/touchpad_pinch_event_queue.cc
 index c5f2c17..5ceb119 100644
 --- a/components/input/touchpad_pinch_event_queue.cc
@@ -24303,6 +24451,62 @@ index 7cdec4b..b48febe 100644
    // Returns the view whose page scale should be changed by pinch zoom
    // originating in this connector's view.
    virtual input::RenderWidgetHostViewInput* GetPinchZoomTarget() = 0;
+diff --git a/content/browser/renderer_host/input/mock_input_router_client.cc b/content/browser/renderer_host/input/mock_input_router_client.cc
+index adae4e1..475b742 100644
+--- a/content/browser/renderer_host/input/mock_input_router_client.cc
++++ b/content/browser/renderer_host/input/mock_input_router_client.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "content/browser/renderer_host/input/mock_input_router_client.h"
+ 
++#include <utility>
++
+ #include "components/input/input_router.h"
+ #include "content/browser/scheduler/browser_ui_thread_scheduler.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -43,6 +45,9 @@
+ void MockInputRouterClient::DecrementInFlightEventCount(
+     blink::mojom::InputEventResultSource ack_source) {
+   --in_flight_event_count_;
++  if (on_decrement_in_flight_event_count_closure_) {
++    std::move(on_decrement_in_flight_event_count_closure_).Run();
++  }
+ }
+ 
+ void MockInputRouterClient::DidOverscroll(
+diff --git a/content/browser/renderer_host/input/mock_input_router_client.h b/content/browser/renderer_host/input/mock_input_router_client.h
+index 2c33ad7..5a42951e 100644
+--- a/content/browser/renderer_host/input/mock_input_router_client.h
++++ b/content/browser/renderer_host/input/mock_input_router_client.h
+@@ -8,7 +8,9 @@
+ #include <stddef.h>
+ 
+ #include <memory>
++#include <utility>
+ 
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "components/input/fling_controller.h"
+ #include "components/input/input_router.h"
+@@ -95,6 +97,10 @@
+       MockRenderWidgetHostViewForStylusWriting* view) {
+     render_widget_host_view_ = view;
+   }
++  void set_on_decrement_in_flight_event_count_closure(
++      base::OnceClosure closure) {
++    on_decrement_in_flight_event_count_closure_ = std::move(closure);
++  }
+ 
+   // FlingControllerSchedulerClient
+   void ScheduleFlingProgress(
+@@ -123,6 +129,7 @@
+   MockWidgetInputHandler widget_input_handler_;
+   raw_ptr<MockRenderWidgetHostViewForStylusWriting> render_widget_host_view_;
+   bool on_start_stylus_writing_called_ = false;
++  base::OnceClosure on_decrement_in_flight_event_count_closure_;
+ };
+ 
+ }  // namespace content
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
 index 6a1b0279..d19a504 100644
 --- a/content/browser/renderer_host/navigation_request.cc
@@ -24568,10 +24772,22 @@ index c6352ee..a488072 100644
    PageLifecycleStateManager* GetPageLifecycleStateManager() {
      return page_lifecycle_state_manager_.get();
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 06f1f36..c05a737 100644
+index 06f1f36..62d7ca2 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -2651,9 +2651,13 @@
+@@ -2497,7 +2497,11 @@
+   //
+   // This also stops the event ack timeout to ensure the hung renderer mechanism
+   // is working properly.
++  auto weak_this = weak_factory_.GetWeakPtr();
+   SetupInputRouter();
++  if (!weak_this) {
++    return;
++  }
+ 
+   render_frame_metadata_provider_.ResetFrameTokenMessageQueue();
+ }
+@@ -2651,9 +2655,13 @@
      const input::MouseEventWithLatencyInfo& mouse_event,
      blink::mojom::InputEventResultSource ack_source,
      blink::mojom::InputEventResultState ack_result) {
@@ -24585,7 +24801,16 @@ index 06f1f36..c05a737 100644
  
    // Give the delegate the ability to handle a mouse event that wasn't consumed
    // by the renderer. eg. Back/Forward mouse buttons.
-@@ -2822,9 +2826,13 @@
+@@ -2786,6 +2794,8 @@
+     is_unresponsive_ = false;
+     if (delegate_) {
+       delegate_->RendererResponsive(this);
++      // Do not add code after this since the Delegate may delete this
++      // RenderWidgetHostImpl in RendererResponsive.
+     }
+   }
+ }
+@@ -2822,9 +2832,13 @@
      const input::NativeWebKeyboardEventWithLatencyInfo& event,
      blink::mojom::InputEventResultSource ack_source,
      blink::mojom::InputEventResultState ack_result) {
@@ -24599,7 +24824,7 @@ index 06f1f36..c05a737 100644
  
    bool processed =
        (blink::mojom::InputEventResultState::kConsumed == ack_result);
-@@ -2834,7 +2842,6 @@
+@@ -2834,7 +2848,6 @@
    // of this key event.
    if (delegate_ && !processed && !IsHidden() &&
        !event.event.skip_if_unhandled) {
@@ -24607,7 +24832,7 @@ index 06f1f36..c05a737 100644
      if (delegate_->HandleKeyboardEvent(event.event)) {
        if (event.event.is_browser_shortcut) {
          DismissUnboundedSurfaceOnKeyDown(weak_this, event.event);
-@@ -2970,8 +2977,12 @@
+@@ -2970,8 +2983,12 @@
      const WebInputEvent& event,
      input::InputEventSource source,
      bool dispatched_to_renderer) {
@@ -24620,7 +24845,7 @@ index 06f1f36..c05a737 100644
    }
  
    // This call includes non-dispatched events, see the header file comment.
-@@ -2986,8 +2997,12 @@
+@@ -2986,8 +3003,12 @@
      blink::mojom::InputEventResultSource ack_source,
      blink::mojom::InputEventResultState ack_result,
      const WebInputEvent& event) {
@@ -24633,7 +24858,7 @@ index 06f1f36..c05a737 100644
    }
  }
  
-@@ -3552,6 +3567,23 @@
+@@ -3552,6 +3573,23 @@
  
  void RenderWidgetHostImpl::TextInputStateChanged(
      ui::mojom::TextInputStatePtr state) {
@@ -24998,6 +25223,40 @@ index a4c123b..89b5be2 100644
    input::RenderWidgetHostViewInput* GetPinchZoomTarget() override;
    void RenderProcessGone() override;
    void FirstSurfaceActivation(const viz::SurfaceInfo& surface_info) override;
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index 861b89b..a8f780e 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -11535,8 +11535,14 @@
+     }
+   }
+ 
++  base::WeakPtr<WebContentsImpl> weak_this = weak_factory_.GetWeakPtr();
++  base::WeakPtr<RenderWidgetHostImpl> weak_rwh =
++      render_widget_host->GetWeakPtr();
+   observers_.NotifyObservers(&WebContentsObserver::OnRendererUnresponsive,
+                              render_widget_host->GetProcess());
++  if (!weak_this || !weak_rwh) {
++    return;
++  }
+   if (delegate_) {
+     delegate_->RendererUnresponsive(this, render_widget_host,
+                                     std::move(hang_monitor_restarter));
+@@ -11547,8 +11553,14 @@
+     RenderWidgetHostImpl* render_widget_host) {
+   OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::RenderResponsive",
+                         "render_widget_host", render_widget_host);
++  base::WeakPtr<WebContentsImpl> weak_this = weak_factory_.GetWeakPtr();
++  base::WeakPtr<RenderWidgetHostImpl> weak_rwh =
++      render_widget_host->GetWeakPtr();
+   observers_.NotifyObservers(&WebContentsObserver::OnRendererResponsive,
+                              render_widget_host->GetProcess());
++  if (!weak_this || !weak_rwh) {
++    return;
++  }
+ 
+   if (delegate_) {
+     delegate_->RendererResponsive(this, render_widget_host);
 diff --git a/content/browser/worker_host/dedicated_worker_host.cc b/content/browser/worker_host/dedicated_worker_host.cc
 index 92b8572..f6645cc 100644
 --- a/content/browser/worker_host/dedicated_worker_host.cc
