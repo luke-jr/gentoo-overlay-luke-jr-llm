@@ -195,11 +195,12 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="beta/fixes"
 
 # The 160 branch's changes after the 160.0.8195.3 tag, up to #84 (see its header), and
-# carried fixes 160 hasn't merged: the payment handler taking focus while hidden (crbug
-# 590196189; merged to 159).
+# carried fixes 160 hasn't merged (both merged to 159): the payment handler taking focus while
+# hidden (crbug 590196189) and notification inline replies and actions (crbug 574610030).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.3-branch-fixes.patch
 	chromium-160-payment-handler-hidden-focus.patch
+	chromium-160-notification-inline-reply-actions.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
