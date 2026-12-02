@@ -18,7 +18,7 @@ masters = gentoo
 auto-sync = no
 ```
 
-`www-client/chromium-158.0.8127.107`, `159.0.8154.34_pre`, `159.0.8154.45_p2472_pre` and `160.0.8195.7_p108`, based on `::gentoo`'s
+`www-client/chromium-158.0.8127.107`, `159.0.8154.59_pre`, `159.0.8154.45_p2472_pre` and `160.0.8195.7_p108`, based on `::gentoo`'s
 `chromium-151.0.7922.169-r1`. `::gentoo` removed `www-client/chromium` on 2026-11-05 (bug #982204),
 with `www-client/chromium-common`, which this overlay now carries. Since that day its
 `profiles/package.mask` masks only its own old versions (`<www-client/chromium-151.0.7922.169-r1`),
@@ -61,7 +61,7 @@ What the packages here follow, beyond Gentoo's own policies:
 | Package | Why |
 |---|---|
 | `www-client/chromium-158.0.8127.107` | the browser: 158.0.8127.107, Google's Linux **Stable** release of 158 (2026-12-01; a tag on the 158 branch, 8127@{#2963}), from chromium-linux-tarballs' tarball (Google has no "lite" tarball of .107), with no fixes beyond the release: `SLOT="stable"`, `amd64`. |
-| `www-client/chromium-159.0.8154.34_pre` | the browser: 159.0.8154.34, Google's **Early Stable** release of 159 (with .33: Windows and Mac, 2026-11-24; a minibranch, `refs/branch-heads/8154_18`, cut from .18), with no fixes beyond the release; no source tarball of .34 (`_pre`): built from Google's "lite" tarball of 159.0.8154.33 plus `files/chromium-159.0.8154.33-to-159.0.8154.34.patch` (see its header: only the VERSION bump and the stamps). No `system-icu` USE flag: always the bundled ICU. `SLOT="stable"`, `~amd64`. |
+| `www-client/chromium-159.0.8154.59_pre` | the browser: 159.0.8154.59, Google's **Early Stable** release of 159 (with .58: Windows and Mac, 2026-12-02; `refs/branch-heads/8154@{#2443}`), with no fixes beyond the release; no source tarball of .59 (`_pre`): built from Google's "lite" tarball of 159.0.8154.33 (the newest 159 tarball) plus `files/chromium-159.0.8154.33-to-159.0.8154.59.patch` (see its header). No `system-icu` USE flag: always the bundled ICU. `SLOT="stable"`, `~amd64`. |
 | `www-client/chromium-159.0.8154.45_p2472_pre` | the browser: 159.0.8154.45, the newest tag of the 159 branch, plus the branch up to 8154@{#2472} (`_p2472`); no source tarball (`_pre`): built from Google's official "lite" tarball of 159.0.8154.28 plus `files/chromium-159.0.8154.28-to-159.0.8154.45.patch` and `files/chromium-159.0.8154.45-branch-fixes.patch` (see their headers). No `system-icu` USE flag: always the bundled ICU. 159 is Google's **Early Stable** (159.0.8154.33/.34, Windows and Mac; the Linux Beta is 159.0.8154.33), so `SLOT="stable/fixes"` (sub-slot: see below), `~amd64`: the bleeding-edge build of the Early Stable's major. The old major's (158's) bleeding edge was dropped when 159 became Early Stable. |
 | `www-client/chromium-160.0.8195.7_p108` | the browser: 160.0.8195.7, the Linux Beta, a tag of 160's release branch (`refs/branch-heads/8195`, cut 2026-12-01), plus the branch up to 8195@{#108} (`_p108`) and the fixes it carries (listed in the ebuild): from Google's lite tarball of 160.0.8195.7 plus `files/chromium-160.0.8195.7-branch-fixes.patch` (see its header). 160 is Google's **Beta** (Linux Beta 160.0.8195.7 since 2026-12-02; this build has the branch past it), as a bleeding-edge build of its branch; until then it was `SLOT="unstable/fixes"`. No `system-icu` USE flag. `SLOT="beta/fixes"` (sub-slot: see below), no keywords (accept it with `**`) until 160 is the Early Stable. |
 | `www-client/chromium-common-2` | the launcher script and `/etc/chromium/default` that every `www-client/chromium` slot uses, as `::gentoo` had it before removing it with its Chromium (2026-11-05). |
@@ -92,8 +92,8 @@ only they build with, which have none either (see
 [`doc/chromium-maintenance.md`](doc/chromium-maintenance.md)). arm64 is `~arm64` (the unkeyworded builds aside): only amd64 has been built and tested.
 
 The line-up (2026-12-02): Google's Linux Stable 158.0.8127.107 (`amd64`); Google's Early Stable
-159.0.8154.34 (`~amd64`, `159.0.8154.34_pre`), which replaced the previous Early Stable
-158.0.8127.37-r2 (its users upgrade instead of downgrading); the Early Stable's bleeding-edge build, `159.0.8154.45_p2472_pre`
+159.0.8154.59 (`~amd64`, `159.0.8154.59_pre`), which replaced the previous Early Stable
+159.0.8154.34 (its users upgrade instead of downgrading); the Early Stable's bleeding-edge build, `159.0.8154.45_p2472_pre`
 (`stable/fixes`, `~amd64`); and the Beta, `160.0.8195.7_p108` (`beta/fixes`, the bleeding edge of 160's branch, no keywords;
 the Linux Beta is 160.0.8195.7).
 

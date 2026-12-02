@@ -52,13 +52,13 @@ was added with (and 156 updated from .12 to .47).
     `chromium-icu4x-datagen-160.0` and the `crubit-*_p20261126` builds) have no `KEYWORDS`
     either, and get `~amd64 ~arm64` with their Chromium: otherwise a user accepting `~amd64` for
     the Early Stable is upgraded to them for a Chromium they don't build.
-  - The line-up (2026-12-02): Stable 158.0.8127.107 (`amd64`); Early Stable 159.0.8154.34
-    (`159.0.8154.34_pre`, official, `~amd64`), which replaced 158.0.8127.37-r2; the bleeding edge 159.0.8154.45_p2472_pre (`stable/fixes`); the Beta
+  - The line-up (2026-12-02): Stable 158.0.8127.107 (`amd64`); Early Stable 159.0.8154.59
+    (`159.0.8154.59_pre`, official, `~amd64`), which replaced 159.0.8154.34_pre; the bleeding edge 159.0.8154.45_p2472_pre (`stable/fixes`); the Beta
     160.0.8195.7_p108 (`beta/fixes`: the bleeding edge of 160's branch; the Linux Beta is 160.0.8195.7; it was 160.0.8191.0, `canary`, until the branch point, then `unstable/fixes`).
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
     `chromium-<version>-linux.tar.xz` on GitHub, with a `.hashes` file) is the same content;
     an ebuild sets `CHROMIUM_TARBALL_SOURCE="linux-tarballs"` for it (159.0.8154.14_pre was
-    built so, from .13's; the current 159.0.8154.34_pre has Google's lite tarball of .33).
+    built so, from .13's; 159.0.8154.34_pre and the current 159.0.8154.59_pre have Google's lite tarball of .33).
   - The bleeding edge (`<tag>_p<N>[_pre]`, sub-slot `fixes`): one only, of the Early Stable's
     major, `SLOT="stable/fixes"`, `~amd64 ~arm64`. The old major's bleeding edge is dropped
     when the next major becomes Early Stable (the newer branch gets every fix first; the old
