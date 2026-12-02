@@ -188,11 +188,11 @@ LICENSE+=" IJG ISC LGPL-2 LGPL-2.1 MIT MPL-1.1 MPL-2.0 Ms-PL Old-MIT PSF-2 SGI-B
 LICENSE+=" Unicode-DFS-2015 Unlicense UoI-NCSA ZLIB libtiff openssl"
 LICENSE+=" rar? ( unRAR )"
 
-# The next major, ahead of its Beta: the bleeding edge of its release branch
-# (refs/branch-heads/8195), which Linux Dev moves to; SLOT = the Linux channel ("unstable" is
-# Dev). Sub-slot "fixes": upstream changes from after Google's release (the branch's and carried
-# fixes). No keywords (accepted only explicitly, with **).
-SLOT="unstable/fixes"
+# The Beta: the bleeding edge of the next major's release branch (refs/branch-heads/8195), whose
+# 160.0.8195.7 is the Linux Beta since 2026-12-02; SLOT = the Linux channel. Sub-slot "fixes":
+# upstream changes from after Google's release (the branch's and carried fixes). No keywords
+# (accepted only explicitly, with **) until 160 is the Early Stable.
+SLOT="beta/fixes"
 
 # The 160 branch's changes after the 160.0.8195.3 tag, up to #84 (see its header), and
 # carried fixes 160 hasn't merged: the payment handler taking focus while hidden (crbug
