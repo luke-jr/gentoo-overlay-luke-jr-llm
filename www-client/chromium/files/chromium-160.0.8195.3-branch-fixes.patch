@@ -1,15 +1,16 @@
 Chromium 160.0.8195.3 + the later changes of its release branch, up to
-0f6d597ba15aab7311fc8ef5bc62b744e82144bf (refs/branch-heads/8195@{#68}), for the
+a6f5dff241cf4658068407a4646c77d92ffa652d (refs/branch-heads/8195@{#73}), for the
 160.0.8195.3 tree (the chromium-160.0.8195.3-lite.tar.xz tarball, upgrade patches: none).
-The newest change it carries is 8195@{#68}.
+The newest change it carries is 8195@{#72}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.3..0f6d597ba15a and the
-dependency whose DEPS revision changed: Skia de987e7f9075..5e3eff0d7fc4 (under
-third_party/skia/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
-(filter.py --branch-fixes, against the 160.0.8195.3 tree's files): left out are files not in
-the release tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files
-kept), translations other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer
-updates. chrome/VERSION (its later "Incrementing VERSION" commits, among them the 160.0.8195.4, .5, .6, .7, .11 and .12 tags, are left out), the DEPS files and the stamp files stay at 160.0.8195.3.
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.3..a6f5dff241cf and the
+dependencies whose DEPS revision changed: Skia de987e7f9075..5e3eff0d7fc4 (under
+third_party/skia/), V8 fcc085b0cc9a..35ba3555814d (under v8/), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.3
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION (its later "Incrementing VERSION" commits, among them the 160.0.8195.4, .5, .6, .7, .11 and .12 tags, are left out),
+the DEPS files and the stamp files stay at 160.0.8195.3.
 
 Commits contributing to it (oldest first):
   e9892bfa7c33 Roll commits from side projects in M160 (Skia de987e7f9075..5e3eff0d7fc4, 8195@{#9})
@@ -24,11 +25,14 @@ Commits contributing to it (oldest first):
   3a10bbd2f983 [M160] Revert CHECK to DCHECK in GetModalDialogBounds (8195@{#60})
   7db4077e177c [M160] Revert CHECK to DCHECK in UpdateSplitTabSessionData (8195@{#64})
   0f6d597ba15a [M160] Defer page reload on Cookie Controls bubble close (8195@{#68})
+  0810a84c8be7 Roll commits from side projects in M160 (V8 fcc085b0cc9a..35ba3555814d, 8195@{#72})
 Dependency commits of those rolls that touch kept files:
   793ae18bb1d0 Filter unsupported CQ try jobs on chrome/m160 (Skia: infra/bots/jobs.json, infra/bots/tasks.json)
+  75dc137f2fdd [M160] [compiler] Handle Smi NumberConstants for Word32/Word64 in deopts (V8: src/compiler/backend/instruction-selector.cc)
+  35ba3555814d Version 16.0.141.1 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.3 tree; every patched file is byte-identical to its
-version at 0f6d597ba15a (or Skia's 5e3eff0d7fc4).
+version at a6f5dff241cf (or Skia's 5e3eff0d7fc4) (or V8's 35ba3555814d).
 
 Apply with git apply.
 
@@ -498,3 +502,52 @@ index fc5ff97..3984f86 100644
      "Test-Win11-Clang-Dell3930-GPU-GTX1660-x86_64-Debug-All-Graphite_Dawn_D3D11": {
        "location_regexes": [
          "(tests|src/gpu)/graphite/.*",
+diff --git a/v8/include/v8-version.h b/v8/include/v8-version.h
+index 09cadc9..d04f7b7 100644
+--- a/v8/include/v8-version.h
++++ b/v8/include/v8-version.h
+@@ -11,7 +11,7 @@
+ #define V8_MAJOR_VERSION 16
+ #define V8_MINOR_VERSION 0
+ #define V8_BUILD_NUMBER 141
+-#define V8_PATCH_LEVEL 0
++#define V8_PATCH_LEVEL 1
+ 
+ // Use 1 for candidates and 0 otherwise.
+ // (Boolean macro values are not supported by all preprocessors.)
+diff --git a/v8/src/compiler/backend/instruction-selector.cc b/v8/src/compiler/backend/instruction-selector.cc
+index 8053820..03b9c2f 100644
+--- a/v8/src/compiler/backend/instruction-selector.cc
++++ b/v8/src/compiler/backend/instruction-selector.cc
+@@ -631,10 +631,27 @@
+                  ? g->UseImmediate(constant)
+                  : InstructionOperand();
+     case Constant::kFloat64:
+-      return (rep == MachineRepresentation::kFloat64 ||
+-              rep == MachineRepresentation::kTagged)
+-                 ? g->UseImmediate(constant)
+-                 : InstructionOperand();
++      if (rep == MachineRepresentation::kFloat64 ||
++          rep == MachineRepresentation::kTagged) {
++        return g->UseImmediate(constant);
++      }
++      if (rep == MachineRepresentation::kWord32 ||
++          rep == MachineRepresentation::kWord64) {
++        // ConstantOp::Kind::kNumber is represented as Constant::kFloat64.
++        // When a Smi-valued Number constant is bitcast to Word32/Word64 (e.g.
++        // via TaggedBitcast[Smi] lowered as EmitIdentity), its raw Smi bits are
++        // Smi::FromInt(smi).ptr().
++        int smi;
++        if (DoubleToSmiInteger(constant.ToFloat64().value(), &smi)) {
++          Address smi_bits = Smi::FromInt(smi).ptr();
++          if (rep == MachineRepresentation::kWord32) {
++            return g->UseImmediate(static_cast<int32_t>(smi_bits));
++          }
++          DCHECK(Is64());
++          return g->UseImmediate64(static_cast<int64_t>(smi_bits));
++        }
++      }
++      return InstructionOperand();
+     case Constant::kHeapObject:
+     case Constant::kCompressedHeapObject: {
+       if (constant.type() == Constant::kCompressedHeapObject
