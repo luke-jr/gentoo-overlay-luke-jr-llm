@@ -188,10 +188,16 @@ LICENSE+=" IJG ISC LGPL-2 LGPL-2.1 MIT MPL-1.1 MPL-2.0 Ms-PL Old-MIT PSF-2 SGI-B
 LICENSE+=" Unicode-DFS-2015 Unlicense UoI-NCSA ZLIB libtiff openssl"
 LICENSE+=" rar? ( unRAR )"
 
-# The next major, ahead of its Beta: a tag of its release branch (refs/branch-heads/8195), which
-# Linux Dev moves to; SLOT = the Linux channel ("unstable" is Dev), without the "fixes" sub-slot
-# while it has nothing beyond Google's tag. No keywords (accepted only explicitly, with **).
-SLOT="unstable"
+# The next major, ahead of its Beta: the bleeding edge of its release branch
+# (refs/branch-heads/8195), which Linux Dev moves to; SLOT = the Linux channel ("unstable" is
+# Dev). Sub-slot "fixes": upstream changes from after Google's release (the branch's and carried
+# fixes). No keywords (accepted only explicitly, with **).
+SLOT="unstable/fixes"
+
+# The 160 branch's changes after the 160.0.8195.3 tag, up to #68 (see its header).
+CHROMIUM_FIXES=(
+	chromium-160.0.8195.3-branch-fixes.patch
+)
 
 # The overlay's patches, after the Gentoo patchset's common ones.
 CHROMIUM_PATCHES=(
