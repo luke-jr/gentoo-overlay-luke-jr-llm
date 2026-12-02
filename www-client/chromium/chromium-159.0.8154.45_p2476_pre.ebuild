@@ -191,18 +191,16 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.45 tag, up to #2473 (see its header), and
+# The 159 branch's changes after the 159.0.8154.45 tag, up to #2476 (see its header), and
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted
 # bounds and clip-path linear() easing (crbug 568408119), native paint worklet keyframe
 # resolution on dirty layout trees (crbug 587057770) and timing functions with extreme and
-# non-finite values (crbug 587542721); and the video element's canvas tainting via its
-# SourceURL() (crbug 590196194; merged to 160).
+# non-finite values (crbug 587542721).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.45-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
 	chromium-159-npw-dirty-layout-tree.patch
 	chromium-159-linear-timing-extreme-values.patch
-	chromium-159-video-sourceurl-canvas-taint.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
