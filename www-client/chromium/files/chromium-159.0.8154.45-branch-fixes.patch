@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-cc99242dbbaa42c580b5343e9d7d2f899009749d (refs/branch-heads/8154@{#2470}), for the
+37112a86c9e5ebc9100c599cb77dbcb1bb8482cd (refs/branch-heads/8154@{#2472}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2470}.
+8154@{#2472}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..cc99242dbbaa and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..37112a86c9e5 and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), Dawn e6ee1e531926..cc691e14606b (under third_party/dawn/),
 third_party/devtools-frontend/src 3d48567555b6..40da9a2f224c (under third_party/devtools-
@@ -296,6 +296,7 @@ Commits contributing to it (oldest first):
   cca7532af564 [M159] [payments] Don't focus hidden payment handler on modal dialog close (8154@{#2468})
   335ec0bd4b57 [M159] [webapps] Compute CustomTabBarView close visibility before child updates (8154@{#2469})
   cc99242dbbaa [M159] [animation-trigger] Copy document triggers before iterating them (8154@{#2470})
+  37112a86c9e5 [M159] [Notifications] Guard inline reply lifetime and reject actions (8154@{#2472})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -359,7 +360,7 @@ Dependency commits of those rolls that touch kept files:
   1a84d4450e22 Version 15.9.128.53 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at cc99242dbbaa (or ANGLE's 2ec7b6db14f2) (or Dawn's cc691e14606b) (or
+version at 37112a86c9e5 (or ANGLE's 2ec7b6db14f2) (or Dawn's cc691e14606b) (or
 third_party/devtools-frontend/src's 40da9a2f224c) (or third_party/libvpx/source/libvpx's
 6f89cfbcc99f) (or Skia's 0426edc17189) (or third_party/webrtc's e4a7ca72d358) (or V8's
 1a84d4450e22).
@@ -24342,10 +24343,32 @@ index 3383b24..a9a7d73 100644
  
    // Ensure that the thread is the first object destroyed, as that will ensure
 diff --git a/content/browser/notifications/blink_notification_service_impl.cc b/content/browser/notifications/blink_notification_service_impl.cc
-index 3de4730b..8fe6fb1b 100644
+index 3de4730b..a9615c2 100644
 --- a/content/browser/notifications/blink_notification_service_impl.cc
 +++ b/content/browser/notifications/blink_notification_service_impl.cc
-@@ -331,6 +331,16 @@
+@@ -43,6 +43,8 @@
+     "match the number of actions.";
+ const char kBadMessageNonPersistentNotificationFromServiceWorker[] =
+     "Received a non-persistent notification from a service worker.";
++const char kBadMessageNonPersistentNotificationWithActions[] =
++    "Received a non-persistent notification with actions.";
+ const char kBadMessageEmptyNotificationToken[] =
+     "Received an empty notification token.";
+ const char kBadMessageEmptyNotificationId[] =
+@@ -169,6 +171,12 @@
+                                             notification_resources))
+     return;
+ 
++  if (!platform_notification_data.actions.empty()) {
++    receiver_.ReportBadMessage(kBadMessageNonPersistentNotificationWithActions);
++    OnConnectionError();
++    return;
++  }
++
+   if (!browser_context_ ||
+       !GetPlatformNotificationServiceFor(browser_context_)) {
+     return;
+@@ -331,6 +339,16 @@
      return;
    }
  
@@ -34718,6 +34741,49 @@ index ec3d66f..33fd652e 100644
    bool redraw_required = false;
  
    if (elements_.empty())
+diff --git a/ui/message_center/views/notification_input_container.cc b/ui/message_center/views/notification_input_container.cc
+index dd3f0b7..1093098 100644
+--- a/ui/message_center/views/notification_input_container.cc
++++ b/ui/message_center/views/notification_input_container.cc
+@@ -26,6 +26,7 @@
+ #include "ui/views/controls/highlight_path_generator.h"
+ #include "ui/views/controls/textfield/textfield.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/view_tracker.h"
+ 
+ namespace message_center {
+ 
+@@ -170,10 +171,15 @@
+                                                 const ui::KeyEvent& event) {
+   if (event.type() == ui::EventType::kKeyPressed &&
+       event.key_code() == ui::VKEY_RETURN) {
++    views::ViewTracker tracker(this);
+     delegate_->OnNotificationInputSubmit(
+         textfield_->GetProperty(kTextfieldIndexKey),
+         std::u16string(textfield_->GetText()));
+-    textfield_->SetText(std::u16string());
++    // Submitting input may synchronously close the notification and delete
++    // `this`.
++    if (tracker) {
++      textfield_->SetText(std::u16string());
++    }
+     return true;
+   }
+   return event.type() == ui::EventType::kKeyReleased;
+diff --git a/ui/message_center/views/notification_input_container.h b/ui/message_center/views/notification_input_container.h
+index c3bdaea..f7c03ea 100644
+--- a/ui/message_center/views/notification_input_container.h
++++ b/ui/message_center/views/notification_input_container.h
+@@ -28,6 +28,9 @@
+ 
+ class MESSAGE_CENTER_EXPORT NotificationInputDelegate {
+  public:
++  // Invoked when inline reply `text` is submitted for the action at `index`.
++  // Implementations may synchronously destroy the calling
++  // `NotificationInputContainer`.
+   virtual void OnNotificationInputSubmit(size_t index,
+                                          const std::u16string& text) = 0;
+   virtual ~NotificationInputDelegate() = default;
 diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
 index fa15beb..2d345c0d8 100644
 --- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
