@@ -1,0 +1,329 @@
+Carried fix for crbug 587542721 "Harden timing functions against extreme and
+non-finite values": extreme calc() values in linear() (calc(infinity),
+calc(pow(10, 308))) could overflow to infinity and NaN, and a NaN bound made
+blink::LinearTimingFunction::Range() call std::minmax_element() on an inverted
+range and read past the end of its points (renderer, web-reachable). Range()
+and CubicBezierTimingFunction reject NaN inputs; the linear() and
+cubic-bezier() parsers clamp their arguments to float range;
+gfx::LinearTimingFunction::GetValue() is overflow- and NaN-safe; the clip-path
+paint definition rejects non-finite progress ranges.
+
+From main 4a5ce850ce69e379a4f1a07529a454f93cc25765, merged to 160 as
+a87c11131adb (refs/branch-heads/8195@{#81}), without its tests. Applies to 159
+as is, after chromium-159-clip-path-linear-easing.patch and
+chromium-159-npw-dirty-layout-tree.patch. Drop this patch once 159's branch has
+the fix.
+
+diff --git a/third_party/blink/renderer/core/css/properties/css_parsing_utils.cc b/third_party/blink/renderer/core/css/properties/css_parsing_utils.cc
+index 59e509c..807ac10 100644
+--- a/third_party/blink/renderer/core/css/properties/css_parsing_utils.cc
++++ b/third_party/blink/renderer/core/css/properties/css_parsing_utils.cc
+@@ -202,6 +202,17 @@ CSSValue* ConsumeBaseline(CSSParserTokenStream& stream) {
+   return baseline;
+ }
+ 
++double ClampEasingValue(double value) {
++  if (std::isnan(value)) {
++    return 0.0;
++  }
++  // Clamp to float range (matching numeric literal tokens in CSSParserToken)
++  // so subsequent double-precision arithmetic (stop interpolation, evaluation,
++  // and range calculation) cannot overflow.
++  constexpr double kMax = std::numeric_limits<float>::max();
++  return ClampTo<double>(value, -kMax, kMax);
++}
++
+ std::optional<cssvalue::CSSLinearStop> ConsumeLinearStop(
+     CSSParserTokenStream& stream,
+     const CSSParserContext& context,
+@@ -222,6 +233,7 @@ std::optional<cssvalue::CSSLinearStop> ConsumeLinearStop(
+     if (!number.has_value() && value && value->IsNumber()) {
+       number = value->GetValueIfKnown();
+       if (number.has_value()) {
++        number = ClampEasingValue(*number);
+         continue;
+       }
+       return {};
+@@ -233,6 +245,7 @@ std::optional<cssvalue::CSSLinearStop> ConsumeLinearStop(
+       if (!length_a.has_value()) {
+         return {};
+       }
++      length_a = ClampEasingValue(*length_a);
+       value = ConsumePercent(stream, context, local_context,
+                              CSSPrimitiveValue::ValueRange::kAll);
+       if (value && value->IsPercentage()) {
+@@ -240,6 +253,7 @@ std::optional<cssvalue::CSSLinearStop> ConsumeLinearStop(
+         if (!length_b.has_value()) {
+           return {};
+         }
++        length_b = ClampEasingValue(*length_b);
+       }
+       continue;
+     }
+@@ -448,7 +462,7 @@ CSSValue* ConsumeCubicBezier(CSSParserTokenStream& stream,
+     if (!number.has_value()) {
+       return nullptr;
+     }
+-    args[i] = number.value();
++    args[i] = ClampEasingValue(number.value());
+   }
+   if (args[0] < 0 || args[0] > 1 || args[2] < 0 || args[2] > 1) {
+     return nullptr;
+diff --git a/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc b/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
+index 271614a..dbf5b27 100644
+--- a/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
++++ b/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.h"
+ 
++#include <cmath>
++
+ #include "cc/paint/paint_recorder.h"
+ #include "third_party/blink/renderer/core/animation/basic_shape_interpolation_functions.h"
+ #include "third_party/blink/renderer/core/animation/css/compositor_keyframe_double.h"
+@@ -715,6 +717,10 @@ std::optional<gfx::RectF> ComputeKeyframeUnionIncludingExtrapolation(
+   double min_total_progress = 0.0;
+   double max_total_progress = 1.0;
+   effect_timing->Range(&min_total_progress, &max_total_progress);
++  if (!std::isfinite(min_total_progress) ||
++      !std::isfinite(max_total_progress)) {
++    return std::nullopt;
++  }
+ 
+   for (unsigned i = 0; i < frames->size(); i++) {
+     const BasicShape* cur_shape = animated_shapes[i];
+@@ -742,7 +748,7 @@ std::optional<gfx::RectF> ComputeKeyframeUnionIncludingExtrapolation(
+     // This can happen when an effect timing function prevents global progress
+     // from reaching certain keyframe pairs. In this case, we do nothing, as no
+     // interpolation will occur.
+-    if (min_progress >= max_progress) {
++    if (!(min_progress < max_progress)) {
+       continue;
+     }
+ 
+@@ -758,6 +764,10 @@ std::optional<gfx::RectF> ComputeKeyframeUnionIncludingExtrapolation(
+ 
+     TimingFunction& timing = frames->at(i)->Easing();
+     timing.Range(&min_progress, &max_progress);
++    if (!std::isfinite(static_cast<float>(min_progress)) ||
++        !std::isfinite(static_cast<float>(max_progress))) {
++      return std::nullopt;
++    }
+ 
+     // If the timing function results in values outside [0,1], this
+     // will result in extrapolated values that could potentially be
+diff --git a/third_party/blink/renderer/platform/animation/timing_function.cc b/third_party/blink/renderer/platform/animation/timing_function.cc
+index 9b68e52..accedc3 100644
+--- a/third_party/blink/renderer/platform/animation/timing_function.cc
++++ b/third_party/blink/renderer/platform/animation/timing_function.cc
+@@ -5,6 +5,8 @@
+ #include "third_party/blink/renderer/platform/animation/timing_function.h"
+ 
+ #include <algorithm>
++#include <cmath>
++#include <limits>
+ 
+ #include "base/no_destructor.h"
+ #include "base/notreached.h"
+@@ -44,7 +46,13 @@ void LinearTimingFunction::Range(double* min_value, double* max_value) const {
+     return;
+   }
+ 
+-  if (*max_value <= *min_value) {
++  if (std::isnan(*min_value) || std::isnan(*max_value)) {
++    *min_value = std::numeric_limits<double>::quiet_NaN();
++    *max_value = std::numeric_limits<double>::quiet_NaN();
++    return;
++  }
++
++  if (*max_value < *min_value) {
+     std::swap(*min_value, *max_value);
+   }
+ 
+@@ -58,28 +66,43 @@ void LinearTimingFunction::Range(double* min_value, double* max_value) const {
+   // % - max_value.
+   // # - min_it is first of points with same input (and input >= min_value).
+   // ^ - max_it.
+-  // for min_comp we want the first of points in case of input equality.
++  // LinearEasingPoint::input is stored as a percentage while |min_value| and
++  // |max_value| are fractional progress values. Compare in fraction units
++  // (converting point inputs rather than multiplying the bounds by 100) to
++  // avoid overflowing extreme double values.
++  //
++  // For min_comp we want the first point in case of input equality
+   // (e.g. begin of range).
+-  const auto min_comp = [](double value, const auto& point) {
+-    return value <= point.input;
++  const auto min_comp = [](double fraction, const auto& point) {
++    return fraction <= point.InputAsFraction();
+   };
+-  // for max_comp we want the last of points in case of input equality.
++  // For max_comp we want the last point in case of input equality
+   // (e.g. end of range).
+-  const auto max_comp = [](double value, const auto& point) {
+-    return value < point.input;
++  const auto max_comp = [](double fraction, const auto& point) {
++    return fraction < point.InputAsFraction();
+   };
+-  auto min_it = std::upper_bound(Points().cbegin(), Points().cend(),
+-                                 100 * *min_value, min_comp);
+-  min_it = min_it == Points().cend() ? std::prev(min_it) : min_it;
+-  auto max_it = std::upper_bound(Points().cbegin(), Points().cend(),
+-                                 100 * *max_value, max_comp);
+-  const auto [min, max] = std::minmax_element(
+-      min_it, max_it,
+-      [](const auto& a, const auto& b) { return a.output < b.output; });
++  auto min_it = std::upper_bound(Points().cbegin(), Points().cend(), *min_value,
++                                 min_comp);
++  auto max_it = std::upper_bound(Points().cbegin(), Points().cend(), *max_value,
++                                 max_comp);
+   double min_val = Evaluate(*min_value);
+   double max_val = Evaluate(*max_value);
+-  *min_value = std::min({min_val, max_val, min->output});
+-  *max_value = std::max({min_val, max_val, max->output});
++  if (std::isnan(min_val) || std::isnan(max_val)) {
++    *min_value = std::numeric_limits<double>::quiet_NaN();
++    *max_value = std::numeric_limits<double>::quiet_NaN();
++    return;
++  }
++  double out_min = std::min(min_val, max_val);
++  double out_max = std::max(min_val, max_val);
++  if (min_it < max_it) {
++    const auto [min, max] = std::minmax_element(
++        min_it, max_it,
++        [](const auto& a, const auto& b) { return a.output < b.output; });
++    out_min = std::min(out_min, min->output);
++    out_max = std::max(out_max, max->output);
++  }
++  *min_value = out_min;
++  *max_value = out_max;
+ }
+ 
+ std::unique_ptr<gfx::TimingFunction> LinearTimingFunction::CloneToCC() const {
+@@ -136,11 +159,19 @@ String CubicBezierTimingFunction::ToString() const {
+ double CubicBezierTimingFunction::Evaluate(
+     double fraction,
+     TimingFunction::LimitDirection limit_direction) const {
++  if (std::isnan(fraction)) {
++    return fraction;
++  }
+   return bezier_->bezier().Solve(fraction);
+ }
+ 
+ void CubicBezierTimingFunction::Range(double* min_value,
+                                       double* max_value) const {
++  if (std::isnan(*min_value) || std::isnan(*max_value)) {
++    *min_value = std::numeric_limits<double>::quiet_NaN();
++    *max_value = std::numeric_limits<double>::quiet_NaN();
++    return;
++  }
+   const double solution1 = bezier_->bezier().range_min();
+   const double solution2 = bezier_->bezier().range_max();
+ 
+diff --git a/ui/gfx/animation/keyframe/timing_function.cc b/ui/gfx/animation/keyframe/timing_function.cc
+index 7e8ccd8..2b7ffca 100644
+--- a/ui/gfx/animation/keyframe/timing_function.cc
++++ b/ui/gfx/animation/keyframe/timing_function.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <limits>
+ #include <memory>
+ 
+ #include "base/check_op.h"
+@@ -189,13 +190,18 @@ double LinearTimingFunction::GetValue(double input_progress,
+   if (IsTrivial()) {
+     return input_progress;
+   }
++  if (std::isnan(input_progress)) {
++    return input_progress;
++  }
+   // https://w3c.github.io/csswg-drafts/css-easing/#linear-easing-function-output
+   // 1. Let points be linearEasingFunction’s points.
+   // 2. Let pointAIndex be index of the last item in points with an input
+   // less than or equal to inputProgress, or 0 if there is no match.
++  // Compare in fractional progress units (converting point percentage inputs
++  // rather than multiplying |input_progress| by 100) to avoid overflow.
+   auto it = std::upper_bound(points_.cbegin(), points_.cend(), input_progress,
+                              [](double progress, const auto& point) {
+-                               return 100 * progress < point.input;
++                               return progress < point.InputAsFraction();
+                              });
+   it = it == points_.cend() ? std::prev(it) : it;
+   auto point_a = it == points_.cbegin() ? it : std::prev(it);
+@@ -205,26 +211,40 @@ double LinearTimingFunction::GetValue(double input_progress,
+   // 4. Let pointA be points[pointAIndex].
+   // 5. Let pointB be points[pointAIndex + 1].
+   const auto& point_b = std::next(point_a);
++  const double input_a = point_a->InputAsFraction();
++  const double input_b = point_b->InputAsFraction();
+   // 6. If pointA’s input is equal to pointB’s input, return pointB’s output.
+-  if (point_a->input == point_b->input) {
++  if (input_a == input_b) {
++    return point_b->output;
++  }
++  // Short-circuit constant segments and exact endpoints to avoid 0 * inf = NaN
++  // when inputs or outputs are extreme or non-finite.
++  if (point_a->output == point_b->output) {
++    return point_a->output;
++  }
++  if (input_progress == input_a) {
++    return point_a->output;
++  }
++  if (input_progress == input_b) {
+     return point_b->output;
+   }
+   // 7. Let progressFromPointA be inputProgress minus pointA’s input.
+-  const double progress_from_point_a = input_progress - point_a->input / 100;
++  const double progress_from_point_a = input_progress - input_a;
+   // 8. Let pointInputRange be pointB’s input minus pointA’s input.
+-  const double point_input_range = (point_b->input - point_a->input) / 100;
++  const double point_input_range = input_b - input_a;
+   // 9. Let progressBetweenPoints be progressFromPointA divided by
+   // pointInputRange.
+   const double progress_between_points =
+       progress_from_point_a / point_input_range;
+-  // 10. Let pointOutputRange be pointB’s output minus pointA’s output.
+-  const double point_output_range = point_b->output - point_a->output;
+-  // 11. Let outputFromLastPoint be progressBetweenPoints multiplied by
+-  // pointOutputRange.
+-  const double output_from_last_point =
+-      progress_between_points * point_output_range;
+-  // 12. Return pointA’s output plus outputFromLastPoint.
+-  return point_a->output + output_from_last_point;
++  if (std::isinf(progress_between_points)) {
++    const bool positive =
++        (progress_between_points > 0) == (point_b->output > point_a->output);
++    return positive ? std::numeric_limits<double>::infinity()
++                    : -std::numeric_limits<double>::infinity();
++  }
++  // 10-12. Linearly interpolate between pointA's output and pointB's output
++  // without overflowing (pointB.output - pointA.output).
++  return std::lerp(point_a->output, point_b->output, progress_between_points);
+ }
+ 
+ }  // namespace gfx
+diff --git a/ui/gfx/animation/keyframe/timing_function.h b/ui/gfx/animation/keyframe/timing_function.h
+index 711cd1d..2e43704 100644
+--- a/ui/gfx/animation/keyframe/timing_function.h
++++ b/ui/gfx/animation/keyframe/timing_function.h
+@@ -128,6 +128,7 @@ class GFX_KEYFRAME_ANIMATION_EXPORT StepsTimingFunction
+ };
+ 
+ struct GFX_KEYFRAME_ANIMATION_EXPORT LinearEasingPoint {
++  // Input position stored as a percentage (e.g. 50 represents 50%, i.e. 0.5).
+   double input;
+   double output;
+ 
+@@ -137,6 +138,9 @@ struct GFX_KEYFRAME_ANIMATION_EXPORT LinearEasingPoint {
+     this->output = output;
+   }
+ 
++  // Converts the percentage input to a fractional progress value.
++  double InputAsFraction() const { return input / 100.0; }
++
+   friend bool operator==(const LinearEasingPoint&,
+                          const LinearEasingPoint&) = default;
+ };

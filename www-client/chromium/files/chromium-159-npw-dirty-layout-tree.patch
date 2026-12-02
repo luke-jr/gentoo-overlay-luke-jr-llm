@@ -1,0 +1,416 @@
+Carried fix for crbug 587057770 "Forbid NPW keyframe resolution on dirty layout
+trees": resolving CSS keyframe values for native paint worklets (background
+color, clip-path) during paint or pre-commit while the style/layout tree is
+dirty could recalculate slot assignment, detach layout objects or run
+synchronous blur handlers (renderer, web-reachable). Keyframe validation,
+population and snapshot updates now bail out on a dirty tree and defer the
+compositing decision to the next clean lifecycle; the clean-tree paths run
+under ScriptForbiddenScope.
+
+From main e003840af16b89c2133ef88a52a8f7b8a9e8a9b6 (refs/heads/main@{#1753652},
+after 159's branch point; 160 has it), without its tests. Applies to 159 as is,
+after chromium-159-clip-path-linear-easing.patch. Drop this patch once 159's
+branch has the fix.
+
+diff --git a/third_party/blink/renderer/core/animation/compositor_animation_curve.cc b/third_party/blink/renderer/core/animation/compositor_animation_curve.cc
+index 23e53a8..352c2d3 100644
+--- a/third_party/blink/renderer/core/animation/compositor_animation_curve.cc
++++ b/third_party/blink/renderer/core/animation/compositor_animation_curve.cc
+@@ -11,6 +11,8 @@
+ #include "third_party/blink/renderer/core/animation/typed_interpolation_value.h"
+ #include "third_party/blink/renderer/core/css/css_color_mix_value.h"
+ #include "third_party/blink/renderer/core/css/css_value.h"
++#include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+ 
+ namespace blink {
+ 
+@@ -57,6 +59,20 @@ bool IsStyleDependent(const CSSValue* css_value) {
+   return false;
+ }
+ 
++void AssertKeyframeResolutionInvariants(
++    const Animation* animation,
++    const KeyframeEffect* effect,
++    const KeyframeEffectModelBase* model,
++    const Element* element,
++    const PropertyHandle& property_handle,
++    const PropertySpecificKeyframeVector* frames) {
++  DCHECK(element->GetComputedStyle());
++  DCHECK_EQ(animation->effect(), effect);
++  DCHECK_EQ(effect->EffectTarget(), element);
++  DCHECK_EQ(effect->Model(), model);
++  DCHECK_EQ(model->GetPropertySpecificKeyframes(property_handle), frames);
++}
++
+ }  // end anonymous namespace
+ 
+ bool CompositorAnimationCurve::PopulateKeyframes(Animation* animation,
+@@ -73,8 +89,16 @@ bool CompositorAnimationCurve::PopulateKeyframes(Animation* animation,
+   }
+ 
+   Element* element = effect->EffectTarget();
++  if (!element || !element->GetComputedStyle() ||
++      element->GetDocument().NeedsLayoutTreeUpdate()) {
++    return false;
++  }
++
++  ScriptForbiddenScope forbid_script;
++  const PropertyHandle property_handle(PropertyName());
+   const PropertySpecificKeyframeVector* frames =
+-      model->GetPropertySpecificKeyframes(PropertyHandle(PropertyName()));
++      model->GetPropertySpecificKeyframes(property_handle);
++  CHECK(frames);
+   for (const auto& frame : *frames) {
+     double offset = frame->Offset();
+     const TimingFunction& timing_function = frame->Easing();
+@@ -84,12 +108,11 @@ bool CompositorAnimationCurve::PopulateKeyframes(Animation* animation,
+       if (!value_filter(element, PropertyName(), css_value, nullptr)) {
+         return false;
+       }
+-      // Resolving a keyframe value may trigger a synchronous slot assignment
+-      // recalculation that detaches the element from the layout tree.
+       const CSSValue* computed_value =
+           StyleResolver::ComputeValue(element, property_name_, *css_value);
+-      if (!computed_value || !element->GetComputedStyle() ||
+-          effect->EffectTarget() != element) {
++      AssertKeyframeResolutionInvariants(animation, effect, model, element,
++                                         property_handle, frames);
++      if (!computed_value) {
+         return false;
+       }
+       if (IsStyleDependent(css_value)) {
+@@ -130,25 +153,30 @@ CompositorAnimationCurve::UpdateKeyframeSnapshot(Animation* animation) {
+   CHECK(animation);
+   KeyframeEffect* effect = To<KeyframeEffect>(animation->effect());
+   const KeyframeEffectModelBase* model = effect->Model();
++  const PropertyHandle property_handle(PropertyName());
+   const PropertySpecificKeyframeVector* frames =
+-      model->GetPropertySpecificKeyframes(PropertyHandle(PropertyName()));
++      model->GetPropertySpecificKeyframes(property_handle);
+   Element* element = effect->EffectTarget();
+-  if (!element->GetComputedStyle()) {
++  if (!frames || !element || !element->GetComputedStyle() ||
++      element->GetDocument().NeedsLayoutTreeUpdate()) {
+     // The computed style can be null if "display: none" was set during the last
+-    // style update.
++    // style update. Also bail out if the style/layout tree is dirty (including
++    // dirty slot assignments) so resolving keyframe values cannot run on a
++    // dirty tree or trigger lazy slot assignment recalculation.
+     return nullptr;
+   }
++
++  ScriptForbiddenScope forbid_script;
+   scoped_refptr<CompositorAnimationCurve> maybe_copy = nullptr;
+   for (wtf_size_t index : style_dependent_keyframe_indices_) {
+     const auto* css_keyframe =
+-        DynamicTo<CSSPropertySpecificKeyframe>(frames->at(index).Get());
++        To<CSSPropertySpecificKeyframe>(frames->at(index).Get());
+     const CSSValue* css_value = css_keyframe->Value();
+     const CSSValue* computed_value =
+         StyleResolver::ComputeValue(element, property_name_, *css_value);
+-    // Computing the value can trigger a synchronous slot assignment
+-    // recalculation that detaches the element or changes the effect target.
+-    if (!computed_value || !element->GetComputedStyle() ||
+-        effect->EffectTarget() != element) {
++    AssertKeyframeResolutionInvariants(animation, effect, model, element,
++                                       property_handle, frames);
++    if (!computed_value) {
+       return nullptr;
+     }
+     UpdateKeyframe(maybe_copy, index, computed_value);
+diff --git a/third_party/blink/renderer/core/animation/native_paint_worklet_data.cc b/third_party/blink/renderer/core/animation/native_paint_worklet_data.cc
+index f06b4f1..2f4a694 100644
+--- a/third_party/blink/renderer/core/animation/native_paint_worklet_data.cc
++++ b/third_party/blink/renderer/core/animation/native_paint_worklet_data.cc
+@@ -5,8 +5,13 @@
+ #include "third_party/blink/renderer/core/animation/native_paint_worklet_data.h"
+ 
+ #include "third_party/blink/renderer/core/animation/animation.h"
++#include "third_party/blink/renderer/core/animation/element_animations.h"
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/execution_context/agent.h"
+ #include "third_party/blink/renderer/core/layout/layout_object.h"
++#include "third_party/blink/renderer/platform/heap/persistent.h"
++#include "third_party/blink/renderer/platform/wtf/functional.h"
+ 
+ namespace blink {
+ 
+@@ -43,7 +48,7 @@ bool NativePaintWorkletData::SetStatus(CompositedPaintStatus status) {
+ }
+ 
+ void NativePaintWorkletData::TriggerPaintInvalidation() {
+-  if (element_->GetLayoutObject()) {
++  if (element_ && element_->GetLayoutObject()) {
+     element_->GetLayoutObject()->SetShouldDoFullPaintInvalidation();
+     if (update_triggers_paint_property_update_) {
+       element_->GetLayoutObject()->SetNeedsPaintPropertyUpdate();
+@@ -51,6 +56,34 @@ void NativePaintWorkletData::TriggerPaintInvalidation() {
+   }
+ }
+ 
++void NativePaintWorkletData::DeferCompositingDecision() {
++  if (composited_paint_status_ == CompositedPaintStatus::kNoAnimation) {
++    return;
++  }
++  bool had_animation = animation_ != nullptr;
++  SetStatus(CompositedPaintStatus::kNotComposited);
++  if (!had_animation || !element_ || defer_compositing_decision_scheduled_) {
++    return;
++  }
++  defer_compositing_decision_scheduled_ = true;
++  element_->GetDocument().GetAgent().event_loop()->EnqueueMicrotask(
++      BindOnce(&NativePaintWorkletData::ResetDeferredCompositingDecision,
++               WrapWeakPersistent(this)));
++}
++
++void NativePaintWorkletData::ResetDeferredCompositingDecision() {
++  defer_compositing_decision_scheduled_ = false;
++  if (!element_ || !element_->isConnected()) {
++    return;
++  }
++  ElementAnimations* element_animations = element_->GetElementAnimations();
++  if (!element_animations) {
++    return;
++  }
++  element_animations->RecalcCompositedStatus(
++      element_, Animation::CompositorPendingReason::kPendingUpdate);
++}
++
+ bool NativePaintWorkletData::UpdateCompositedPaintStatus(
+     Animation::NativePaintWorkletReasons aggregated_reasons,
+     Animation::NativePaintWorkletReasons overlapping_reasons) {
+@@ -126,6 +159,11 @@ NativePaintWorkletData::GetAnimationCurve() {
+     return nullptr;
+   }
+ 
++  if (element_->GetDocument().NeedsLayoutTreeUpdate()) {
++    DeferCompositingDecision();
++    return nullptr;
++  }
++
+ #if EXPENSIVE_DCHECKS_ARE_ON()
+   bool update_expected = needs_keyframes_snapshot_update_;
+   needs_keyframes_snapshot_update_ = false;
+@@ -145,16 +183,10 @@ NativePaintWorkletData::GetAnimationCurve() {
+   scoped_refptr<CompositorAnimationCurve> updated =
+       prior_curve->UpdateKeyframeSnapshot(GetAnimation());
+ 
+-  // Updating the keyframe snapshot can synchronously trigger slot assignment
+-  // recalculation and layout tree detachment, which can cancel animations and
+-  // reset or replace `animation_curve_`, or detach `element_`.
+-  if (!animation_ || !element_ || !element_->GetComputedStyle()) {
+-    SetAnimationCurve(nullptr);
+-    return nullptr;
+-  }
+-  if (animation_curve_ != prior_curve) {
+-    return animation_curve_;
+-  }
++  DCHECK(animation_);
++  DCHECK(element_);
++  DCHECK(element_->GetComputedStyle());
++  DCHECK_EQ(animation_curve_, prior_curve);
+   if (!updated) {
+     SetAnimationCurve(nullptr);
+     return nullptr;
+diff --git a/third_party/blink/renderer/core/animation/native_paint_worklet_data.h b/third_party/blink/renderer/core/animation/native_paint_worklet_data.h
+index e562000..48e7eba 100644
+--- a/third_party/blink/renderer/core/animation/native_paint_worklet_data.h
++++ b/third_party/blink/renderer/core/animation/native_paint_worklet_data.h
+@@ -80,6 +80,13 @@ class CORE_EXPORT NativePaintWorkletData
+     return needs_keyframes_snapshot_update_;
+   }
+ 
++  // Marks the animation as non-composited for the current document lifecycle
++  // when the style/layout tree is dirty (such as pending slot reassignments,
++  // avoiding lazy slot assignment recalculation during [Pre]Paint) and
++  // schedules a microtask to recalculate composited status and invalidate paint
++  // for the next lifecycle update.
++  void DeferCompositingDecision();
++
+   // The final compositing decision is made during Animation::Precommit.
+   // Even if the [Pre]Paint decision is kComposited, this is a recommendation
+   // and not a mandate. If the animation is not composited, the compositor
+@@ -93,6 +100,7 @@ class CORE_EXPORT NativePaintWorkletData
+   void Trace(Visitor*) const;
+ 
+  private:
++  void ResetDeferredCompositingDecision();
+   void TriggerPaintInvalidation();
+ 
+   WeakMember<Element> element_;
+@@ -103,6 +111,7 @@ class CORE_EXPORT NativePaintWorkletData
+   WeakMember<Animation> animation_;
+   scoped_refptr<CompositorAnimationCurve> animation_curve_;
+   bool needs_keyframes_snapshot_update_ = false;
++  bool defer_compositing_decision_scheduled_ = false;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/csspaint/nativepaint/background_color_paint_definition.cc b/third_party/blink/renderer/modules/csspaint/nativepaint/background_color_paint_definition.cc
+index 5753e21..87756b1 100644
+--- a/third_party/blink/renderer/modules/csspaint/nativepaint/background_color_paint_definition.cc
++++ b/third_party/blink/renderer/modules/csspaint/nativepaint/background_color_paint_definition.cc
+@@ -151,18 +151,22 @@ Animation* BackgroundColorPaintDefinition::GetAnimationIfCompositable(
+     return nullptr;
+   }
+ 
++  if (element->GetDocument().NeedsLayoutTreeUpdate()) {
++    npw_data->DeferCompositingDecision();
++    return nullptr;
++  }
++
+   if (npw_data->GetAnimationCurve() != nullptr) {
+     // The keyframes have already been validated.
++    DCHECK_EQ(npw_data->GetAnimation(), candidate);
+     return candidate;
+   }
+-  if (npw_data->GetAnimation() != candidate) {
+-    return nullptr;
+-  }
+ 
+   scoped_refptr<CompositorAnimationColorCurve> color_curve =
+       CompositorAnimationColorCurve::Create(
+           candidate, CSSPropertyName(CSSPropertyID::kBackgroundColor));
+-  if (color_curve && npw_data->GetAnimation() == candidate) {
++  DCHECK_EQ(npw_data->GetAnimation(), candidate);
++  if (color_curve) {
+     npw_data->SetAnimationCurve(std::move(color_curve));
+     return candidate;
+   }
+diff --git a/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc b/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
+index edcf0ed..271614a 100644
+--- a/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
++++ b/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
+@@ -34,6 +34,7 @@
+ #include "third_party/blink/renderer/core/style/computed_style_constants.h"
+ #include "third_party/blink/renderer/core/style/geometry_box_clip_path_operation.h"
+ #include "third_party/blink/renderer/core/style/shape_clip_path_operation.h"
++#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+ #include "third_party/blink/renderer/platform/geometry/path_builder.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/heap/member.h"
+@@ -433,12 +434,13 @@ struct DowncastTraits<ClipPathPaintWorkletInput> {
+ // static
+ Animation* ClipPathPaintDefinition::GetAnimationIfCompositable(
+     const Element* element) {
+-  if (!element->GetElementAnimations()) {
++  if (!element->GetComputedStyle() || !element->GetElementAnimations()) {
+     return nullptr;
+   }
+ 
++  ElementAnimations* element_animations = element->GetElementAnimations();
+   Animation* compositable_animation =
+-      element->GetElementAnimations()->PaintWorkletClipPathAnimation();
++      element_animations->PaintWorkletClipPathAnimation();
+ 
+   if (!compositable_animation) {
+     return nullptr;
+@@ -446,7 +448,15 @@ Animation* ClipPathPaintDefinition::GetAnimationIfCompositable(
+ 
+   DCHECK(compositable_animation->Affects(*element, GetCSSPropertyClipPath()));
+ 
+-  if (element->GetElementAnimations()->CompositedClipPathStatus() ==
++  if (element->GetDocument().NeedsLayoutTreeUpdate()) {
++    if (NativePaintWorkletData* npw_data =
++            element_animations->GetClipPathNpwData()) {
++      npw_data->DeferCompositingDecision();
++    }
++    return nullptr;
++  }
++
++  if (element_animations->CompositedClipPathStatus() ==
+       ElementAnimations::CompositedPaintStatus::kComposited) {
+     DCHECK(AnimationIsValidForPaintWorklets(compositable_animation, element,
+                                             GetCSSPropertyClipPath(),
+@@ -459,11 +469,10 @@ Animation* ClipPathPaintDefinition::GetAnimationIfCompositable(
+                                         ValidateClipPathValue)) {
+     return nullptr;
+   }
+-  if (!element->GetComputedStyle() || !element->GetElementAnimations() ||
+-      element->GetElementAnimations()->PaintWorkletClipPathAnimation() !=
+-          compositable_animation) {
+-    return nullptr;
+-  }
++  DCHECK(element->GetComputedStyle());
++  DCHECK_EQ(element->GetElementAnimations(), element_animations);
++  DCHECK_EQ(element_animations->PaintWorkletClipPathAnimation(),
++            compositable_animation);
+   return compositable_animation;
+ }
+ 
+@@ -556,6 +565,8 @@ scoped_refptr<Image> ClipPathPaintDefinition::Paint(
+     int worklet_id) {
+   DCHECK(node.IsElementNode());
+   const Element* element = To<Element>(&node);
++  DCHECK(!element->GetDocument().NeedsLayoutTreeUpdate());
++  ScriptForbiddenScope forbid_script;
+   StyleResolverState state(element->GetDocument(),
+                            *const_cast<Element*>(element));
+   state.CreateNewClonedStyle(element->ComputedStyleRef());
+@@ -654,6 +665,8 @@ std::optional<gfx::RectF> ComputeKeyframeUnionIncludingExtrapolation(
+     const Element* element,
+     const KeyframeEffect* effect,
+     bool* rounded_inset_is_empty) {
++  DCHECK(!element->GetDocument().NeedsLayoutTreeUpdate());
++  ScriptForbiddenScope forbid_script;
+   StyleResolverState state(element->GetDocument(),
+                            *const_cast<Element*>(element));
+   state.CreateNewClonedStyle(element->ComputedStyleRef());
+diff --git a/third_party/blink/renderer/modules/csspaint/nativepaint/native_css_paint_definition.cc b/third_party/blink/renderer/modules/csspaint/nativepaint/native_css_paint_definition.cc
+index db307dd..a5ea4f7 100644
+--- a/third_party/blink/renderer/modules/csspaint/nativepaint/native_css_paint_definition.cc
++++ b/third_party/blink/renderer/modules/csspaint/nativepaint/native_css_paint_definition.cc
+@@ -9,7 +9,9 @@
+ #include "third_party/blink/renderer/core/animation/interpolable_value.h"
+ #include "third_party/blink/renderer/core/css/css_value.h"
+ #include "third_party/blink/renderer/core/css/properties/css_property.h"
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+ 
+ namespace blink {
+ 
+@@ -74,6 +76,10 @@ bool NativeCssPaintDefinition::AnimationIsValidForPaintWorklets(
+     const CSSProperty& property,
+     ValueFilter filter) {
+   const AnimationEffect* effect = compositable_animation->effect();
++  if (!effect || !element || !element->GetComputedStyle() ||
++      element->GetDocument().NeedsLayoutTreeUpdate()) {
++    return false;
++  }
+ 
+   // TODO(crbug.com/1429770): Implement positive delay fix for bgcolor.
+   if (effect->SpecifiedTiming().start_delay.AsTimeValue().InSecondsF() > 0.f) {
+@@ -82,17 +88,25 @@ bool NativeCssPaintDefinition::AnimationIsValidForPaintWorklets(
+     }
+   }
+ 
+-  DCHECK(effect->IsKeyframeEffect());
+-  const KeyframeEffectModelBase* model =
+-      static_cast<const KeyframeEffect*>(effect)->Model();
++  ScriptForbiddenScope forbid_script;
++  const auto* keyframe_effect = To<KeyframeEffect>(effect);
++  const KeyframeEffectModelBase* model = keyframe_effect->Model();
+   if (model->AffectedByUnderlyingAnimations()) {
+     return false;
+   }
++  const PropertyHandle property_handle(property);
+   const PropertySpecificKeyframeVector* frames =
+-      model->GetPropertySpecificKeyframes(PropertyHandle(property));
++      model->GetPropertySpecificKeyframes(property_handle);
++  CHECK(frames);
+   DCHECK_GE(frames->size(), 2u);
+   for (const auto& frame : *frames) {
+-    if (!CanGetValueFromKeyframe(element, frame, model, filter)) {
++    bool valid = CanGetValueFromKeyframe(element, frame, model, filter);
++    DCHECK(element->GetComputedStyle());
++    DCHECK_EQ(compositable_animation->effect(), effect);
++    DCHECK_EQ(keyframe_effect->EffectTarget(), element);
++    DCHECK_EQ(keyframe_effect->Model(), model);
++    DCHECK_EQ(model->GetPropertySpecificKeyframes(property_handle), frames);
++    if (!valid) {
+       return false;
+     }
+   }
