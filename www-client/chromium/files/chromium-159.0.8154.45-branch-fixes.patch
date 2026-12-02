@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-45581f6b211fa321729eb6ede6f61816a5228e9c (refs/branch-heads/8154@{#2476}), for the
+a663dc33f287f137ce511d271d9e6068c649967a (refs/branch-heads/8154@{#2479}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2476}.
+8154@{#2479}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..45581f6b211f and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..a663dc33f287 and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), Dawn e6ee1e531926..cc691e14606b (under third_party/dawn/),
 third_party/devtools-frontend/src 3d48567555b6..40da9a2f224c (under third_party/devtools-
@@ -301,6 +301,8 @@ Commits contributing to it (oldest first):
   dec0325dad06 [M159] Replace MINIBRANCH with COMPATIBLE_VERSIONS for dynamic patching (8154@{#2474})
   5dd04582a1d8 [M159] [media] Remove HTMLVideoElement::SourceURL() override (8154@{#2475})
   45581f6b211f [M159] Resize large images before passing to barcode detector (8154@{#2476})
+  4263ae0485a8 [M159] [cc] Avoid UAF when swap-promise callbacks reentrantly queue promises (8154@{#2478})
+  a663dc33f287 [M159] [PWA] Defer modal dialog close on visibility changes (8154@{#2479})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -364,7 +366,7 @@ Dependency commits of those rolls that touch kept files:
   1a84d4450e22 Version 15.9.128.53 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at 45581f6b211f (or ANGLE's 2ec7b6db14f2) (or Dawn's cc691e14606b) (or
+version at a663dc33f287 (or ANGLE's 2ec7b6db14f2) (or Dawn's cc691e14606b) (or
 third_party/devtools-frontend/src's 40da9a2f224c) (or third_party/libvpx/source/libvpx's
 6f89cfbcc99f) (or Skia's 0426edc17189) (or third_party/webrtc's e4a7ca72d358) (or V8's
 1a84d4450e22).
@@ -700,6 +702,134 @@ index 3ac369fa..1b88721d 100644
    resource_provider_->ReleaseAllExportedResources(/*lose=*/true);
  
    // We don't know if the next LayerTreeFrameSink will support GPU
+diff --git a/cc/trees/layer_tree_impl.cc b/cc/trees/layer_tree_impl.cc
+index d34157c..db134ee1 100644
+--- a/cc/trees/layer_tree_impl.cc
++++ b/cc/trees/layer_tree_impl.cc
+@@ -2351,17 +2351,17 @@
+ 
+ void LayerTreeImpl::PassSwapPromises(
+     std::vector<std::unique_ptr<SwapPromise>> new_swap_promises) {
++  std::vector<std::unique_ptr<SwapPromise>> previous_swap_promises =
++      std::exchange(swap_promise_list_, std::move(new_swap_promises));
+   base::TimeTicks timestamp = base::TimeTicks::Now();
+-  for (auto& swap_promise : swap_promise_list_) {
++  for (auto& swap_promise : previous_swap_promises) {
+     if (swap_promise->DidNotSwap(SwapPromise::SWAP_FAILS, timestamp) ==
+         SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
+-      // |swap_promise| must remain active, so place it in |new_swap_promises|
++      // `swap_promise` must remain active, so keep it in `swap_promise_list_`
+       // in order to keep it alive and active.
+-      new_swap_promises.push_back(std::move(swap_promise));
++      swap_promise_list_.push_back(std::move(swap_promise));
+     }
+   }
+-  swap_promise_list_.clear();
+-  swap_promise_list_.swap(new_swap_promises);
+ }
+ 
+ void LayerTreeImpl::AppendSwapPromises(
+@@ -2379,39 +2379,43 @@
+ }
+ 
+ void LayerTreeImpl::ClearSwapPromises() {
+-  for (const auto& swap_promise : swap_promise_list_)
++  std::vector<std::unique_ptr<SwapPromise>> swap_promises =
++      std::exchange(swap_promise_list_, {});
++  std::vector<std::unique_ptr<SwapPromise>> pinned_swap_promises =
++      std::exchange(pinned_swap_promise_list_, {});
++
++  for (const auto& swap_promise : swap_promises) {
+     swap_promise->DidSwap();
+-  swap_promise_list_.clear();
+-  for (const auto& swap_promise : pinned_swap_promise_list_)
++  }
++  swap_promises.clear();
++
++  for (const auto& swap_promise : pinned_swap_promises) {
+     swap_promise->DidSwap();
+-  pinned_swap_promise_list_.clear();
++  }
+ }
+ 
+ void LayerTreeImpl::BreakSwapPromises(SwapPromise::DidNotSwapReason reason) {
+   base::TimeTicks invocation_timestamp = base::TimeTicks::Now();
+-  {
+-    std::vector<std::unique_ptr<SwapPromise>> persistent_swap_promises;
+-    for (auto& swap_promise : swap_promise_list_) {
+-      if (swap_promise->DidNotSwap(reason, invocation_timestamp) ==
+-          SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
+-        persistent_swap_promises.push_back(std::move(swap_promise));
+-      }
++  std::vector<std::unique_ptr<SwapPromise>> current_swap_promises =
++      std::exchange(swap_promise_list_, {});
++  std::vector<std::unique_ptr<SwapPromise>> current_pinned_swap_promises =
++      std::exchange(pinned_swap_promise_list_, {});
++
++  for (auto& swap_promise : current_swap_promises) {
++    if (swap_promise->DidNotSwap(reason, invocation_timestamp) ==
++        SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
++      // Persistent swap promises must remain active even when swap fails.
++      swap_promise_list_.push_back(std::move(swap_promise));
+     }
+-    // |persistent_swap_promises| must remain active even when swap fails.
+-    swap_promise_list_ = std::move(persistent_swap_promises);
+   }
++  current_swap_promises.clear();
+ 
+-  {
+-    std::vector<std::unique_ptr<SwapPromise>> persistent_swap_promises;
+-    for (auto& swap_promise : pinned_swap_promise_list_) {
+-      if (swap_promise->DidNotSwap(reason, invocation_timestamp) ==
+-          SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
+-        persistent_swap_promises.push_back(std::move(swap_promise));
+-      }
++  for (auto& swap_promise : current_pinned_swap_promises) {
++    if (swap_promise->DidNotSwap(reason, invocation_timestamp) ==
++        SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
++      // Persistent swap promises must remain active even when swap fails.
++      pinned_swap_promise_list_.push_back(std::move(swap_promise));
+     }
+-
+-    // |persistent_swap_promises| must remain active even when swap fails.
+-    pinned_swap_promise_list_ = std::move(persistent_swap_promises);
+   }
+ }
+ 
+diff --git a/cc/trees/swap_promise_manager.cc b/cc/trees/swap_promise_manager.cc
+index e589a8a..f541d052 100644
+--- a/cc/trees/swap_promise_manager.cc
++++ b/cc/trees/swap_promise_manager.cc
+@@ -48,24 +48,21 @@
+ 
+ std::vector<std::unique_ptr<SwapPromise>>
+ SwapPromiseManager::TakeSwapPromises() {
+-  std::vector<std::unique_ptr<SwapPromise>> result;
+-  result.swap(swap_promise_list_);
+-  return result;
++  return std::exchange(swap_promise_list_, {});
+ }
+ 
+ void SwapPromiseManager::BreakSwapPromises(
+     SwapPromise::DidNotSwapReason reason) {
+-  std::vector<std::unique_ptr<SwapPromise>> keep_active_swap_promises;
+-  keep_active_swap_promises.reserve(swap_promise_list_.size());
++  std::vector<std::unique_ptr<SwapPromise>> current_swap_promises =
++      std::exchange(swap_promise_list_, {});
+ 
+   base::TimeTicks timestamp = base::TimeTicks::Now();
+-  for (auto& swap_promise : swap_promise_list_) {
++  for (auto& swap_promise : current_swap_promises) {
+     if (swap_promise->DidNotSwap(reason, timestamp) ==
+         SwapPromise::DidNotSwapAction::KEEP_ACTIVE) {
+-      keep_active_swap_promises.push_back(std::move(swap_promise));
++      swap_promise_list_.push_back(std::move(swap_promise));
+     }
+   }
+-  swap_promise_list_.swap(keep_active_swap_promises);
+ }
+ 
+ }  // namespace cc
 diff --git a/cc/trees/unbounded_frame_sink_handler.cc b/cc/trees/unbounded_frame_sink_handler.cc
 index 34e081a..71065e7f 100644
 --- a/cc/trees/unbounded_frame_sink_handler.cc
@@ -16646,6 +16776,53 @@ index 282b168..91aef7d8 100644
 +    "//ui/views",
    ]
  }
+diff --git a/chrome/browser/ui/views/shortcuts/create_desktop_shortcut.cc b/chrome/browser/ui/views/shortcuts/create_desktop_shortcut.cc
+index 48db15af..eaf08ef9 100644
+--- a/chrome/browser/ui/views/shortcuts/create_desktop_shortcut.cc
++++ b/chrome/browser/ui/views/shortcuts/create_desktop_shortcut.cc
+@@ -127,8 +127,10 @@
+   views::Widget* create_shortcuts_dialog_widget =
+       constrained_window::ShowWebModalDialogViews(dialog.release(),
+                                                   web_contents);
+-  delegate_weak_ptr->StartObservingForPictureInPictureOcclusion(
+-      create_shortcuts_dialog_widget);
++  if (delegate_weak_ptr) {
++    delegate_weak_ptr->StartObservingForPictureInPictureOcclusion(
++        create_shortcuts_dialog_widget);
++  }
+ }
+ 
+ }  // namespace
+diff --git a/chrome/browser/ui/views/shortcuts/create_desktop_shortcut_delegate.cc b/chrome/browser/ui/views/shortcuts/create_desktop_shortcut_delegate.cc
+index 8cfd2e6..07c07487 100644
+--- a/chrome/browser/ui/views/shortcuts/create_desktop_shortcut_delegate.cc
++++ b/chrome/browser/ui/views/shortcuts/create_desktop_shortcut_delegate.cc
+@@ -6,10 +6,13 @@
+ 
+ #include <string>
+ 
++#include "base/functional/bind.h"
++#include "base/location.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_util.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/picture_in_picture/scoped_picture_in_picture_occlusion_observation.h"
+@@ -90,7 +93,10 @@
+ void CreateDesktopShortcutDelegate::OnVisibilityChanged(
+     content::Visibility visibility) {
+   if (visibility == content::Visibility::HIDDEN) {
+-    CloseDialogAsIgnored();
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&CreateDesktopShortcutDelegate::CloseDialogAsIgnored,
++                       weak_ptr_factory_.GetWeakPtr()));
+   }
+ }
+ 
 diff --git a/chrome/browser/ui/views/tabs/BUILD.gn b/chrome/browser/ui/views/tabs/BUILD.gn
 index ec3e6a78..2e6c554a4 100644
 --- a/chrome/browser/ui/views/tabs/BUILD.gn
@@ -17045,6 +17222,371 @@ index 1f7a34c..cf665e29 100644
      state->tooltip = item->GetTooltipText();
      state->accessibility_text = item->GetAccessibleName();
      if (auto element_id = webui_toolbar::ActionIdToElementIdentifier(id)) {
+diff --git a/chrome/browser/ui/views/web_apps/BUILD.gn b/chrome/browser/ui/views/web_apps/BUILD.gn
+index 8d0fe1cd..218249b9e 100644
+--- a/chrome/browser/ui/views/web_apps/BUILD.gn
++++ b/chrome/browser/ui/views/web_apps/BUILD.gn
+@@ -145,12 +145,16 @@
+     "//chrome/browser/ui/window_metadata",
+     "//chrome/browser/web_applications:web_applications_test_support",
+     "//chrome/test:test_support",
++    "//components/constrained_window",
+     "//components/embedder_support",
+     "//components/infobars/content",
+     "//components/page_load_metrics/browser:test_support",
+     "//components/password_manager/content/common",
++    "//components/web_modal",
++    "//components/webapps/browser",
+     "//testing/gmock",
+     "//testing/gtest",
++    "//ui/base/mojom:ui_base_types",
+     "//ui/events:test_support",
+     "//ui/views:test_support",
+   ]
+@@ -526,6 +530,7 @@
+     "//components/strings:components_strings",
+     "//components/tabs:public",
+     "//components/url_formatter",
++    "//components/web_modal",
+     "//components/webapps/browser",
+     "//components/webapps/common",
+     "//content/public/browser",
+diff --git a/chrome/browser/ui/views/web_apps/web_app_detailed_install_dialog.cc b/chrome/browser/ui/views/web_apps/web_app_detailed_install_dialog.cc
+index 09797b5..6309fd2d 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_detailed_install_dialog.cc
++++ b/chrome/browser/ui/views/web_apps/web_app_detailed_install_dialog.cc
+@@ -153,12 +153,18 @@
+   views::Widget* detailed_dialog_widget =
+       constrained_window::ShowWebModalDialogViews(dialog.release(),
+                                                   web_contents);
++  if (!delegate_weak_ptr) {
++    return;
++  }
+   if (IsWidgetCurrentSizeSmallerThanPreferredSize(detailed_dialog_widget,
+                                                   kDetailedMaxShrinkage)) {
+     delegate_weak_ptr->CloseDialogAsIgnored();
+     return;
+   }
+   delegate_weak_ptr->OnWidgetShownStartTracking(detailed_dialog_widget);
++  if (!delegate_weak_ptr) {
++    return;
++  }
+ 
+   base::RecordAction(base::UserMetricsAction("WebAppDetailedInstallShown"));
+ 
+diff --git a/chrome/browser/ui/views/web_apps/web_app_diy_install_dialog.cc b/chrome/browser/ui/views/web_apps/web_app_diy_install_dialog.cc
+index 68a426f..9c96bacc 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_diy_install_dialog.cc
++++ b/chrome/browser/ui/views/web_apps/web_app_diy_install_dialog.cc
+@@ -170,12 +170,18 @@
+   views::Widget* diy_dialog_widget =
+       constrained_window::ShowWebModalDialogViews(dialog.release(),
+                                                   web_contents);
++  if (!delegate_weak_ptr) {
++    return;
++  }
+   if (IsWidgetCurrentSizeSmallerThanPreferredSize(diy_dialog_widget,
+                                                   kDiyMaxShrinkage)) {
+     delegate_weak_ptr->CloseDialogAsIgnored();
+     return;
+   }
+   delegate_weak_ptr->OnWidgetShownStartTracking(diy_dialog_widget);
++  if (!delegate_weak_ptr) {
++    return;
++  }
+ 
+   base::RecordAction(base::UserMetricsAction("WebAppDiyInstallShown"));
+   InstallDialogTestResponse auto_response =
+diff --git a/chrome/browser/ui/views/web_apps/web_app_install_dialog_delegate.cc b/chrome/browser/ui/views/web_apps/web_app_install_dialog_delegate.cc
+index 7635d8c..206fcd10 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_install_dialog_delegate.cc
++++ b/chrome/browser/ui/views/web_apps/web_app_install_dialog_delegate.cc
+@@ -288,6 +288,7 @@
+     return;
+   }
+ 
++  received_user_response_ = true;
+   install_tracker_->ReportResult(webapps::MlInstallUserResponse::kIgnored);
+   base::UmaHistogramEnumeration("WebApp.InstallConfirmation.CloseReason",
+                                 views::Widget::ClosedReason::kUnspecified);
+@@ -331,11 +332,14 @@
+   if (!dialog_model() || !dialog_model()->host()) {
+     return;
+   }
+-  CHECK(install_tracker_);
+-  install_tracker_->ReportResult(webapps::MlInstallUserResponse::kIgnored);
+   dialog_model()->host()->Close();
+ }
+ 
++base::WeakPtr<WebAppModalDialogDelegate>
++WebAppInstallDialogDelegate::GetWeakPtr() {
++  return weak_ptr_factory_.GetWeakPtr();
++}
++
+ void WebAppInstallDialogDelegate::MeasureIphOnDialogClose() {
+   if (callback_.is_null()) {
+     return;
+diff --git a/chrome/browser/ui/views/web_apps/web_app_install_dialog_delegate.h b/chrome/browser/ui/views/web_apps/web_app_install_dialog_delegate.h
+index 9a692aa..fdc4dbd3 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_install_dialog_delegate.h
++++ b/chrome/browser/ui/views/web_apps/web_app_install_dialog_delegate.h
+@@ -117,6 +117,7 @@
+                              const gfx::Rect& new_bounds) override;
+   // WebAppModalDialogDelegate overrides:
+   void CloseDialogAsIgnored() override;
++  base::WeakPtr<WebAppModalDialogDelegate> GetWeakPtr() override;
+ 
+   InstallDialogType dialog_type() { return dialog_type_; }
+ 
+diff --git a/chrome/browser/ui/views/web_apps/web_app_install_flow_dialog_delegate.cc b/chrome/browser/ui/views/web_apps/web_app_install_flow_dialog_delegate.cc
+index 4b39e9b..66d63da9 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_install_flow_dialog_delegate.cc
++++ b/chrome/browser/ui/views/web_apps/web_app_install_flow_dialog_delegate.cc
+@@ -31,6 +31,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/intent_picker_tab_helper.h"
+ #include "chrome/browser/ui/page_action/page_action_controller.h"
+ #include "chrome/browser/ui/page_action/page_action_icon_type.h"
+@@ -66,6 +67,7 @@
+ #include "components/strings/grit/components_strings.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "components/url_formatter/elide_url.h"
++#include "components/web_modal/web_contents_modal_dialog_manager.h"
+ #include "components/webapps/browser/installable/ml_install_operation_tracker.h"
+ #include "components/webapps/common/constants.h"
+ #include "content/public/browser/page_navigator.h"
+@@ -530,6 +532,7 @@
+   if (received_user_response_) {
+     return;
+   }
++  received_user_response_ = true;
+   CHECK(install_tracker_);
+   install_tracker_->ReportResult(webapps::MlInstallUserResponse::kIgnored);
+   base::UmaHistogramEnumeration("WebApp.InstallConfirmation.CloseReason",
+@@ -639,6 +642,11 @@
+   dialog_model()->host()->Close();
+ }
+ 
++base::WeakPtr<WebAppModalDialogDelegate>
++WebAppInstallFlowDialogDelegate::GetWeakPtr() {
++  return weak_ptr_factory_.GetWeakPtr();
++}
++
+ void WebAppInstallFlowDialogDelegate::MeasureMetricsOnDialogClose(
+     bool was_closed_by_user_action) {
+   if (was_closed_by_user_action) {
+@@ -922,6 +930,22 @@
+     std::unique_ptr<ProgressDelay> progress_delay,
+     std::optional<ui::ImageModel> folder_image_model,
+     std::optional<std::u16string> folder_label) {
++  BrowserWindowInterface* browser =
++      web_contents ? GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
++                         web_contents)
++                   : nullptr;
++  const web_modal::WebContentsModalDialogManager* manager =
++      web_contents ? web_modal::WebContentsModalDialogManager::FromWebContents(
++                         web_contents)
++                   : nullptr;
++  if (!browser || !manager || manager->IsDialogActive()) {
++    CHECK(install_tracker);
++    install_tracker.reset();
++    std::move(callback).Run(/*user_accepted=*/false, nullptr,
++                            base::DoNothing());
++    return nullptr;
++  }
++
+   auto* browser_context = web_contents->GetBrowserContext();
+   Profile* profile = Profile::FromBrowserContext(browser_context);
+   PrefService* prefs = profile->GetPrefs();
+@@ -1129,6 +1153,9 @@
+ 
+   views::Widget* widget = constrained_window::ShowWebModalDialogViews(
+       dialog.release(), web_contents);
++  if (!delegate_weak_ptr) {
++    return nullptr;
++  }
+   if (delegate_weak_ptr->use_app_shim_workaround_) {
+     // The app shim can report pre-banner bounds after the final size is set.
+     // Intentionally defer layout-based autoclosing until the grace period
+@@ -1146,6 +1173,9 @@
+     return nullptr;
+   }
+   delegate_weak_ptr->OnWidgetShownStartTracking(widget);
++  if (!delegate_weak_ptr) {
++    return nullptr;
++  }
+   InstallDialogTestResponse auto_response =
+       GetPwaInstallationDialogAutoResponseForTesting();  // IN-TEST
+   if (auto_response != InstallDialogTestResponse::kNone) {
+diff --git a/chrome/browser/ui/views/web_apps/web_app_install_flow_dialog_delegate.h b/chrome/browser/ui/views/web_apps/web_app_install_flow_dialog_delegate.h
+index b818d979..49d2da0 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_install_flow_dialog_delegate.h
++++ b/chrome/browser/ui/views/web_apps/web_app_install_flow_dialog_delegate.h
+@@ -136,6 +136,7 @@
+                              const gfx::Rect& new_bounds) override;
+   // WebAppModalDialogDelegate overrides:
+   void CloseDialogAsIgnored() override;
++  base::WeakPtr<WebAppModalDialogDelegate> GetWeakPtr() override;
+ 
+   InstallDialogType dialog_type() const { return dialog_type_; }
+ 
+diff --git a/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc b/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc
+index 7c3d6f9d..3561bf8 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc
++++ b/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc
+@@ -52,10 +52,16 @@
+     if (!dialog_model() || !dialog_model()->host()) {
+       return;
+     }
+-    std::move(callback_).Run();
++    if (callback_) {
++      std::move(callback_).Run();
++    }
+     dialog_model()->host()->Close();
+   }
+ 
++  base::WeakPtr<WebAppModalDialogDelegate> GetWeakPtr() override {
++    return weak_ptr_factory_.GetWeakPtr();
++  }
++
+   base::WeakPtr<WebAppInstallNotSupportedDialogDelegate> AsWeakPtr() {
+     return weak_ptr_factory_.GetWeakPtr();
+   }
+@@ -126,6 +132,9 @@
+   views::Widget* install_not_supported_dialog_widget =
+       constrained_window::ShowWebModalDialogViews(dialog.release(),
+                                                   web_contents);
++  if (!delegate_weak_ptr) {
++    return;
++  }
+   delegate_weak_ptr->OnWidgetShownStartTracking(
+       install_not_supported_dialog_widget);
+ }
+diff --git a/chrome/browser/ui/views/web_apps/web_app_launch_dialog.cc b/chrome/browser/ui/views/web_apps/web_app_launch_dialog.cc
+index e97a4567..1a3d2119 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_launch_dialog.cc
++++ b/chrome/browser/ui/views/web_apps/web_app_launch_dialog.cc
+@@ -103,6 +103,10 @@
+     dialog_model()->host()->Close();
+   }
+ 
++  base::WeakPtr<WebAppModalDialogDelegate> GetWeakPtr() override {
++    return weak_ptr_factory_.GetWeakPtr();
++  }
++
+   base::WeakPtr<WebAppLaunchDialogDelegate> AsWeakPtr() {
+     return weak_ptr_factory_.GetWeakPtr();
+   }
+@@ -173,12 +177,18 @@
+   views::Widget* launch_dialog_widget =
+       constrained_window::ShowWebModalDialogViews(dialog.release(),
+                                                   web_contents);
++  if (!delegate_weak_ptr) {
++    return;
++  }
+   if (IsWidgetCurrentSizeSmallerThanPreferredSize(launch_dialog_widget,
+                                                   kLaunchMaxShrinkage)) {
+     delegate_weak_ptr->CloseDialogAsIgnored();
+     return;
+   }
+   delegate_weak_ptr->OnWidgetShownStartTracking(launch_dialog_widget);
++  if (!delegate_weak_ptr) {
++    return;
++  }
+ 
+   InstallDialogTestResponse auto_response =
+       GetPwaInstallationDialogAutoResponseForTesting();  // IN-TEST
+diff --git a/chrome/browser/ui/views/web_apps/web_app_modal_dialog_delegate.cc b/chrome/browser/ui/views/web_apps/web_app_modal_dialog_delegate.cc
+index 2d563af..4bf924e 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_modal_dialog_delegate.cc
++++ b/chrome/browser/ui/views/web_apps/web_app_modal_dialog_delegate.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "chrome/browser/ui/views/web_apps/web_app_modal_dialog_delegate.h"
+ 
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -35,7 +38,7 @@
+ void WebAppModalDialogDelegate::OnVisibilityChanged(
+     content::Visibility visibility) {
+   if (visibility != content::Visibility::VISIBLE) {
+-    CloseDialogAsIgnored();
++    CloseDialogAsIgnoredSoon();
+   }
+ }
+ 
+@@ -59,6 +62,13 @@
+   }
+ }
+ 
++void WebAppModalDialogDelegate::CloseDialogAsIgnoredSoon() {
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&WebAppModalDialogDelegate::CloseDialogAsIgnored,
++                     GetWeakPtr()));
++}
++
+ void WebAppModalDialogDelegate::MaybeRestoreFocusToInstallPageAction() {
+   content::WebContents* contents = web_contents();
+   if (!contents) {
+diff --git a/chrome/browser/ui/views/web_apps/web_app_modal_dialog_delegate.h b/chrome/browser/ui/views/web_apps/web_app_modal_dialog_delegate.h
+index da692c8c..ab0b7e6f 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_modal_dialog_delegate.h
++++ b/chrome/browser/ui/views/web_apps/web_app_modal_dialog_delegate.h
+@@ -6,6 +6,7 @@
+ #define CHROME_BROWSER_UI_VIEWS_WEB_APPS_WEB_APP_MODAL_DIALOG_DELEGATE_H_
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_occlusion_observer.h"
+ #include "chrome/browser/picture_in_picture/scoped_picture_in_picture_occlusion_observation.h"
+@@ -53,6 +54,15 @@
+   // Handle dialog close due to non-user actions - tab switch, navigation, etc.
+   virtual void CloseDialogAsIgnored() = 0;
+ 
++  // Returns a WeakPtr from the leaf subclass's WeakPtrFactory so posted tasks
++  // are invalidated before the subclass destructor runs.
++  virtual base::WeakPtr<WebAppModalDialogDelegate> GetWeakPtr() = 0;
++
++  // Posts `CloseDialogAsIgnored()` asynchronously on the current sequence to
++  // avoid re-entrantly destroying the dialog widget manager or `this` while
++  // Widget::Show() or observer notifications are on the call stack.
++  void CloseDialogAsIgnoredSoon();
++
+   // Attempts to restore focus to the PWA install page action button
+   // (kActionInstallPwa) in the toolbar if the dialog is closing, provided the
+   // tab and window are still active and the page action icon is visible.
+diff --git a/chrome/browser/ui/views/web_apps/web_app_simple_install_dialog.cc b/chrome/browser/ui/views/web_apps/web_app_simple_install_dialog.cc
+index 682d2fc..ebbadc2 100644
+--- a/chrome/browser/ui/views/web_apps/web_app_simple_install_dialog.cc
++++ b/chrome/browser/ui/views/web_apps/web_app_simple_install_dialog.cc
+@@ -161,12 +161,18 @@
+   views::Widget* simple_dialog_widget =
+       constrained_window::ShowWebModalDialogViews(dialog.release(),
+                                                   web_contents);
++  if (!delegate_weak_ptr) {
++    return;
++  }
+   if (IsWidgetCurrentSizeSmallerThanPreferredSize(simple_dialog_widget,
+                                                   kSimpleMaxShrinkage)) {
+     delegate_weak_ptr->CloseDialogAsIgnored();
+     return;
+   }
+   delegate_weak_ptr->OnWidgetShownStartTracking(simple_dialog_widget);
++  if (!delegate_weak_ptr) {
++    return;
++  }
+ 
+   base::RecordAction(base::UserMetricsAction("WebAppInstallShown"));
+   InstallDialogTestResponse auto_response =
 diff --git a/chrome/browser/ui/webui/browser_command/BUILD.gn b/chrome/browser/ui/webui/browser_command/BUILD.gn
 index be67e6f..9236de4 100644
 --- a/chrome/browser/ui/webui/browser_command/BUILD.gn
