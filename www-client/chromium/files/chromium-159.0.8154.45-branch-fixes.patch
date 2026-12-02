@@ -1,10 +1,10 @@
 Chromium 159.0.8154.45 + the later changes of its release branch, up to
-37112a86c9e5ebc9100c599cb77dbcb1bb8482cd (refs/branch-heads/8154@{#2472}), for the
+e3bc2e6129feaac047bf8e9108846942ac9dc05b (refs/branch-heads/8154@{#2473}), for the
 159.0.8154.45 tree (the chromium-159.0.8154.28-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.28-to-159.0.8154.45.patch). The newest change it carries is
-8154@{#2472}.
+8154@{#2473}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..37112a86c9e5 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.45..e3bc2e6129fe and the
 dependencies whose DEPS revision changed: ANGLE 4dd34493f8a2..2ec7b6db14f2 (under
 third_party/angle/), Dawn e6ee1e531926..cc691e14606b (under third_party/dawn/),
 third_party/devtools-frontend/src 3d48567555b6..40da9a2f224c (under third_party/devtools-
@@ -297,6 +297,7 @@ Commits contributing to it (oldest first):
   335ec0bd4b57 [M159] [webapps] Compute CustomTabBarView close visibility before child updates (8154@{#2469})
   cc99242dbbaa [M159] [animation-trigger] Copy document triggers before iterating them (8154@{#2470})
   37112a86c9e5 [M159] [Notifications] Guard inline reply lifetime and reject actions (8154@{#2472})
+  e3bc2e6129fe [M159] [glic] Avoid member access after TabDataObserver callback (8154@{#2473})
 Dependency commits of those rolls that touch kept files:
   315c40454305 [M159] Vulkan: Don't reformat image to new base level's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp)
   9cb758f56d71 [M159] Vulkan: Derive texture usage flags from the image's format (ANGLE: src/libANGLE/renderer/vulkan/TextureVk.cpp, src/libANGLE/renderer/vulkan/TextureVk.h)
@@ -360,7 +361,7 @@ Dependency commits of those rolls that touch kept files:
   1a84d4450e22 Version 15.9.128.53 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.45 tree; every patched file is byte-identical to its
-version at 37112a86c9e5 (or ANGLE's 2ec7b6db14f2) (or Dawn's cc691e14606b) (or
+version at e3bc2e6129fe (or ANGLE's 2ec7b6db14f2) (or Dawn's cc691e14606b) (or
 third_party/devtools-frontend/src's 40da9a2f224c) (or third_party/libvpx/source/libvpx's
 6f89cfbcc99f) (or Skia's 0426edc17189) (or third_party/webrtc's e4a7ca72d358) (or V8's
 1a84d4450e22).
@@ -4992,6 +4993,111 @@ index 474fec15..5fcae4a 100644
        "//components/skills:features",
        "//components/skills/public",
        "//components/skills/public:metrics",
+diff --git a/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.cc b/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.cc
+index b154a52..ac96802f 100644
+--- a/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.cc
++++ b/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.cc
+@@ -106,9 +106,14 @@
+ }
+ 
+ void GlicActivePinnedFocusedTabManager::UpdateFocusedTab() {
+-  FocusedTabData focused_tab_data = GetFocusedTabData();
+-  NotifyFocusedTabChanged(focused_tab_data);
+-  NotifyFocusedTabDataChanged(CreateTabData(focused_tab_data.focus()).get());
++  base::WeakPtr<GlicActivePinnedFocusedTabManager> weak_this =
++      weak_ptr_factory_.GetWeakPtr();
++  const uint64_t update_generation = ++update_generation_;
++  NotifyFocusedTabChanged(GetFocusedTabData());
++  if (!weak_this || update_generation != update_generation_) {
++    return;
++  }
++  NotifyFocusedTabDataChanged(CreateTabData(GetFocusedTabData().focus()).get());
+ }
+ 
+ void GlicActivePinnedFocusedTabManager::NotifyFocusedTabChanged(
+diff --git a/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.h b/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.h
+index 3496638..4ef87dd7 100644
+--- a/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.h
++++ b/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.h
+@@ -5,6 +5,9 @@
+ #ifndef CHROME_BROWSER_GLIC_HOST_CONTEXT_GLIC_ACTIVE_PINNED_FOCUSED_TAB_MANAGER_H_
+ #define CHROME_BROWSER_GLIC_HOST_CONTEXT_GLIC_ACTIVE_PINNED_FOCUSED_TAB_MANAGER_H_
+ 
++#include <cstdint>
++
++#include "base/memory/weak_ptr.h"
+ #include "chrome/browser/glic/host/context/glic_focused_tab_manager_interface.h"
+ #include "chrome/browser/glic/host/context/glic_sharing_utils.h"
+ #include "chrome/browser/glic/host/context/glic_tab_data.h"
+@@ -96,6 +99,14 @@
+   std::unique_ptr<TabDataObserver> active_tab_data_observer_;
+ 
+   raw_ptr<Profile> profile_;
++
++  // Monotonically incremented each time `UpdateFocusedTab()` starts so an outer
++  // invocation skips its trailing `NotifyFocusedTabDataChanged()` call when a
++  // re-entrant notification has already published a newer update.
++  uint64_t update_generation_ = 0;
++
++  base::WeakPtrFactory<GlicActivePinnedFocusedTabManager> weak_ptr_factory_{
++      this};
+ };
+ 
+ }  // namespace glic
+diff --git a/chrome/browser/glic/host/context/glic_tab_data.cc b/chrome/browser/glic/host/context/glic_tab_data.cc
+index 256f66c..6e01083 100644
+--- a/chrome/browser/glic/host/context/glic_tab_data.cc
++++ b/chrome/browser/glic/host/context/glic_tab_data.cc
+@@ -192,6 +192,7 @@
+   Observe(nullptr);
+   deferred_update_.Stop();
+   updates_since_navigation_ = 0;
++  change_causes_ = {};
+   tab_detach_subscription_ = {};
+   tab_.reset();
+ }
+@@ -204,8 +205,8 @@
+   }
+   if (!navigation_handle->IsSameDocument()) {
+     change_causes_.Put(TabDataChangeCause::kCrossDocNavigation);
+-    SendUpdate();
+     updates_since_navigation_ = 0;
++    NotifyTabDataChanged();
+     return;
+   }
+ 
+@@ -234,10 +235,16 @@
+ }
+ 
+ void TabDataObserver::SendUpdate() {
+-  deferred_update_.Stop();
+   ++updates_since_navigation_;
+-  tab_data_changed_.Run({change_causes_, CreateTabData(tab_.get())});
+-  change_causes_ = {};
++  NotifyTabDataChanged();
++}
++
++void TabDataObserver::NotifyTabDataChanged() {
++  deferred_update_.Stop();
++  // Clear `change_causes_` before invoking the callback because the callback
++  // may synchronously destroy or re-enter `this`.
++  TabDataChangeCauseSet causes = std::exchange(change_causes_, {});
++  tab_data_changed_.Run({causes, CreateTabData(tab_.get())});
+ }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+diff --git a/chrome/browser/glic/host/context/glic_tab_data.h b/chrome/browser/glic/host/context/glic_tab_data.h
+index 11bdaa9..9954174 100644
+--- a/chrome/browser/glic/host/context/glic_tab_data.h
++++ b/chrome/browser/glic/host/context/glic_tab_data.h
+@@ -120,6 +120,7 @@
+  private:
+   void SendRateLimitedUpdate();
+   void SendUpdate();
++  void NotifyTabDataChanged();
+   void ClearObservation();
+ 
+   // Handler for TabInterface callback subscription.
 diff --git a/chrome/browser/glic/public/OWNERS b/chrome/browser/glic/public/OWNERS
 index 1b529d9..b0c3d038 100644
 --- a/chrome/browser/glic/public/OWNERS
