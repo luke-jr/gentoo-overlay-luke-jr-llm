@@ -195,12 +195,14 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="beta/fixes"
 
 # The 160 branch's changes after the 160.0.8195.7 tag, up to #108 (see its header), and
-# carried fixes 160 hasn't merged (both merged to 159): the payment handler taking focus while
-# hidden (crbug 590196189) and the barcode detector's oversized images (crbug 589462384).
+# carried fixes 160 hasn't merged (all merged to 159): the payment handler taking focus while
+# hidden (crbug 590196189), the barcode detector's oversized images (crbug 589462384) and web
+# app modal dialogs closing mid-open (crbug 590077500).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.7-branch-fixes.patch
 	chromium-160-payment-handler-hidden-focus.patch
 	chromium-160-barcode-detector-downscale.patch
+	chromium-160-web-app-dialog-deferred-close.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
