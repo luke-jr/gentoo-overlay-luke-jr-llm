@@ -43,7 +43,8 @@ was added with (and 156 updated from .12 to .47).
     `SLOT="beta"` when the major becomes the Linux Beta. A pre-Beta major is not "beta":
     160.0.8171.0 was first added as `SLOT="beta"` and moved to `unstable` in -r1 (the slot
     decides the install and profile directories), then to 160.0.8191.0 (`canary`), and at the branch
-    point (2026-12-01) to 160.0.8195.3 (`unstable`).
+    point (2026-12-01) to 160.0.8195.3 (`unstable`), and with the branch's first security fix
+    (2026-12-02) to 160.0.8195.3_p68 (`unstable/fixes`).
   - The overlay package versions only an unkeyworded Chromium (Beta, Dev or Canary) uses (e.g.
     160's `gn-0.2658`, `chromium-node-modules-160.1`, `chromium-rust-crates-160.2`,
     `chromium-icu4x-datagen-160.0` and the `crubit-*_p20261126` builds) have no `KEYWORDS`
@@ -51,7 +52,7 @@ was added with (and 156 updated from .12 to .47).
     the Early Stable is upgraded to them for a Chromium they don't build.
   - The line-up (2026-12-01): Stable 158.0.8127.107 (`amd64`); Early Stable 159.0.8154.34
     (`159.0.8154.34_pre`, official, `~amd64`), which replaced 158.0.8127.37-r2; the bleeding edge 159.0.8154.45_p2460_pre (`stable/fixes`); no Beta until 160, whose port is
-    160.0.8195.3 (`unstable`: a tag of 160's branch, ahead of its Beta; it was 160.0.8191.0, `canary`, until the branch point).
+    160.0.8195.3_p68 (`unstable/fixes`: the bleeding edge of 160's branch, ahead of its Beta; it was 160.0.8191.0, `canary`, until the branch point).
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
     `chromium-<version>-linux.tar.xz` on GitHub, with a `.hashes` file) is the same content;
     an ebuild sets `CHROMIUM_TARBALL_SOURCE="linux-tarballs"` for it (159.0.8154.14_pre was
