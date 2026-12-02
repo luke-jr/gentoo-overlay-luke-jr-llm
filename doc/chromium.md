@@ -339,7 +339,7 @@ OpenXR's with `USE=-openxr`, XNNPACK's RISC-V kernels).
 
 ## 160
 
-`160.0.8195.3_p84` is 160's port ahead of its Beta: the 160.0.8195.3 tag of 160's release branch
+`160.0.8195.3_p84-r1` is 160's port ahead of its Beta: the 160.0.8195.3 tag of 160's release branch
 (`refs/branch-heads/8195`, cut 2026-12-01; Linux Dev moves to it), from Google's lite tarball, plus
 the branch up to 8195@{#84} (`files/chromium-160.0.8195.3-branch-fixes.patch`):
 `SLOT="unstable/fixes"`, no keywords (Beta expected 2026-12-02). Before the branch point the port followed

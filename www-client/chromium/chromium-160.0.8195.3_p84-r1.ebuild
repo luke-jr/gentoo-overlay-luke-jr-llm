@@ -194,9 +194,12 @@ LICENSE+=" rar? ( unRAR )"
 # fixes). No keywords (accepted only explicitly, with **).
 SLOT="unstable/fixes"
 
-# The 160 branch's changes after the 160.0.8195.3 tag, up to #84 (see its header).
+# The 160 branch's changes after the 160.0.8195.3 tag, up to #84 (see its header), and
+# carried fixes 160 hasn't merged: the payment handler taking focus while hidden (crbug
+# 590196189; merged to 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.3-branch-fixes.patch
+	chromium-160-payment-handler-hidden-focus.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
