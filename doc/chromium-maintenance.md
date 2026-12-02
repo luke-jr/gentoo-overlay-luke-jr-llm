@@ -52,7 +52,7 @@ was added with (and 156 updated from .12 to .47).
     the Early Stable is upgraded to them for a Chromium they don't build.
   - The line-up (2026-12-01): Stable 158.0.8127.107 (`amd64`); Early Stable 159.0.8154.34
     (`159.0.8154.34_pre`, official, `~amd64`), which replaced 158.0.8127.37-r2; the bleeding edge 159.0.8154.45_p2460_pre (`stable/fixes`); no Beta until 160, whose port is
-    160.0.8195.3_p68 (`unstable/fixes`: the bleeding edge of 160's branch, ahead of its Beta; it was 160.0.8191.0, `canary`, until the branch point).
+    160.0.8195.3_p72 (`unstable/fixes`: the bleeding edge of 160's branch, ahead of its Beta; it was 160.0.8191.0, `canary`, until the branch point).
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
     `chromium-<version>-linux.tar.xz` on GitHub, with a `.hashes` file) is the same content;
     an ebuild sets `CHROMIUM_TARBALL_SOURCE="linux-tarballs"` for it (159.0.8154.14_pre was
