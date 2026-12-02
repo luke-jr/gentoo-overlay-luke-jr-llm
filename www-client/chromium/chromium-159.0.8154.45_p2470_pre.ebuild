@@ -191,7 +191,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.45 tag, up to #2468 (see its header), and
+# The 159 branch's changes after the 159.0.8154.45 tag, up to #2470 (see its header), and
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted
 # bounds and clip-path linear() easing (crbug 568408119), native paint worklet keyframe
 # resolution on dirty layout trees (crbug 587057770) and timing functions with extreme and
