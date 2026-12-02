@@ -194,11 +194,11 @@ LICENSE+=" rar? ( unRAR )"
 # (accepted only explicitly, with **) until 160 is the Early Stable.
 SLOT="beta/fixes"
 
-# The 160 branch's changes after the 160.0.8195.3 tag, up to #84 (see its header), and
+# The 160 branch's changes after the 160.0.8195.7 tag, up to #100 (see its header), and
 # carried fixes 160 hasn't merged (both merged to 159): the payment handler taking focus while
 # hidden (crbug 590196189) and notification inline replies and actions (crbug 574610030).
 CHROMIUM_FIXES=(
-	chromium-160.0.8195.3-branch-fixes.patch
+	chromium-160.0.8195.7-branch-fixes.patch
 	chromium-160-payment-handler-hidden-focus.patch
 	chromium-160-notification-inline-reply-actions.patch
 )
