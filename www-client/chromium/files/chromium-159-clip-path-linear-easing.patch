@@ -1,0 +1,81 @@
+Carried fix for crbug 568408119 "Fixup Clip-path Support for Linear Easing
+Points": blink::LinearTimingFunction::Range() called with min > max made
+std::minmax_element() read past the end of its points (an ASAN bug; renderer,
+web-reachable); Range() now swaps inverted bounds. The clip-path paint
+definition also no longer assumes timing functions cover [0,1] when
+extrapolating its clip area, and passes linear() easing points to the
+compositor instead of the plain linear timing function.
+
+From main 06eb95f55929785357a4f66d15e486e4b5e2be5a (refs/heads/main@{#1743338},
+after 159's branch point; 160 has it), without its tests. Applies to 159 as is.
+Drop this patch once 159's branch has the fix.
+
+diff --git a/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc b/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
+index 8d29950..edcf0ed 100644
+--- a/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
++++ b/third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.cc
+@@ -614,14 +614,7 @@ scoped_refptr<Image> ClipPathPaintDefinition::Paint(
+     }
+ 
+     offsets.push_back(frame->Offset());
+-
+-    const TimingFunction& timing_function = frame->Easing();
+-    // LinearTimingFunction::CloneToCC() returns nullptr as it is shared.
+-    if (timing_function.GetType() == TimingFunction::Type::LINEAR) {
+-      timing_functions.push_back(gfx::LinearTimingFunction::Create());
+-    } else {
+-      timing_functions.push_back(timing_function.CloneToCC());
+-    }
++    timing_functions.push_back(frame->Easing().CloneToCC());
+   }
+   progress = effect->Progress();
+   SkPath static_path =
+@@ -727,12 +720,28 @@ std::optional<gfx::RectF> ComputeKeyframeUnionIncludingExtrapolation(
+     if (range <= 0.0) {
+       continue;
+     }
++
+     double min_progress =
+-        i == 0 ? ((min_total_progress - frames->at(0)->Offset()) / range) : 0.0;
++        (min_total_progress - frames->at(i)->Offset()) / range;
+     double max_progress =
+-        (i + 2) == frames->size()
+-            ? ((max_total_progress - frames->at(i)->Offset()) / range)
+-            : 1.0;
++        (max_total_progress - frames->at(i)->Offset()) / range;
++
++    // This can happen when an effect timing function prevents global progress
++    // from reaching certain keyframe pairs. In this case, we do nothing, as no
++    // interpolation will occur.
++    if (min_progress >= max_progress) {
++      continue;
++    }
++
++    // Extrapolation only occurs for the 1st and last keyframes.
++    // Function should return early if neither of these are true once
++    // crbug.com/474206417 is fixed.
++    if (i > 0) {
++      min_progress = 0.0;
++    }
++    if (i + 2 < frames->size()) {
++      max_progress = 1.0;
++    }
+ 
+     TimingFunction& timing = frames->at(i)->Easing();
+     timing.Range(&min_progress, &max_progress);
+diff --git a/third_party/blink/renderer/platform/animation/timing_function.cc b/third_party/blink/renderer/platform/animation/timing_function.cc
+index 60a9993..9b68e52 100644
+--- a/third_party/blink/renderer/platform/animation/timing_function.cc
++++ b/third_party/blink/renderer/platform/animation/timing_function.cc
+@@ -43,6 +43,11 @@ void LinearTimingFunction::Range(double* min_value, double* max_value) const {
+   if (IsTrivial()) {
+     return;
+   }
++
++  if (*max_value <= *min_value) {
++    std::swap(*min_value, *max_value);
++  }
++
+   //
+   //        (min_it) # *               (max_it) ^ *
+   //                 | | *                      | |
