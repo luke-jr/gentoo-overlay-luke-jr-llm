@@ -1,9 +1,9 @@
 Chromium 160.0.8195.13 + the later changes of its release branch, up to
-7f4659544c229f60c3d7729e72b6dff36853520e (refs/branch-heads/8195@{#214}), for the
+bb621125d195565a248057a627703ca3893f207a (refs/branch-heads/8195@{#218}), for the
 160.0.8195.13 tree (the chromium-160.0.8195.7-lite.tar.xz tarball, upgrade patches:
-chromium-160.0.8195.7-to-160.0.8195.13.patch). The newest change it carries is 8195@{#214}.
+chromium-160.0.8195.7-to-160.0.8195.13.patch). The newest change it carries is 8195@{#218}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.13..7f4659544c22 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.13..bb621125d195 and the
 dependencies whose DEPS revision changed: Skia 5e3eff0d7fc4..87eb7346902c (under
 third_party/skia/), V8 35ba3555814d..98b707071152 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.13
@@ -38,6 +38,8 @@ Commits contributing to it (oldest first):
   699f07b5c730 [CT] Automatic update from google3 (8195@{#208})
   9fe712c37adc [M160] [payments] Don't focus hidden payment handler on modal dialog close (8195@{#209})
   7f4659544c22 Roll commits from side projects in M160 (V8 5a49f0fa1640..98b707071152, 8195@{#214})
+  0c7452a26df6 [M160] [loomnibox] Gate unbounded WebUI screenshot menu behind feature flag (8195@{#217})
+  bb621125d195 [M160] cc: Defer impl-only event dispatch and target finished scroller (8195@{#218})
 Dependency commits of those rolls that touch kept files:
   87eb7346902c [M160] [ganesh] Use 64-bit generation IDs in ClipStack (Skia: src/gpu/ganesh/ClipStack.cpp, src/gpu/ganesh/ClipStack.h, src/gpu/ganesh/GrAppliedClip.h, src/gpu/ganesh/StencilClip.h, src/gpu/ganesh/StencilMaskHelper.cpp, src/gpu/ganesh/StencilMaskHelper.h, src/gpu/ganesh/SurfaceDrawContext.cpp, src/gpu/ganesh/SurfaceDrawContext.h, src/gpu/ganesh/ops/OpsTask.h)
   f0adb0a457ea [M160] [maglev] Fold constant inputs in MaglevAssembler root checks (V8: src/maglev/maglev-assembler-inl.h, src/maglev/maglev-assembler.h, src/maglev/maglev-ir.cc)
@@ -50,10 +52,787 @@ Dependency commits of those rolls that touch kept files:
   98b707071152 Version 16.0.141.5 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.13 tree; every patched file is byte-identical to its
-version at 7f4659544c22 (or Skia's 87eb7346902c) (or V8's 98b707071152).
+version at bb621125d195 (or Skia's 87eb7346902c) (or V8's 98b707071152).
 
 Apply with git apply.
 
+diff --git a/cc/animation/animation.cc b/cc/animation/animation.cc
+index 3baf960d..41965d98 100644
+--- a/cc/animation/animation.cc
++++ b/cc/animation/animation.cc
+@@ -176,6 +176,8 @@
+ 
+ void Animation::UpdateState(bool start_ready_animations,
+                             AnimationEvents* events) {
++  // Keep `this` alive across delegate callbacks dispatched during UpdateState.
++  scoped_refptr<Animation> self(this);
+   keyframe_effect()->UpdateState(start_ready_animations, events);
+   keyframe_effect()->UpdateTickingState();
+ }
+diff --git a/cc/animation/keyframe_effect.cc b/cc/animation/keyframe_effect.cc
+index 08ef86e..afe81c1b 100644
+--- a/cc/animation/keyframe_effect.cc
++++ b/cc/animation/keyframe_effect.cc
+@@ -11,6 +11,8 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/auto_reset.h"
++#include "base/check.h"
+ #include "base/notreached.h"
+ #include "base/time/time.h"
+ #include "cc/animation/animation.h"
+@@ -64,6 +66,7 @@
+       needs_push_properties_(false) {}
+ 
+ KeyframeEffect::~KeyframeEffect() {
++  CHECK(!is_iterating_keyframe_models_);
+   DCHECK(!has_bound_element_animations());
+ }
+ 
+@@ -124,23 +127,26 @@
+ 
+   bool became_inactive = false;
+   bool is_effect_active = false;
+-  for (auto& keyframe_model : keyframe_models()) {
+-    TickKeyframeModel(monotonic_time, keyframe_model.get());
+-    bool was_active = last_tick_time_.has_value() &&
+-                      keyframe_model->HasActiveTime(*last_tick_time_);
+-    bool is_active = keyframe_model->HasActiveTime(monotonic_time);
+-    is_effect_active |= is_active;
+-    became_inactive |= (was_active && !is_active);
++  {
++    base::AutoReset<bool> iterating(&is_iterating_keyframe_models_, true);
++    for (auto& keyframe_model : keyframe_models()) {
++      TickKeyframeModel(monotonic_time, keyframe_model.get());
++      bool was_active = last_tick_time_.has_value() &&
++                        keyframe_model->HasActiveTime(*last_tick_time_);
++      bool is_active = keyframe_model->HasActiveTime(monotonic_time);
++      is_effect_active |= is_active;
++      became_inactive |= (was_active && !is_active);
+ 
+-    // If we're just starting a paint worklet based effect, we need to ensure
+-    // the tracked value for our element gets fully reset, in case there are
+-    // stale values from previous effects.
+-    bool worklet_effect_started_as_inactive =
+-        element_id_ == kReservedElementIdForPaintWorklet &&
+-        !last_tick_time_.has_value() && !is_active;
+-    if (worklet_effect_started_as_inactive) {
+-      ResetCustomPropertyValue(keyframe_model.get(),
+-                               keyframe_model->TargetProperty());
++      // If we're just starting a paint worklet based effect, we need to ensure
++      // the tracked value for our element gets fully reset, in case there are
++      // stale values from previous effects.
++      bool worklet_effect_started_as_inactive =
++          element_id_ == kReservedElementIdForPaintWorklet &&
++          !last_tick_time_.has_value() && !is_active;
++      if (worklet_effect_started_as_inactive) {
++        ResetCustomPropertyValue(keyframe_model.get(),
++                                 keyframe_model->TargetProperty());
++      }
+     }
+   }
+ 
+@@ -193,19 +199,33 @@
+     start_ready_keyframe_models = false;
+   }
+ 
+-  if (start_ready_keyframe_models)
+-    PromoteStartedKeyframeModels(events);
++  std::vector<AnimationPlaybackEvent> impl_only_events;
++  if (start_ready_keyframe_models) {
++    PromoteStartedKeyframeModels(events, impl_only_events);
++    DispatchImplOnlyEvents(impl_only_events);
++    if (!has_bound_element_animations()) {
++      return;
++    }
++  }
+ 
+   auto last_tick_time = last_tick_time_.value_or(base::TimeTicks());
+   MarkFinishedKeyframeModels(last_tick_time);
+-  MarkKeyframeModelsForDeletion(last_tick_time, events);
++  MarkKeyframeModelsForDeletion(last_tick_time, events, impl_only_events);
+   PurgeKeyframeModelsMarkedForDeletion(/* impl_only */ true);
++  // Dispatch impl-only events only after iterating and purging
++  // `keyframe_models()`, as delegates may re-entrantly add or remove models.
++  DispatchImplOnlyEvents(impl_only_events);
++  if (!has_bound_element_animations()) {
++    return;
++  }
+ 
+-  if (start_ready_keyframe_models) {
+-    if (needs_to_start_keyframe_models_) {
+-      StartKeyframeModels(last_tick_time);
+-      PromoteStartedKeyframeModels(events);
+-    }
++  // Re-check `last_tick_time_` and `awaiting_deletion_` because a delegate
++  // callback above may have removed all models and reset ticking state.
++  if (start_ready_keyframe_models && last_tick_time_.has_value() &&
++      !awaiting_deletion_ && needs_to_start_keyframe_models_) {
++    StartKeyframeModels(*last_tick_time_);
++    PromoteStartedKeyframeModels(events, impl_only_events);
++    DispatchImplOnlyEvents(impl_only_events);
+   }
+ }
+ 
+@@ -213,6 +233,12 @@
+   if (!animation_->has_animation_host()) {
+     return;
+   }
++  if (!has_bound_element_animations()) {
++    if (is_ticking_) {
++      RemoveFromTicking();
++    }
++    return;
++  }
+   bool was_ticking = is_ticking_;
+   is_ticking_ = false;
+ 
+@@ -265,6 +291,7 @@
+ 
+ void KeyframeEffect::AddKeyframeModel(
+     std::unique_ptr<gfx::KeyframeModel> keyframe_model) {
++  CHECK(!is_iterating_keyframe_models_);
+   KeyframeModel* cc_keyframe_model =
+       KeyframeModel::ToCcKeyframeModel(keyframe_model.get());
+   DCHECK(!cc_keyframe_model->is_impl_only() ||
+@@ -664,6 +691,7 @@
+ }
+ 
+ void KeyframeEffect::PurgeKeyframeModelsMarkedForDeletion(bool impl_only) {
++  CHECK(!is_iterating_keyframe_models_);
+   std::erase_if(keyframe_models(), [impl_only](const auto& keyframe_model) {
+     return keyframe_model->run_state() ==
+                gfx::KeyframeModel::WAITING_FOR_DELETION &&
+@@ -673,6 +701,7 @@
+ }
+ 
+ void KeyframeEffect::PurgeDeletedKeyframeModels() {
++  CHECK(!is_iterating_keyframe_models_);
+   std::erase_if(keyframe_models(), [](const auto& keyframe_model) {
+     return keyframe_model->run_state() ==
+                gfx::KeyframeModel::WAITING_FOR_DELETION &&
+@@ -881,6 +910,7 @@
+ void KeyframeEffect::RemoveKeyframeModelRange(
+     typename KeyframeModels::iterator to_remove_begin,
+     typename KeyframeModels::iterator to_remove_end) {
++  CHECK(!is_iterating_keyframe_models_);
+   bool keyframe_model_removed = false;
+   for (auto it = to_remove_begin; it != to_remove_end; ++it) {
+     if ((*it)->TargetProperty() == TargetProperty::SCROLL_OFFSET) {
+@@ -1008,7 +1038,10 @@
+   }
+ }
+ 
+-void KeyframeEffect::PromoteStartedKeyframeModels(AnimationEvents* events) {
++void KeyframeEffect::PromoteStartedKeyframeModels(
++    AnimationEvents* events,
++    std::vector<AnimationPlaybackEvent>& impl_only_events) {
++  base::AutoReset<bool> iterating(&is_iterating_keyframe_models_, true);
+   for (auto& keyframe_model : keyframe_models()) {
+     if (keyframe_model->run_state() == gfx::KeyframeModel::STARTING &&
+         KeyframeModel::ToCcKeyframeModel(keyframe_model.get())
+@@ -1040,7 +1073,7 @@
+         start_time = last_tick_time_.value_or(base::TimeTicks());
+       }
+ 
+-      GenerateEvent(events, *cc_keyframe_model,
++      GenerateEvent(events, impl_only_events, *cc_keyframe_model,
+                     AnimationPlaybackEvent::Type::kStarted, start_time);
+     }
+   }
+@@ -1048,7 +1081,8 @@
+ 
+ void KeyframeEffect::MarkKeyframeModelsForDeletion(
+     base::TimeTicks monotonic_time,
+-    AnimationEvents* events) {
++    AnimationEvents* events,
++    std::vector<AnimationPlaybackEvent>& impl_only_events) {
+   bool marked_keyframe_model_for_deletion = false;
+   auto MarkForDeletion = [&](KeyframeModel* keyframe_model) {
+     keyframe_model->SetRunState(gfx::KeyframeModel::WAITING_FOR_DELETION);
+@@ -1060,76 +1094,85 @@
+   // means that if we don't have an events vector, we must ensure that
+   // non-aborted KeyframeModels have received a finished event before marking
+   // them for deletion.
+-  for (auto& keyframe_model : keyframe_models()) {
+-    KeyframeModel* cc_keyframe_model =
+-        KeyframeModel::ToCcKeyframeModel(keyframe_model.get());
+-    if (cc_keyframe_model->run_state() == gfx::KeyframeModel::ABORTED) {
+-      GenerateEvent(events, *cc_keyframe_model,
+-                    AnimationPlaybackEvent::Type::kAborted, monotonic_time);
+-      // If this is the controlling instance or it has already received finish
+-      // event, keyframe model can be marked for deletion.
+-      if (!NeedsFinishedEvent(cc_keyframe_model))
+-        MarkForDeletion(cc_keyframe_model);
+-      continue;
+-    }
+-
+-    // If this is an aborted controlling instance that need completion on the
+-    // main thread, generate takeover event.
+-    if (cc_keyframe_model->is_controlling_instance() &&
+-        cc_keyframe_model->run_state() ==
+-            gfx::KeyframeModel::ABORTED_BUT_NEEDS_COMPLETION) {
+-      GenerateTakeoverEventForScrollAnimation(events, *cc_keyframe_model,
+-                                              monotonic_time);
+-      // Remove the keyframe model from the impl thread.
+-      MarkForDeletion(cc_keyframe_model);
+-      continue;
+-    }
+-
+-    if (cc_keyframe_model->run_state() != gfx::KeyframeModel::FINISHED)
+-      continue;
+-
+-    // Since deleting an animation on the main thread leads to its deletion
+-    // on the impl thread, we only mark a FINISHED main thread animation for
+-    // deletion once it has received a FINISHED event from the impl thread.
+-    if (NeedsFinishedEvent(cc_keyframe_model))
+-      continue;
+-
+-    // If a keyframe model is finished, and not already marked for deletion,
+-    // find out if all other keyframe models in the same group are also
+-    // finished.
+-    std::vector<size_t> keyframe_models_in_same_group =
+-        FindAnimationsWithSameGroupId(keyframe_models(),
+-                                      cc_keyframe_model->group());
+-
+-    bool a_keyframe_model_in_same_group_is_not_finished =
+-        std::ranges::any_of(keyframe_models_in_same_group, [&](size_t index) {
+-          auto* keyframe_model =
+-              KeyframeModel::ToCcKeyframeModel(keyframe_models()[index].get());
+-          return !keyframe_model->is_finished() ||
+-                 (keyframe_model->run_state() == gfx::KeyframeModel::FINISHED &&
+-                  NeedsFinishedEvent(keyframe_model));
+-        });
+-
+-    if (a_keyframe_model_in_same_group_is_not_finished)
+-      continue;
+-
+-    // Now remove all the keyframe models which belong to the same group and are
+-    // not yet aborted. These will be set to WAITING_FOR_DELETION which also
+-    // ensures we don't try to delete them again.
+-    for (size_t j = 0; j < keyframe_models_in_same_group.size(); ++j) {
+-      KeyframeModel* same_group_keyframe_model =
+-          KeyframeModel::ToCcKeyframeModel(
+-              keyframe_models()[keyframe_models_in_same_group[j]].get());
+-
+-      // Skip any keyframe model in this group which is already processed.
+-      if (same_group_keyframe_model->run_state() ==
+-              gfx::KeyframeModel::WAITING_FOR_DELETION ||
+-          same_group_keyframe_model->run_state() == gfx::KeyframeModel::ABORTED)
++  {
++    base::AutoReset<bool> iterating(&is_iterating_keyframe_models_, true);
++    for (auto& keyframe_model : keyframe_models()) {
++      KeyframeModel* cc_keyframe_model =
++          KeyframeModel::ToCcKeyframeModel(keyframe_model.get());
++      if (cc_keyframe_model->run_state() == gfx::KeyframeModel::ABORTED) {
++        GenerateEvent(events, impl_only_events, *cc_keyframe_model,
++                      AnimationPlaybackEvent::Type::kAborted, monotonic_time);
++        // If this is the controlling instance or it has already received finish
++        // event, keyframe model can be marked for deletion.
++        if (!NeedsFinishedEvent(cc_keyframe_model)) {
++          MarkForDeletion(cc_keyframe_model);
++        }
+         continue;
++      }
+ 
+-      GenerateEvent(events, *same_group_keyframe_model,
+-                    AnimationPlaybackEvent::Type::kFinished, monotonic_time);
+-      MarkForDeletion(same_group_keyframe_model);
++      // If this is an aborted controlling instance that need completion on the
++      // main thread, generate takeover event.
++      if (cc_keyframe_model->is_controlling_instance() &&
++          cc_keyframe_model->run_state() ==
++              gfx::KeyframeModel::ABORTED_BUT_NEEDS_COMPLETION) {
++        GenerateTakeoverEventForScrollAnimation(
++            events, impl_only_events, *cc_keyframe_model, monotonic_time);
++        // Remove the keyframe model from the impl thread.
++        MarkForDeletion(cc_keyframe_model);
++        continue;
++      }
++
++      if (cc_keyframe_model->run_state() != gfx::KeyframeModel::FINISHED) {
++        continue;
++      }
++
++      // Since deleting an animation on the main thread leads to its deletion
++      // on the impl thread, we only mark a FINISHED main thread animation for
++      // deletion once it has received a FINISHED event from the impl thread.
++      if (NeedsFinishedEvent(cc_keyframe_model)) {
++        continue;
++      }
++
++      // If a keyframe model is finished, and not already marked for deletion,
++      // find out if all other keyframe models in the same group are also
++      // finished.
++      std::vector<size_t> keyframe_models_in_same_group =
++          FindAnimationsWithSameGroupId(keyframe_models(),
++                                        cc_keyframe_model->group());
++
++      bool a_keyframe_model_in_same_group_is_not_finished =
++          std::ranges::any_of(keyframe_models_in_same_group, [&](size_t index) {
++            auto* keyframe_model = KeyframeModel::ToCcKeyframeModel(
++                keyframe_models()[index].get());
++            return !keyframe_model->is_finished() ||
++                   (keyframe_model->run_state() ==
++                        gfx::KeyframeModel::FINISHED &&
++                    NeedsFinishedEvent(keyframe_model));
++          });
++
++      if (a_keyframe_model_in_same_group_is_not_finished) {
++        continue;
++      }
++
++      // Now remove all the keyframe models which belong to the same group and
++      // are not yet aborted. These will be set to WAITING_FOR_DELETION which
++      // also ensures we don't try to delete them again.
++      for (size_t index : keyframe_models_in_same_group) {
++        KeyframeModel* same_group_keyframe_model =
++            KeyframeModel::ToCcKeyframeModel(keyframe_models()[index].get());
++
++        // Skip any keyframe model in this group which is already processed.
++        if (same_group_keyframe_model->run_state() ==
++                gfx::KeyframeModel::WAITING_FOR_DELETION ||
++            same_group_keyframe_model->run_state() ==
++                gfx::KeyframeModel::ABORTED) {
++          continue;
++        }
++
++        GenerateEvent(events, impl_only_events, *same_group_keyframe_model,
++                      AnimationPlaybackEvent::Type::kFinished, monotonic_time);
++        MarkForDeletion(same_group_keyframe_model);
++      }
+     }
+   }
+ 
+@@ -1144,32 +1187,35 @@
+   DCHECK(has_bound_element_animations());
+ 
+   bool keyframe_model_finished = false;
+-  for (auto& keyframe_model : keyframe_models()) {
+-    // Scroll driven animations are never finished as the user may scroll back
+-    // into the active range.
+-    if (!animation_->IsScrollLinkedAnimation() &&
+-        !keyframe_model->is_finished() &&
+-        keyframe_model->IsFinishedAt(monotonic_time)) {
+-      keyframe_model->SetRunState(gfx::KeyframeModel::FINISHED);
+-      keyframe_model_finished = true;
+-      SetNeedsPushProperties();
+-    }
+-    auto* cc_keyframe_model =
+-        KeyframeModel::ToCcKeyframeModel(keyframe_model.get());
++  {
++    base::AutoReset<bool> iterating(&is_iterating_keyframe_models_, true);
++    for (auto& keyframe_model : keyframe_models()) {
++      // Scroll driven animations are never finished as the user may scroll back
++      // into the active range.
++      if (!animation_->IsScrollLinkedAnimation() &&
++          !keyframe_model->is_finished() &&
++          keyframe_model->IsFinishedAt(monotonic_time)) {
++        keyframe_model->SetRunState(gfx::KeyframeModel::FINISHED);
++        keyframe_model_finished = true;
++        SetNeedsPushProperties();
++      }
++      auto* cc_keyframe_model =
++          KeyframeModel::ToCcKeyframeModel(keyframe_model.get());
+ 
+-    if (!cc_keyframe_model->affects_active_elements() &&
+-        !cc_keyframe_model->affects_pending_elements()) {
+-      switch (keyframe_model->run_state()) {
+-        case gfx::KeyframeModel::WAITING_FOR_TARGET_AVAILABILITY:
+-        case gfx::KeyframeModel::STARTING:
+-        case gfx::KeyframeModel::RUNNING:
+-        case gfx::KeyframeModel::PAUSED:
+-        case gfx::KeyframeModel::PAUSED_EXCLUSIVE:
+-          keyframe_model->SetRunState(gfx::KeyframeModel::FINISHED);
+-          keyframe_model_finished = true;
+-          break;
+-        default:
+-          break;
++      if (!cc_keyframe_model->affects_active_elements() &&
++          !cc_keyframe_model->affects_pending_elements()) {
++        switch (keyframe_model->run_state()) {
++          case gfx::KeyframeModel::WAITING_FOR_TARGET_AVAILABILITY:
++          case gfx::KeyframeModel::STARTING:
++          case gfx::KeyframeModel::RUNNING:
++          case gfx::KeyframeModel::PAUSED:
++          case gfx::KeyframeModel::PAUSED_EXCLUSIVE:
++            keyframe_model->SetRunState(gfx::KeyframeModel::FINISHED);
++            keyframe_model_finished = true;
++            break;
++          default:
++            break;
++        }
+       }
+     }
+   }
+@@ -1181,10 +1227,12 @@
+   return element_animations_->ScrollOffsetForAnimation();
+ }
+ 
+-void KeyframeEffect::GenerateEvent(AnimationEvents* events,
+-                                   const KeyframeModel& keyframe_model,
+-                                   AnimationPlaybackEvent::Type type,
+-                                   base::TimeTicks monotonic_time) {
++void KeyframeEffect::GenerateEvent(
++    AnimationEvents* events,
++    std::vector<AnimationPlaybackEvent>& impl_only_events,
++    const KeyframeModel& keyframe_model,
++    AnimationPlaybackEvent::Type type,
++    base::TimeTicks monotonic_time) {
+   // An ungrouped model has been replaced by another model so avoid dispatching
+   // any events from it.
+   if (!events || keyframe_model.group() == KeyframeModel::kInvalidGroup) {
+@@ -1196,7 +1244,8 @@
+       KeyframeModel::ToCcKeyframeModel(&keyframe_model)->is_impl_only();
+ 
+   if (is_impl_only) {
+-    // For impl-only animations, create and dispatch the event directly.
++    // Queue impl-only events to be dispatched after iteration completes so
++    // delegates cannot mutate `keyframe_models()` mid-loop.
+     AnimationPlaybackEvent event(type,
+                                  {animation_->animation_timeline()->id(),
+                                   animation_->id(), keyframe_model.id()},
+@@ -1204,7 +1253,7 @@
+                                  keyframe_model.TargetProperty(),
+                                  monotonic_time);
+     event.is_impl_only = true;
+-    animation_->DispatchAndDelegateAnimationEvent(event);
++    impl_only_events.push_back(std::move(event));
+   } else {
+     // For non-impl-only animations, construct the event directly.
+     events->events().emplace_back(AnimationPlaybackEvent(
+@@ -1219,6 +1268,7 @@
+ 
+ void KeyframeEffect::GenerateTakeoverEventForScrollAnimation(
+     AnimationEvents* events,
++    std::vector<AnimationPlaybackEvent>& impl_only_events,
+     const KeyframeModel& keyframe_model,
+     base::TimeTicks monotonic_time) {
+   DCHECK_EQ(keyframe_model.TargetProperty(), TargetProperty::SCROLL_OFFSET);
+@@ -1242,7 +1292,7 @@
+           keyframe_model.curve());
+   takeover_event.curve = scroll_offset_animation_curve->Clone();
+ 
+-  // Create and dispatch the finished event.
++  // Queue the finished event to be dispatched after iteration completes.
+   AnimationPlaybackEvent finished_event(
+       AnimationPlaybackEvent::Type::kFinished,
+       {animation_->animation_timeline()->id(), animation_->id(),
+@@ -1250,7 +1300,20 @@
+       keyframe_model.group(), keyframe_model.TargetProperty(), monotonic_time);
+   // Notify the compositor that the animation is finished.
+   finished_event.is_impl_only = true;
+-  animation_->DispatchAndDelegateAnimationEvent(finished_event);
++  impl_only_events.push_back(std::move(finished_event));
++}
++
++void KeyframeEffect::DispatchImplOnlyEvents(
++    std::vector<AnimationPlaybackEvent>& impl_only_events) {
++  if (impl_only_events.empty()) {
++    return;
++  }
++  CHECK(!is_iterating_keyframe_models_);
++  std::vector<AnimationPlaybackEvent> events = std::move(impl_only_events);
++  impl_only_events.clear();
++  for (const auto& event : events) {
++    animation_->DispatchAndDelegateAnimationEvent(event);
++  }
+ }
+ 
+ }  // namespace cc
+diff --git a/cc/animation/keyframe_effect.h b/cc/animation/keyframe_effect.h
+index c9499691..ef59c846 100644
+--- a/cc/animation/keyframe_effect.h
++++ b/cc/animation/keyframe_effect.h
+@@ -197,21 +197,30 @@
+                                 int target_property_id);
+ 
+   void StartKeyframeModels(base::TimeTicks monotonic_time);
+-  void PromoteStartedKeyframeModels(AnimationEvents* events);
++  void PromoteStartedKeyframeModels(
++      AnimationEvents* events,
++      std::vector<AnimationPlaybackEvent>& impl_only_events);
+   void PurgeDeletedKeyframeModels();
+ 
+-  void MarkKeyframeModelsForDeletion(base::TimeTicks, AnimationEvents* events);
++  void MarkKeyframeModelsForDeletion(
++      base::TimeTicks,
++      AnimationEvents* events,
++      std::vector<AnimationPlaybackEvent>& impl_only_events);
+   void MarkFinishedKeyframeModels(base::TimeTicks monotonic_time);
+ 
+   std::optional<gfx::PointF> ScrollOffsetForAnimation() const;
+   void GenerateEvent(AnimationEvents* events,
++                     std::vector<AnimationPlaybackEvent>& impl_only_events,
+                      const KeyframeModel& keyframe_model,
+                      AnimationPlaybackEvent::Type type,
+                      base::TimeTicks monotonic_time);
+   void GenerateTakeoverEventForScrollAnimation(
+       AnimationEvents* events,
++      std::vector<AnimationPlaybackEvent>& impl_only_events,
+       const KeyframeModel& keyframe_model,
+       base::TimeTicks monotonic_time);
++  void DispatchImplOnlyEvents(
++      std::vector<AnimationPlaybackEvent>& impl_only_events);
+ 
+   raw_ptr<Animation> animation_;
+ 
+@@ -237,6 +246,7 @@
+   std::optional<base::TimeTicks> last_tick_time_;
+ 
+   bool needs_push_properties_;
++  bool is_iterating_keyframe_models_ = false;
+ };
+ 
+ }  // namespace cc
+diff --git a/cc/input/input_handler.cc b/cc/input/input_handler.cc
+index 66797eb..431b864 100644
+--- a/cc/input/input_handler.cc
++++ b/cc/input/input_handler.cc
+@@ -638,8 +638,9 @@
+   // If |scroll_node| exists, it, and not |CurrentlyScrollingNode()|, is the
+   // ScrollNode for which ScrollEnd is being invoked.
+   if (scroll_node && scroll_node != latched_node) {
+-    // This call to ScrollEnd marks the end of a snap animation on a ScrollNode
+-    // we are no longer latched to.
++    // This call to ScrollEnd marks the end of a scroll animation (e.g. a snap
++    // animation or concurrent smooth scroll) on a ScrollNode we are no longer
++    // latched to.
+     DCHECK(!should_snap);
+ 
+     InsertPendingScrollendContainer(scroll_node->element_id);
+@@ -685,7 +686,8 @@
+     // ScrollEnd event is deferred if a Snap is needed. This allows us to
+     // guarantee that snapping has been fully handled when the actual ScrollEnd
+     // event is delivered.
+-    if (should_snap && SnapAtScrollEnd(SnapReason::kGestureScrollEnd)) {
++    if (should_snap &&
++        SnapAtScrollEnd(*latched_node, SnapReason::kGestureScrollEnd)) {
+       deferred_scroll_ends_.insert(latched_node->element_id);
+       return result;
+     }
+@@ -1514,21 +1516,16 @@
+   bool was_animating_for_snap = IsAnimatingForSnap(finished_node->element_id);
+   ScrollNode* latched_node = CurrentlyScrollingNode();
+ 
+-  // The node that was animating might not be the currently scrolling node.
+-  // The only instance in which we expect that the animating node is not the
+-  // currently latched node is if this was a snap animation (during which we
+-  // de-latch from the animating node).
+-  DCHECK(finished_node == latched_node || was_animating_for_snap);
+-
+   // ScrollOffsetAnimationFinished is called in two cases:
+   //  1- smooth scrolling animation is over (IsAnimatingForSnap == false).
+   //  2- snap scroll animation is over (IsAnimatingForSnap == true).
+   //
+-  //  Only for case (1) we should check and run snap scroll animation if needed.
+-  // The end of a scroll offset animation means that the scrolling node is at
+-  // the target offset.
++  // Only for case (1) we should check and run snap scroll animation if needed.
++  // Multiple impl-only scroll animations may run concurrently on different
++  // scrollers, so `finished_node` may differ from `latched_node`; snapping and
++  // scroll-end handling must target `finished_node`.
+   if (was_animating_for_snap) {
+-    if (finished_node && finished_node->snap_container_data.has_value()) {
++    if (finished_node->snap_container_data.has_value()) {
+       TargetSnapAreaElementIds target_ids =
+           GetAnimatingSnapTargetsForElement(finished_node->element_id);
+       ActiveTree().SetTargetSnapAreaElementIds(finished_node->element_id,
+@@ -1536,24 +1533,22 @@
+       updated_snapped_elements_[finished_node->element_id] = target_ids;
+       SetNeedsCommit();
+     }
+-
+-    ClearAnimatingSnapTargetsForElement(finished_node->element_id);
+-    if (latched_node != finished_node) {
+-      // Finish the scroll for a non-latched scroll node.
+-      ScrollEnd(finished_node, false);
+-      return;
+-    }
+-  } else if (SnapAtScrollEnd(SnapReason::kScrollOffsetAnimationFinished)) {
++  } else if (SnapAtScrollEnd(*finished_node,
++                             SnapReason::kScrollOffsetAnimationFinished)) {
+     return;
+   }
+ 
+-  const ElementId target_element_id =
+-      finished_node ? finished_node->element_id : element_id;
+-  ClearAnimatingSnapTargetsForElement(target_element_id);
++  ClearAnimatingSnapTargetsForElement(finished_node->element_id);
++
++  if (finished_node != latched_node) {
++    // Finish the scroll for a non-latched scroll node.
++    ScrollEnd(finished_node, /*should_snap=*/false);
++    return;
++  }
+ 
+   // Call scrollEnd with the deferred scroll end state when the scroll animation
+   // completes after GSE arrival.
+-  if (deferred_scroll_ends_.contains(target_element_id)) {
++  if (deferred_scroll_ends_.contains(finished_node->element_id)) {
+     ScrollEnd(/*should_snap=*/false, std::nullopt);
+     return;
+   }
+@@ -2505,61 +2500,73 @@
+   return !has_precise_scroll_deltas;
+ }
+ 
+-bool InputHandler::SnapAtScrollEnd(SnapReason reason) {
+-  ScrollNode* scroll_node = CurrentlyScrollingNode();
+-  if (!scroll_node || !scroll_node->snap_container_data.has_value())
++bool InputHandler::SnapAtScrollEnd(ScrollNode& scroll_node, SnapReason reason) {
++  if (!scroll_node.snap_container_data.has_value()) {
+     return false;
++  }
+ 
+-  SnapContainerData& data = scroll_node->snap_container_data.value();
+-  gfx::PointF current_position = GetVisualScrollOffset(*scroll_node);
++  const bool is_latched = &scroll_node == CurrentlyScrollingNode();
++  SnapContainerData& data = scroll_node.snap_container_data.value();
++  gfx::PointF current_position = GetVisualScrollOffset(scroll_node);
+ 
+-  // You might think that if a scroll never received a scroll update we
+-  // could just drop the snap. However, if the GSB+GSE arrived while we were
+-  // mid-snap from a previous gesture, this would leave the scroller at a
+-  // non-snap-point.
+-  DCHECK(last_scroll_update_state_ || last_scroll_begin_state_);
+-  ScrollState& last_scroll_state = last_scroll_update_state_
+-                                       ? *last_scroll_update_state_
+-                                       : *last_scroll_begin_state_;
++  std::unique_ptr<SnapSelectionStrategy> non_latched_snap_strategy;
++  const SnapSelectionStrategy* strategy = nullptr;
++  if (is_latched) {
++    // You might think that if a scroll never received a scroll update we
++    // could just drop the snap. However, if the GSB+GSE arrived while we were
++    // mid-snap from a previous gesture, this would leave the scroller at a
++    // non-snap-point.
++    DCHECK(last_scroll_update_state_ || last_scroll_begin_state_);
++    ScrollState& last_scroll_state = last_scroll_update_state_
++                                         ? *last_scroll_update_state_
++                                         : *last_scroll_begin_state_;
+ 
+-  if (!snap_strategy_ || last_scroll_state.is_in_inertial_phase()) {
+-    // If this was a fling, SnapFlingController would not have had the
+-    // correct final scroll position with which to create the snap
+-    // strategy.
+-    snap_strategy_ =
+-        CreateSnapStrategy(last_scroll_state, current_position, reason);
++    if (!snap_strategy_ || last_scroll_state.is_in_inertial_phase()) {
++      // If this was a fling, SnapFlingController would not have had the
++      // correct final scroll position with which to create the snap
++      // strategy.
++      snap_strategy_ =
++          CreateSnapStrategy(last_scroll_state, current_position, reason);
++    }
++    strategy = snap_strategy_.get();
++  } else {
++    // `snap_strategy_` and `last_scroll_*_state_` belong to the currently
++    // latched scroller, so snap a non-latched scroller from its resting offset.
++    non_latched_snap_strategy = SnapSelectionStrategy::CreateForEndPosition(
++        current_position, /*scrolled_x=*/true, /*scrolled_y=*/true);
++    strategy = non_latched_snap_strategy.get();
+   }
+ 
+   double snapport_height_adjustment =
+-      scroll_node->scrolls_outer_viewport
++      scroll_node.scrolls_outer_viewport
+           ? PredictViewportBoundsDelta(gfx::Vector2dF())
+           : 0;
+   SnapPositionData snap = data.FindSnapPositionWithViewportAdjustment(
+-      *snap_strategy_, snapport_height_adjustment);
++      *strategy, snapport_height_adjustment);
+   if (snap.type == SnapPositionData::Type::kNone) {
+     // Ensure we retain the ids of any element we were previously snapped to and
+     // are still snapped to in case of scrolls in an axis where no snapping
+     // happens.
+-    if (reason == SnapReason::kScrollOffsetAnimationFinished) {
+-      EnsureSnapAnimationData(CurrentlyScrollingNode()->element_id);
+-      SetAnimatingSnapTargetsForElement(CurrentlyScrollingNode()->element_id,
++    if (is_latched && reason == SnapReason::kScrollOffsetAnimationFinished) {
++      EnsureSnapAnimationData(scroll_node.element_id);
++      SetAnimatingSnapTargetsForElement(scroll_node.element_id,
+                                         snap.target_element_ids);
+     } else if (ActiveTree().SetTargetSnapAreaElementIds(
+-                   scroll_node->element_id, snap.target_element_ids)) {
+-      updated_snapped_elements_[scroll_node->element_id] =
++                   scroll_node.element_id, snap.target_element_ids)) {
++      updated_snapped_elements_[scroll_node.element_id] =
+           snap.target_element_ids;
+     }
+     return false;
+   }
+ 
+   // TODO(bokan): Why only on the viewport?
+-  if (GetViewport().ShouldScroll(*scroll_node)) {
+-    compositor_delegate_->WillScrollContent(scroll_node->element_id);
++  if (GetViewport().ShouldScroll(scroll_node)) {
++    compositor_delegate_->WillScrollContent(scroll_node.element_id);
+   }
+ 
+   gfx::Vector2dF delta = snap.position - current_position;
+   bool did_animate = false;
+-  if (scroll_node->scrolls_outer_viewport) {
++  if (scroll_node.scrolls_outer_viewport) {
+     gfx::Vector2dF scaled_delta(delta);
+     scaled_delta.Scale(compositor_delegate_->PageScaleFactor());
+     auto result = GetViewport().ScrollAnimated(scaled_delta, base::TimeDelta());
+@@ -2568,9 +2575,9 @@
+     SetViewportConsumedDelta(result);
+   } else {
+     did_animate = compositor_delegate_->ScrollAnimationCreate(
+-        *scroll_node, delta, base::TimeDelta());
++        scroll_node, delta, base::TimeDelta());
+   }
+-  DCHECK(!IsAnimatingForSnap(CurrentlyScrollingNode()->element_id));
++  DCHECK(!IsAnimatingForSnap(scroll_node.element_id));
+   if (did_animate) {
+     // Forget the scroll container that is currently
+     // latched so that any scroll gesture that occurs during the snap
+@@ -2581,21 +2588,19 @@
+     // ScrollUpdates (https://crbug.com/504284803). This happens when a smooth
+     // scroll animation finishes before the gesture's scroll-end, e.g. a wheel
+     // tick's smooth animation completes while the user keeps scrolling.
+-    bool gesture_ended =
+-        reason == SnapReason::kGestureScrollEnd ||
+-        deferred_scroll_ends_.contains(scroll_node->element_id);
+-    if (gesture_ended) {
++    bool gesture_ended = reason == SnapReason::kGestureScrollEnd ||
++                         deferred_scroll_ends_.contains(scroll_node.element_id);
++    if (is_latched && gesture_ended) {
+       ClearCurrentlyScrollingNode();
+     }
+ 
+-    EnsureSnapAnimationData(scroll_node->element_id);
++    EnsureSnapAnimationData(scroll_node.element_id);
+     // The updated snap target will be set when the animation is completed.
+-    SetAnimatingSnapTargetsForElement(scroll_node->element_id,
++    SetAnimatingSnapTargetsForElement(scroll_node.element_id,
+                                       snap.target_element_ids);
+   } else if (ActiveTree().SetTargetSnapAreaElementIds(
+-                 scroll_node->element_id, snap.target_element_ids)) {
+-    updated_snapped_elements_[scroll_node->element_id] =
+-        snap.target_element_ids;
++                 scroll_node.element_id, snap.target_element_ids)) {
++    updated_snapped_elements_[scroll_node.element_id] = snap.target_element_ids;
+     SetNeedsCommit();
+   }
+   return did_animate;
+diff --git a/cc/input/input_handler.h b/cc/input/input_handler.h
+index 86bb8ec..962f271 100644
+--- a/cc/input/input_handler.h
++++ b/cc/input/input_handler.h
+@@ -651,8 +651,8 @@
+   enum class SnapReason { kGestureScrollEnd, kScrollOffsetAnimationFinished };
+ 
+   // Creates an animation curve and returns true if we need to update the
+-  // scroll position to a snap point. Otherwise returns false.
+-  bool SnapAtScrollEnd(SnapReason reason);
++  // scroll position of `scroll_node` to a snap point. Otherwise returns false.
++  bool SnapAtScrollEnd(ScrollNode& scroll_node, SnapReason reason);
+ 
+   // `layer` is returned from a regular hit test, and
+   // `first_scrollable_or_opaque_to_hit_test_layer` is the first scroller,
 diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
 index 2f40e8f..65ef964c 100644
 --- a/chrome/browser/about_flags.cc
@@ -591,7 +1370,7 @@ index 1b4b3ac..d03aa922 100644
      if (this.preloadStartTime_ !== null) {
        return;
 diff --git a/chrome/browser/resources/omnibox_everywhere/composebox.html.ts b/chrome/browser/resources/omnibox_everywhere/composebox.html.ts
-index 9fbf47d..cd9d725e 100644
+index 9fbf47d..4271524 100644
 --- a/chrome/browser/resources/omnibox_everywhere/composebox.html.ts
 +++ b/chrome/browser/resources/omnibox_everywhere/composebox.html.ts
 @@ -92,22 +92,74 @@
@@ -685,11 +1464,49 @@ index 9fbf47d..cd9d725e 100644
                ` : ''}
                ${this.inToolMode ? html`
                  <cr-composebox-tool-chip exportparts="tool-chip-label"
+@@ -137,6 +189,37 @@
+                   @click="${this.onLensSearchClick_}"
+                   title="${this.i18n('lensSearchButtonLabel')}">
+               </button>
++              ${this.omniboxEverywhereUnboundedEnabled ? html`
++                <cr-action-menu id="screenshotMenu" role-description="menu"
++                    @close="${this.onScreenshotMenuClose_}">
++                  <div class="menu-title">
++                    ${this.i18n('shareScreenshotLabel')}
++                  </div>
++                  <button id="screenshotFullscreen" class="dropdown-item"
++                      role="menuitem"
++                      ?disabled="${!this.isScreenshotCommandEnabled_()}"
++                      @click="${this.onScreenshotEntireScreenClick_}">
++                    <span class="icon entire-screen"></span>
++                    <span>
++                      ${this.i18n('screenshotEntireScreenLabel')}
++                    </span>
++                  </button>
++                  <button id="screenshotWindow" class="dropdown-item"
++                      role="menuitem"
++                      ?disabled="${!this.isScreenshotCommandEnabled_()}"
++                      @click="${this.onScreenshotWindowClick_}">
++                    <span class="icon window"></span>
++                    <span>${this.i18n('screenshotWindowLabel')}</span>
++                  </button>
++                  <button id="screenshotRegion" class="dropdown-item"
++                      role="menuitem"
++                      ?disabled="${!this.isScreenshotCommandEnabled_()}"
++                      @click="${this.onScreenshotRegionClick_}">
++                    <span class="icon region"></span>
++                    <span>${this.i18n('screenshotRegionLabel')}</span>
++                  </button>
++                </cr-action-menu>
++              ` : ''}
+             </div>
+             ${this.shouldShowSubmitButton() ? html`
+               <cr-composebox-submit
 diff --git a/chrome/browser/resources/omnibox_everywhere/composebox.ts b/chrome/browser/resources/omnibox_everywhere/composebox.ts
-index ca12a406..1c958b20 100644
+index ca12a406..5665981 100644
 --- a/chrome/browser/resources/omnibox_everywhere/composebox.ts
 +++ b/chrome/browser/resources/omnibox_everywhere/composebox.ts
-@@ -6,6 +6,7 @@
+@@ -6,11 +6,13 @@
  import '//resources/cr_components/composebox/composebox_file_inputs.js';
  import '//resources/cr_components/composebox/composebox_input.js';
  import '//resources/cr_components/composebox/composebox_tool_chip.js';
@@ -697,7 +1514,13 @@ index ca12a406..1c958b20 100644
  import '//resources/cr_components/composebox/contextual_entrypoint_button.js';
  import '//resources/cr_components/composebox/composebox_submit.js';
  import '//resources/cr_components/composebox/error_scrim.js';
-@@ -20,6 +21,7 @@
+ import '//resources/cr_components/composebox/file_carousel.js';
+ import '//resources/cr_components/search/animated_glow.js';
++import '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
+ 
+ import type {ComposeboxFile} from '//resources/cr_components/composebox/common.js';
+ import {getLoadTimeBoolean, SubmitButtonIconType} from '//resources/cr_components/composebox/common.js';
+@@ -20,14 +22,17 @@
  import type {ComposeboxInputElement} from '//resources/cr_components/composebox/composebox_input.js';
  import {ComposeboxEmbedderMixin} from '//resources/cr_components/composebox/composebox_mixin.js';
  import {ComposeboxProxyImpl} from '//resources/cr_components/composebox/composebox_proxy.js';
@@ -705,7 +1528,18 @@ index ca12a406..1c958b20 100644
  import type {ContextualEntrypointButtonElement} from '//resources/cr_components/composebox/contextual_entrypoint_button.js';
  import {HelpBubbleMixinLit} from '//resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
  import {GlowAnimationState} from '//resources/cr_components/search/constants.js';
-@@ -88,12 +90,15 @@
++import {AnchorAlignment} from '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
++import type {CrActionMenuElement} from '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
+ import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
+ import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
+ import type {AutocompleteResult, PageCallbackRouter as SearchboxPageCallbackRouter, PageHandlerRemote as SearchboxPageHandlerRemote, SelectedFileInfo} from '//resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
+ import type {ContextUploadErrorType} from '//resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
+-import {ContextUploadStatus, ToolMode} from '//resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
++import {ContextUploadStatus, InputType, ToolMode} from '//resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
+ import type {UnguessableToken} from '//resources/mojo/mojo/public/mojom/base/unguessable_token.mojom-webui.js';
+ 
+ import {getCss} from './composebox.css.js';
+@@ -88,12 +93,15 @@
          attribute: 'is-active',
        },
        isLensHelpBubbleShowing: {type: Boolean},
@@ -721,7 +1555,91 @@ index ca12a406..1c958b20 100644
  
    /**
     * Entrypoint name used by SearchAnimatedGlowElement and
-@@ -162,7 +167,15 @@
+@@ -125,31 +133,81 @@
+   }
+ 
+   private wasScreenshotMenuOpenOnPointerDown_: boolean = false;
++  private screenshotPointerupAbortController_: AbortController|null = null;
++  private screenshotPointerupTimeoutId_: number|null = null;
++
++  private clearScreenshotPointerupListener_() {
++    this.screenshotPointerupAbortController_?.abort();
++    this.screenshotPointerupAbortController_ = null;
++    if (this.screenshotPointerupTimeoutId_ !== null) {
++      clearTimeout(this.screenshotPointerupTimeoutId_);
++      this.screenshotPointerupTimeoutId_ = null;
++    }
++  }
+ 
+   protected onLensSearchPointerdown_(e: PointerEvent) {
+     if (e.button !== 0) {
+       return;
+     }
++    this.clearScreenshotPointerupListener_();
+     this.wasScreenshotMenuOpenOnPointerDown_ = this.isScreenshotMenuOpen;
++    if (this.wasScreenshotMenuOpenOnPointerDown_) {
++      this.screenshotPointerupAbortController_ = new AbortController();
++      window.addEventListener('pointerup', () => {
++        this.screenshotPointerupTimeoutId_ = setTimeout(() => {
++          this.screenshotPointerupTimeoutId_ = null;
++          this.wasScreenshotMenuOpenOnPointerDown_ = false;
++        }, 0);
++      }, {once: true, signal: this.screenshotPointerupAbortController_.signal});
++    }
+   }
+ 
+   protected onLensSearchPointercancel_() {
++    this.clearScreenshotPointerupListener_();
+     this.wasScreenshotMenuOpenOnPointerDown_ = false;
+   }
+ 
+-  protected onLensSearchClick_(e: Event) {
++  protected async onLensSearchClick_(e: Event) {
++    this.clearScreenshotPointerupListener_();
+     const wasOpen =
+         this.wasScreenshotMenuOpenOnPointerDown_ || this.isScreenshotMenuOpen;
+     this.wasScreenshotMenuOpenOnPointerDown_ = false;
+     if (wasOpen) {
++      if (this.omniboxEverywhereUnboundedEnabled) {
++        this.getScreenshotMenu_()?.close();
++      }
+       this.isScreenshotMenuOpen = false;
++      this.showDropdown = this.computeShowDropdown();
+       return;
+     }
+     this.notifyHelpBubbleAnchorActivated(
+         'kOmniboxEverywhereLensButtonElementId');
+     this.hideHelpBubble('kOmniboxEverywhereLensButtonElementId');
+-    this.isScreenshotMenuOpen = true;
+     const anchor = e.currentTarget as HTMLElement;
++    if (this.omniboxEverywhereUnboundedEnabled) {
++      const menu = this.getScreenshotMenu_();
++      if (!menu) {
++        return;
++      }
++      this.isScreenshotMenuOpen = true;
++      this.showDropdown = this.computeShowDropdown();
++      const isUnbounded = await menu.setUnbounded();
++      await this.updateComplete;
++      if (!this.isConnected || !anchor.isConnected ||
++          !this.omniboxEverywhereUnboundedEnabled ||
++          !this.isScreenshotMenuOpen || menu.open) {
++        return;
++      }
++      if (isUnbounded) {
++        menu.showAt(anchor, {
++          anchorAlignmentX: AnchorAlignment.AFTER_START,
++          anchorAlignmentY: AnchorAlignment.AFTER_END,
++          noOffset: true,
++        });
++        return;
++      }
++    }
++    this.isScreenshotMenuOpen = true;
+     const rect = anchor.getBoundingClientRect();
+     this.searchboxHandler_.showScreenshotMenu({
+       x: Math.round(rect.left),
+@@ -162,7 +220,15 @@
    protected onContextMenuEntrypointClick_(e?: CustomEvent<{
      anchorRect?: {x: number, y: number, width: number, height: number},
    }>) {
@@ -737,7 +1655,50 @@ index ca12a406..1c958b20 100644
      const rect = e?.detail?.anchorRect ||
          this.getContextEntrypointElement()?.getBoundingClientRect();
      if (rect) {
-@@ -181,6 +194,16 @@
+@@ -174,6 +240,42 @@
+       });
+     }
+   }
++
++  protected onScreenshotMenuClose_() {
++    this.isScreenshotMenuOpen = false;
++    this.showDropdown = this.computeShowDropdown();
++  }
++
++  protected onScreenshotEntireScreenClick_() {
++    this.getScreenshotMenu_()?.close();
++    this.searchboxHandler_.startScreenshare(/*preferEntireScreen=*/ true);
++  }
++
++  protected onScreenshotWindowClick_() {
++    this.getScreenshotMenu_()?.close();
++    this.searchboxHandler_.startScreenshare(/*preferEntireScreen=*/ false);
++  }
++
++  protected onScreenshotRegionClick_() {
++    this.getScreenshotMenu_()?.close();
++    this.searchboxHandler_.captureRegionScreenshot();
++  }
++
++  protected isScreenshotCommandEnabled_(): boolean {
++    if (this.inputState?.disabledInputTypes.includes(InputType.kLensImage)) {
++      return false;
++    }
++    if (this.inputState && this.inputState.maxTotalInputs > 0) {
++      return this.attachedContext.size < this.inputState.maxTotalInputs;
++    }
++    return this.attachedContext.size < this.maxFileCount;
++  }
++
++  private getScreenshotMenu_(): CrActionMenuElement|null {
++    return this.shadowRoot?.querySelector<CrActionMenuElement>(
++               '#screenshotMenu') ||
++        null;
++  }
+   private webuiOmniboxSimplificationEnabled_: boolean =
+       getLoadTimeBoolean('webuiOmniboxSimplificationEnabled', false);
+   private pageHandler_: PageHandlerRemote;
+@@ -181,6 +283,18 @@
    private searchboxHandler_: SearchboxPageHandlerRemote;
    private glowAnimationRafId_: number|null = null;
    private glowAnimationTimeoutId_: number|null = null;
@@ -748,13 +1709,15 @@ index ca12a406..1c958b20 100644
 +       null)
 +          ?.closeMenu?.();
 +      this.isContextMenuOpen = false;
++      this.getScreenshotMenu_()?.close();
++      this.isScreenshotMenuOpen = false;
 +      this.showDropdown = this.computeShowDropdown();
 +    }
 +  };
  
    constructor() {
      super();
-@@ -192,6 +215,7 @@
+@@ -192,6 +306,7 @@
  
    override connectedCallback() {
      super.connectedCallback();
@@ -762,22 +1725,25 @@ index ca12a406..1c958b20 100644
      if (!this.isPendingContextUpload) {
        this.playGlowAnimation();
        this.refreshTabSuggestions(/*forceRefresh=*/ true);
-@@ -210,6 +234,14 @@
+@@ -210,6 +325,17 @@
  
    override disconnectedCallback() {
      super.disconnectedCallback();
++    this.clearScreenshotPointerupListener_();
 +    document.removeEventListener('visibilitychange', this.onVisibilityChange_);
 +    if (this.omniboxEverywhereUnboundedEnabled) {
 +      (this.getContextEntrypointElement() as
 +           ContextualEntrypointAndMenuElement |
 +       null)
 +          ?.closeMenu?.();
++      this.getScreenshotMenu_()?.close(/*unboundedAlreadyDismissed=*/ true);
 +    }
 +    this.isContextMenuOpen = false;
++    this.isScreenshotMenuOpen = false;
      this.cancelGlowAnimation_();
    }
  
-@@ -282,9 +314,10 @@
+@@ -282,9 +408,10 @@
      return this.searchboxHandler_;
    }
  
@@ -791,7 +1757,17 @@ index ca12a406..1c958b20 100644
                 '#contextEntrypoint') ||
          null;
    }
-@@ -344,6 +377,7 @@
+@@ -304,7 +431,8 @@
+     if (this.isPendingContextUpload) {
+       return false;
+     }
+-    return this.isContextMenuOpen || super.computeShowDropdown();
++    return this.isContextMenuOpen || this.isScreenshotMenuOpen ||
++        super.computeShowDropdown();
+   }
+ 
+   override onAutocompleteResultChanged(result: AutocompleteResult) {
+@@ -344,6 +472,7 @@
    }
  
    override onContextMenuOpened() {
@@ -799,7 +1775,7 @@ index ca12a406..1c958b20 100644
      super.onContextMenuOpened();
      this.showDropdown = this.computeShowDropdown();
    }
-@@ -361,11 +395,19 @@
+@@ -361,11 +490,19 @@
    }
  
    override async keepMenuOpenForMultiSelection(): Promise<void> {
@@ -822,7 +1798,7 @@ index ca12a406..1c958b20 100644
          !this.showFileCarousel) {
        return false;
 diff --git a/chrome/browser/resources/omnibox_everywhere/omnibox.css b/chrome/browser/resources/omnibox_everywhere/omnibox.css
-index a25fe587..3c9e49d 100644
+index a25fe587..bd7dbc4 100644
 --- a/chrome/browser/resources/omnibox_everywhere/omnibox.css
 +++ b/chrome/browser/resources/omnibox_everywhere/omnibox.css
 @@ -542,7 +542,8 @@
@@ -881,7 +1857,7 @@ index a25fe587..3c9e49d 100644
    height: var(--cr-searchbox-height, 44px);
    overflow: hidden;
    padding-block: 10px;
-@@ -586,19 +594,22 @@
+@@ -586,19 +594,25 @@
    white-space: nowrap;
  }
  
@@ -897,46 +1873,49 @@ index a25fe587..3c9e49d 100644
  
  /* Pill-only; a focused button stays so ArrowDown on it doesn't drop focus. */
 -:host(:is([dropdown-is-visible], [has-user-input]))
-+:host(:is([dropdown-is-visible], [has-user-input], [is-context-menu-open]))
++:host(:is(
++    [dropdown-is-visible],
++    [has-user-input],
++    [is-context-menu-open]))
      .searchbox-icon-button-container.overflow:not(:focus-within) {
    display: none;
  }
  
 -:host(:not([dropdown-is-visible]):not([has-user-input])) #bottomControls {
 +:host(:not([dropdown-is-visible]):not([has-user-input]):not(
-+    [is-context-menu-open])) #bottomControls {
++    [is-context-menu-open]):not([is-screenshot-menu-open])) #bottomControls {
    inset-inline-end: 48px;
    padding: 0;
    position: absolute;
-@@ -606,12 +617,14 @@
+@@ -606,12 +620,14 @@
    width: auto;
  }
  
 -:host(:not([dropdown-is-visible]):not([has-user-input]))
 +:host(:not([dropdown-is-visible]):not([has-user-input]):not(
-+    [is-context-menu-open]))
++    [is-context-menu-open]):not([is-screenshot-menu-open]))
      #inputWrapper:has(#profileIcon[is-enterprise-profile]) #bottomControls {
    inset-inline-end: calc(48px + var(--enterprise-profile-clearance));
  }
  
 -:host(:not([dropdown-is-visible]):not([has-user-input]))
 +:host(:not([dropdown-is-visible]):not([has-user-input]):not(
-+    [is-context-menu-open]))
++    [is-context-menu-open]):not([is-screenshot-menu-open]))
      #bottomControls .searchbox-icon-button-container {
    height: 28px;
    width: 28px;
-@@ -634,7 +647,8 @@
+@@ -634,7 +650,8 @@
  
  @media (prefers-reduced-motion: reduce) {
    :host,
 -  :host(:not([dropdown-is-visible]):not([has-user-input])) #inputWrapper {
 +  :host(:not([dropdown-is-visible]):not([has-user-input]):not(
-+      [is-context-menu-open])) #inputWrapper {
++      [is-context-menu-open]):not([is-screenshot-menu-open])) #inputWrapper {
      --loomnibox-animation-duration: 0ms;
    }
  }
 diff --git a/chrome/browser/resources/omnibox_everywhere/omnibox.html.ts b/chrome/browser/resources/omnibox_everywhere/omnibox.html.ts
-index 0869227..7e9c00f 100644
+index 0869227..504738e 100644
 --- a/chrome/browser/resources/omnibox_everywhere/omnibox.html.ts
 +++ b/chrome/browser/resources/omnibox_everywhere/omnibox.html.ts
 @@ -69,16 +69,53 @@
@@ -1002,16 +1981,53 @@ index 0869227..7e9c00f 100644
            </div>
          </cr-composebox-file-inputs>
        </div>
+@@ -109,6 +146,35 @@
+               @click="${this.onLensSearchClick_}"
+               title="${this.i18n('lensSearchButtonLabel')}">
+           </button>
++          ${this.omniboxEverywhereUnboundedEnabled ? html`
++            <cr-action-menu id="screenshotMenu" role-description="menu"
++                @close="${this.onScreenshotMenuClose_}">
++              <div class="menu-title">
++                ${this.i18n('shareScreenshotLabel')}
++              </div>
++              <button id="screenshotFullscreen" class="dropdown-item"
++                  role="menuitem"
++                  ?disabled="${!this.isScreenshotCommandEnabled_()}"
++                  @click="${this.onScreenshotEntireScreenClick_}">
++                <span class="icon entire-screen"></span>
++                <span>${this.i18n('screenshotEntireScreenLabel')}</span>
++              </button>
++              <button id="screenshotWindow" class="dropdown-item"
++                  role="menuitem"
++                  ?disabled="${!this.isScreenshotCommandEnabled_()}"
++                  @click="${this.onScreenshotWindowClick_}">
++                <span class="icon window"></span>
++                <span>${this.i18n('screenshotWindowLabel')}</span>
++              </button>
++              <button id="screenshotRegion" class="dropdown-item"
++                  role="menuitem"
++                  ?disabled="${!this.isScreenshotCommandEnabled_()}"
++                  @click="${this.onScreenshotRegionClick_}">
++                <span class="icon region"></span>
++                <span>${this.i18n('screenshotRegionLabel')}</span>
++              </button>
++            </cr-action-menu>
++          ` : ''}
+         </div>
+       ` : ''}
+       <div
 diff --git a/chrome/browser/resources/omnibox_everywhere/omnibox.ts b/chrome/browser/resources/omnibox_everywhere/omnibox.ts
-index 5cc17e0..52b6dc0 100644
+index 5cc17e0..b8abbdf 100644
 --- a/chrome/browser/resources/omnibox_everywhere/omnibox.ts
 +++ b/chrome/browser/resources/omnibox_everywhere/omnibox.ts
-@@ -7,11 +7,13 @@
+@@ -7,11 +7,14 @@
  import '//resources/cr_components/searchbox/searchbox_compose_button.js';
  import '//resources/cr_components/search/animated_glow.js';
  import '//resources/cr_components/composebox/composebox_file_inputs.js';
 +import '//resources/cr_components/composebox/contextual_entrypoint_and_menu.js';
  import '//resources/cr_components/composebox/contextual_entrypoint_button.js';
++import '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
  import './profile_icon.js';
  
 -import {recordContextAdditionMethod} from '//resources/cr_components/composebox/common.js';
@@ -1022,22 +2038,32 @@ index 5cc17e0..52b6dc0 100644
  import {HelpBubbleMixinLit} from '//resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
  import {ComposeboxContextAddedMethod, GlowAnimationState} from '//resources/cr_components/search/constants.js';
  import {DragAndDropHandler} from '//resources/cr_components/search/drag_drop_handler.js';
-@@ -31,11 +33,12 @@
+@@ -24,6 +27,8 @@
+ import type {SearchboxMixinInterface} from '//resources/cr_components/searchbox/searchbox_mixin.js';
+ import {SearchboxMixin} from '//resources/cr_components/searchbox/searchbox_mixin.js';
+ import {SearchboxSelectionMixin} from '//resources/cr_components/searchbox/searchbox_selection_mixin.js';
++import {AnchorAlignment} from '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
++import type {CrActionMenuElement} from '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
+ import {I18nMixinLit} from '//resources/cr_elements/i18n_mixin_lit.js';
+ import {WebUiListenerMixinLit} from '//resources/cr_elements/web_ui_listener_mixin_lit.js';
+ import {assert, assertNotReachedCase} from '//resources/js/assert.js';
+@@ -31,11 +36,12 @@
  import {loadTimeData} from '//resources/js/load_time_data.js';
  import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
  import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 -import {SelectionLineState} from '//resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
 -import type {AutocompleteMatch, AutocompleteResult, DriveUploadError, OmniboxPopupSelection, PageCallbackRouter, PageHandlerInterface, SearchEngineInfo, SelectionDirection, SelectionStep} from '//resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
+-import {ModelMode, ToolMode} from '//resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
 +import {DriveDisclaimerStatus, SelectionLineState, TabAttachmentSource} from '//resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
 +import type {AutocompleteMatch, AutocompleteResult, DriveUploadError, OmniboxPopupSelection, PageCallbackRouter, PageHandlerInterface, SearchEngineInfo, SelectionDirection, SelectionStep, TabInfo} from '//resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
- import {ModelMode, ToolMode} from '//resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
++import {InputType, ModelMode, ToolMode} from '//resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
  import type {InputState} from '//resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
  import {MenuSourceType} from '//resources/mojo/ui/base/mojom/menu_source_type.mojom-webui.js';
 +import type {Url} from '//resources/mojo/url/mojom/url.mojom-webui.js';
  
  import {getCss} from './omnibox.css.js';
  import {getHtml} from './omnibox.html.js';
-@@ -80,6 +83,16 @@
+@@ -80,6 +86,16 @@
    }
  
    override openContextMenu(): void {
@@ -1054,7 +2080,15 @@ index 5cc17e0..52b6dc0 100644
      this.onContextMenuEntrypointClick_();
    }
  
-@@ -176,12 +189,22 @@
+@@ -155,6 +171,7 @@
+       isScreenshotMenuOpen: {
+         type: Boolean,
+         reflect: true,
++        attribute: 'is-screenshot-menu-open',
+       },
+       isContextMenuOpen: {
+         type: Boolean,
+@@ -176,12 +193,22 @@
          attribute: 'is-lens-help-bubble-showing',
        },
        showLensPlaceholder_: {type: Boolean},
@@ -1077,7 +2111,7 @@ index 5cc17e0..52b6dc0 100644
    private readonly lensPlaceholderText_: string =
        this.i18n('searchBoxHintLens', '');
    override accessor multiLineEnabled: boolean =
-@@ -232,9 +255,16 @@
+@@ -232,9 +259,18 @@
    private pageHandler_: PageHandlerInterface;
    private callbackRouter_: PageCallbackRouter;
    private autocompleteResultChangedListenerId_: number|null = null;
@@ -1089,12 +2123,14 @@ index 5cc17e0..52b6dc0 100644
 +    if (document.hidden && this.omniboxEverywhereUnboundedEnabled) {
 +      this.getContextEntrypoint_()?.closeMenu();
 +      this.isContextMenuOpen = false;
++      this.getScreenshotMenu_()?.close();
++      this.isScreenshotMenuOpen = false;
 +    }
 +  };
    private placeholderCycler_: PlaceholderTextCycler|null = null;
    private currentCyclerTextsKey_: string = '';
    private currentCyclerInputEl_: HTMLInputElement|HTMLTextAreaElement|null =
-@@ -279,6 +309,7 @@
+@@ -279,6 +315,7 @@
    override connectedCallback() {
      super.connectedCallback();
      this.updateDarkMode_();
@@ -1102,7 +2138,7 @@ index 5cc17e0..52b6dc0 100644
      this.eventTracker_.add(
          this.darkModeMediaQuery_, 'change', () => this.updateDarkMode_());
      this.eventTracker_.add(
-@@ -286,6 +317,16 @@
+@@ -286,6 +323,16 @@
      this.autocompleteResultChangedListenerId_ =
          this.callbackRouter_.autocompleteResultChanged.addListener(
              this.onAutocompleteResultChanged.bind(this));
@@ -1119,15 +2155,18 @@ index 5cc17e0..52b6dc0 100644
      this.inputStateListenerId_ =
          this.callbackRouter_.onInputStateChanged.addListener(
              (inputState: InputState) => {
-@@ -308,12 +349,21 @@
+@@ -308,12 +355,24 @@
  
    override disconnectedCallback() {
      super.disconnectedCallback();
++    this.clearScreenshotPointerupListener_();
 +    document.removeEventListener('visibilitychange', this.onVisibilityChange_);
 +    if (this.omniboxEverywhereUnboundedEnabled) {
 +      this.getContextEntrypoint_()?.closeMenu();
++      this.getScreenshotMenu_()?.close(/*unboundedAlreadyDismissed=*/ true);
 +    }
 +    this.isContextMenuOpen = false;
++    this.isScreenshotMenuOpen = false;
      this.eventTracker_.removeAll();
      if (this.autocompleteResultChangedListenerId_ !== null) {
        this.callbackRouter_.removeListener(
@@ -1141,7 +2180,127 @@ index 5cc17e0..52b6dc0 100644
      if (this.inputStateListenerId_ !== null) {
        this.callbackRouter_.removeListener(this.inputStateListenerId_);
        this.inputStateListenerId_ = null;
-@@ -794,6 +844,16 @@
+@@ -712,32 +771,81 @@
+   }
+ 
+   private wasScreenshotMenuOpenOnPointerDown_: boolean = false;
++  private screenshotPointerupAbortController_: AbortController|null = null;
++  private screenshotPointerupTimeoutId_: number|null = null;
++
++  private clearScreenshotPointerupListener_() {
++    this.screenshotPointerupAbortController_?.abort();
++    this.screenshotPointerupAbortController_ = null;
++    if (this.screenshotPointerupTimeoutId_ !== null) {
++      clearTimeout(this.screenshotPointerupTimeoutId_);
++      this.screenshotPointerupTimeoutId_ = null;
++    }
++  }
+ 
+   protected onLensSearchPointerdown_(e: PointerEvent) {
+     if (e.button !== 0) {
+       return;
+     }
++    this.clearScreenshotPointerupListener_();
+     this.wasScreenshotMenuOpenOnPointerDown_ = this.isScreenshotMenuOpen;
++    if (this.wasScreenshotMenuOpenOnPointerDown_) {
++      this.screenshotPointerupAbortController_ = new AbortController();
++      window.addEventListener('pointerup', () => {
++        this.screenshotPointerupTimeoutId_ = setTimeout(() => {
++          this.screenshotPointerupTimeoutId_ = null;
++          this.wasScreenshotMenuOpenOnPointerDown_ = false;
++        }, 0);
++      }, {once: true, signal: this.screenshotPointerupAbortController_.signal});
++    }
+   }
+ 
+   protected onLensSearchPointercancel_() {
++    this.clearScreenshotPointerupListener_();
+     this.wasScreenshotMenuOpenOnPointerDown_ = false;
+   }
+ 
+-  protected onLensSearchClick_(e: Event) {
++  protected async onLensSearchClick_(e: Event) {
++    this.clearScreenshotPointerupListener_();
+     const wasOpen =
+         this.wasScreenshotMenuOpenOnPointerDown_ || this.isScreenshotMenuOpen;
+     this.wasScreenshotMenuOpenOnPointerDown_ = false;
+     if (wasOpen) {
++      if (this.omniboxEverywhereUnboundedEnabled) {
++        this.getScreenshotMenu_()?.close();
++      }
+       this.isScreenshotMenuOpen = false;
+       return;
+     }
+     this.notifyHelpBubbleAnchorActivated(
+         'kOmniboxEverywhereLensButtonElementId');
+     this.hideHelpBubble('kOmniboxEverywhereLensButtonElementId');
++    const anchor = e.currentTarget as HTMLElement;
++    if (this.omniboxEverywhereUnboundedEnabled) {
++      const menu = this.getScreenshotMenu_();
++      if (!menu) {
++        return;
++      }
++      this.isScreenshotMenuOpen = true;
++      this.finishAnimations_();
++      const isUnbounded = await menu.setUnbounded();
++      await this.updateComplete;
++      if (!this.isConnected || !anchor.isConnected ||
++          !this.omniboxEverywhereUnboundedEnabled ||
++          !this.isScreenshotMenuOpen || menu.open) {
++        return;
++      }
++      if (isUnbounded) {
++        menu.showAt(anchor, {
++          anchorAlignmentX: AnchorAlignment.AFTER_START,
++          anchorAlignmentY: AnchorAlignment.AFTER_END,
++          noOffset: true,
++        });
++        return;
++      }
++    }
+     this.isScreenshotMenuOpen = true;
+     this.finishAnimations_();
+-    const anchor = e.currentTarget as HTMLElement;
+     const rect = anchor.getBoundingClientRect();
+     this.pageHandler_.showScreenshotMenu({
+       x: Math.round(rect.left),
+@@ -747,6 +855,35 @@
+     });
+   }
+ 
++  protected onScreenshotMenuClose_() {
++    this.isScreenshotMenuOpen = false;
++  }
++
++  protected onScreenshotEntireScreenClick_() {
++    this.getScreenshotMenu_()?.close();
++    this.pageHandler_.startScreenshare(/*preferEntireScreen=*/ true);
++  }
++
++  protected onScreenshotWindowClick_() {
++    this.getScreenshotMenu_()?.close();
++    this.pageHandler_.startScreenshare(/*preferEntireScreen=*/ false);
++  }
++
++  protected onScreenshotRegionClick_() {
++    this.getScreenshotMenu_()?.close();
++    this.pageHandler_.captureRegionScreenshot();
++  }
++
++  protected isScreenshotCommandEnabled_(): boolean {
++    return !this.inputState_?.disabledInputTypes.includes(InputType.kLensImage);
++  }
++
++  private getScreenshotMenu_(): CrActionMenuElement|null {
++    return this.shadowRoot?.querySelector<CrActionMenuElement>(
++               '#screenshotMenu') ||
++        null;
++  }
++
+   private wasOverflowMenuOpenOnPointerDown_: boolean = false;
+   private overflowMenuPointerType_: string = '';
+ 
+@@ -794,6 +931,16 @@
          sourceType);
    }
  
@@ -1158,20 +2317,23 @@ index 5cc17e0..52b6dc0 100644
    protected onFileChange_(e: CustomEvent<{files: FileList}>) {
      this.processFiles_(
          e.detail.files, ComposeboxContextAddedMethod.CONTEXT_MENU);
-@@ -846,6 +906,12 @@
+@@ -846,6 +993,15 @@
    private openComposebox_(
        uploads: ContextualUpload[] = [], mode: ToolMode = ToolMode.kUnspecified,
        model: ModelMode = ModelMode.kUnspecified, error?: DriveUploadError) {
 +    if (this.omniboxEverywhereUnboundedEnabled) {
-+      // Close the context menu before hiding the searchbox, otherwise the menu
-+      // remains in the DOM and intercepts clicks to the composebox.
++      // Close the context and screenshot menus before hiding the searchbox,
++      // otherwise an open menu remains in the DOM and intercepts clicks to the
++      // composebox.
 +      this.getContextEntrypoint_()?.closeMenu();
 +      this.isContextMenuOpen = false;
++      this.getScreenshotMenu_()?.close();
++      this.isScreenshotMenuOpen = false;
 +    }
      this.fire<ComposeboxState>('open-composebox', {
        text: this.$.input.inputElement.value,
        files: uploads,
-@@ -867,6 +933,60 @@
+@@ -867,6 +1023,60 @@
      }, 300);
    }
  
@@ -1232,7 +2394,7 @@ index 5cc17e0..52b6dc0 100644
    protected onComposeClick_(e: CustomEvent<ComposeClickEventDetail>) {
      this.pageHandler().activateMetricsFunnel('AiModeButton');
  
-@@ -897,6 +1017,9 @@
+@@ -897,6 +1107,9 @@
      this.pageHandler().activateMetricsFunnel('PlusButton');
      this.isContextMenuOpen = true;
      this.finishAnimations_();
@@ -1242,7 +2404,7 @@ index 5cc17e0..52b6dc0 100644
      // `anchorRect` is in WebUI viewport coordinates (CSS DIPs). Forward the
      // full bounding box so C++ can translate it to screen coordinates and
      // position the native context menu.
-@@ -912,6 +1035,53 @@
+@@ -912,6 +1125,53 @@
      }
    }
  
@@ -1296,11 +2458,54 @@ index 5cc17e0..52b6dc0 100644
    // Fast-forwards active shadow root animations so native menu anchor rects are
    // sampled at their final resting positions.
    private finishAnimations_() {
+@@ -948,8 +1208,8 @@
+   override onInputWrapperFocusout(e: FocusEvent) {
+     // Native menus take focus from the WebContents while open; keep the
+     // searchbox state (input, matches) intact until they close.
+-    if (this.isContextMenuOpen || this.isOverflowMenuOpen ||
+-        this.$.profileIcon.isMenuOpen) {
++    if (this.isContextMenuOpen || this.isScreenshotMenuOpen ||
++        this.isOverflowMenuOpen || this.$.profileIcon.isMenuOpen) {
+       return;
+     }
+     super.onInputWrapperFocusout(e);
 diff --git a/chrome/browser/resources/omnibox_everywhere/searchbox_shared_style.css b/chrome/browser/resources/omnibox_everywhere/searchbox_shared_style.css
-index 38cbe17..903d8ab 100644
+index 38cbe17..b3ff4d6c 100644
 --- a/chrome/browser/resources/omnibox_everywhere/searchbox_shared_style.css
 +++ b/chrome/browser/resources/omnibox_everywhere/searchbox_shared_style.css
-@@ -257,6 +257,7 @@
+@@ -176,14 +176,15 @@
+ #screenshotMenu {
+   --cr-menu-border-radius: 16px;
+   --cr-menu-shadow: var(--cr-elevation-3);
+-  --cr-menu-background-color: var(--color-new-tab-page-background);
++  --cr-menu-background-color: var(
++      --color-composebox-background,
++      var(--color-searchbox-background));
+   --cr-primary-text-color: var(--color-composebox-file-chip-text);
+   --cr-hover-background-color: var(
+       --color-composebox-context-entrypoint-hover-background);
+ }
+ 
+ #screenshotMenu::part(dialog) {
+-  border: 1px solid var(--color-searchbox-border);
+   min-width: 320px;
+ }
+ 
+@@ -234,6 +235,13 @@
+   width: 16px;
+ }
+ 
++@media (forced-colors: active) {
++  #screenshotMenu .icon {
++    background-color: ButtonText;
++    forced-color-adjust: none;
++  }
++}
++
+ #screenshotMenu .icon.entire-screen {
+   -webkit-mask-image: url(
+     '//resources/cr_components/searchbox/icons/screenshot_entire_screen.svg');
+@@ -257,6 +265,7 @@
  #context,
  #contextEntrypoint {
    --button-height: 32px;
@@ -1308,7 +2513,7 @@ index 38cbe17..903d8ab 100644
    position: relative;
    /* Stack above #bottomControls (z-index: 1000) and suggestion dropdowns. */
    z-index: var(--cr-composebox-context-menu-z-index, 1001);
-@@ -270,6 +271,8 @@
+@@ -270,6 +279,8 @@
        --color-composebox-context-entrypoint-background);
    --cr-composebox-entrypoint-border-radius: 100px;
    --cr-composebox-entrypoint-height: 32px;
@@ -1317,7 +2522,7 @@ index 38cbe17..903d8ab 100644
    --cr-composebox-entrypoint-width: 40px;
    --cr-icon-button-icon-size: 20px;
  }
-@@ -282,8 +285,8 @@
+@@ -282,8 +293,8 @@
  
  :host([is-context-menu-open]) #context::part(entrypoint-button),
  :host([is-context-menu-open]) #contextEntrypoint::part(entrypoint-button) {
@@ -1992,8 +3197,107 @@ index 0000000..4bf4568a8
 +};
 +
 +#endif  // CHROME_BROWSER_UI_WEBUI_CR_COMPONENTS_SEARCHBOX_CACHED_SCREEN_SESSION_STORE_H_
+diff --git a/chrome/browser/ui/webui/omnibox_everywhere/composebox_everywhere_handler.cc b/chrome/browser/ui/webui/omnibox_everywhere/composebox_everywhere_handler.cc
+index c7239779..39d7bde1 100644
+--- a/chrome/browser/ui/webui/omnibox_everywhere/composebox_everywhere_handler.cc
++++ b/chrome/browser/ui/webui/omnibox_everywhere/composebox_everywhere_handler.cc
+@@ -12,10 +12,11 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+-#include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
++#include "chrome/browser/ui/omnibox/omnibox_context_menu_controller.h"
+ #include "chrome/browser/ui/omnibox/omnibox_everywhere_service.h"
+ #include "chrome/browser/ui/omnibox/omnibox_everywhere_service_factory.h"
+ #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
++#include "chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+ #include "components/contextual_search/contextual_search_session_handle.h"
+ #include "content/public/browser/web_contents.h"
+@@ -97,23 +98,27 @@
+ void ComposeboxEverywhereHandler::StartScreenshare(
+     bool prefer_entire_screen,
+     StartScreenshareCallback callback) {
+-  if (!service_ ||
+-      !omnibox_everywhere::prefs::IsScreenshotDisclosureAccepted(profile_)) {
+-    std::move(callback).Run(std::nullopt);
+-    return;
++  if (auto* omnibox_everywhere_ui =
++          OmniboxContextMenuController::GetOmniboxEverywhereUI(web_contents_)) {
++    omnibox_everywhere_ui->ExecuteScreenshotOption(
++        prefer_entire_screen ? OmniboxEverywhereUI::kScreenshotEntireScreen
++                             : OmniboxEverywhereUI::kScreenshotWindow,
++        screenshare_controller_ ? screenshare_controller_->GetWeakPtr()
++                                : nullptr);
+   }
+-  ComposeboxHandler::StartScreenshare(prefer_entire_screen,
+-                                      std::move(callback));
++  std::move(callback).Run(std::nullopt);
+ }
+ 
+ void ComposeboxEverywhereHandler::CaptureRegionScreenshot(
+     CaptureRegionScreenshotCallback callback) {
+-  if (!service_ ||
+-      !omnibox_everywhere::prefs::IsScreenshotDisclosureAccepted(profile_)) {
+-    std::move(callback).Run(std::nullopt);
+-    return;
++  if (auto* omnibox_everywhere_ui =
++          OmniboxContextMenuController::GetOmniboxEverywhereUI(web_contents_)) {
++    omnibox_everywhere_ui->ExecuteScreenshotOption(
++        OmniboxEverywhereUI::kScreenshotRegion,
++        screenshare_controller_ ? screenshare_controller_->GetWeakPtr()
++                                : nullptr);
+   }
+-  ComposeboxHandler::CaptureRegionScreenshot(std::move(callback));
++  std::move(callback).Run(std::nullopt);
+ }
+ 
+ void ComposeboxEverywhereHandler::CleanupDrivePicker() {
+diff --git a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_handler.cc b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_handler.cc
+index 7442223e50..514396e 100644
+--- a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_handler.cc
++++ b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_handler.cc
+@@ -236,23 +236,27 @@
+ void OmniboxEverywhereHandler::StartScreenshare(
+     bool prefer_entire_screen,
+     StartScreenshareCallback callback) {
+-  if (!service_ ||
+-      !omnibox_everywhere::prefs::IsScreenshotDisclosureAccepted(profile_)) {
+-    std::move(callback).Run(std::nullopt);
+-    return;
++  if (auto* omnibox_everywhere_ui =
++          OmniboxContextMenuController::GetOmniboxEverywhereUI(web_contents_)) {
++    omnibox_everywhere_ui->ExecuteScreenshotOption(
++        prefer_entire_screen ? OmniboxEverywhereUI::kScreenshotEntireScreen
++                             : OmniboxEverywhereUI::kScreenshotWindow,
++        screenshare_controller_ ? screenshare_controller_->GetWeakPtr()
++                                : nullptr);
+   }
+-  ContextualSearchboxHandler::StartScreenshare(prefer_entire_screen,
+-                                               std::move(callback));
++  std::move(callback).Run(std::nullopt);
+ }
+ 
+ void OmniboxEverywhereHandler::CaptureRegionScreenshot(
+     CaptureRegionScreenshotCallback callback) {
+-  if (!service_ ||
+-      !omnibox_everywhere::prefs::IsScreenshotDisclosureAccepted(profile_)) {
+-    std::move(callback).Run(std::nullopt);
+-    return;
++  if (auto* omnibox_everywhere_ui =
++          OmniboxContextMenuController::GetOmniboxEverywhereUI(web_contents_)) {
++    omnibox_everywhere_ui->ExecuteScreenshotOption(
++        OmniboxEverywhereUI::kScreenshotRegion,
++        screenshare_controller_ ? screenshare_controller_->GetWeakPtr()
++                                : nullptr);
+   }
+-  ContextualSearchboxHandler::CaptureRegionScreenshot(std::move(callback));
++  std::move(callback).Run(std::nullopt);
+ }
+ 
+ void OmniboxEverywhereHandler::CleanupDrivePicker() {
 diff --git a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
-index ebd7757..9f0db544 100644
+index ebd7757..435c547 100644
 --- a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
 +++ b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
 @@ -225,6 +225,8 @@
@@ -2005,6 +3309,85 @@ index ebd7757..9f0db544 100644
    bool is_enterprise_profile =
        enterprise_util::CanShowEnterpriseBadgingForAvatar(profile_);
    source->AddBoolean("isEnterpriseProfile", is_enterprise_profile);
+@@ -915,16 +917,35 @@
+     screenshot_menu_runner_->Cancel();
+   }
+ 
++  ExecuteScreenshotOption(command_id, controller);
++}
++
++void OmniboxEverywhereUI::ExecuteScreenshotOption(
++    int command_id,
++    base::WeakPtr<ContextualSearchboxScreenshareController> controller) {
++  if (!IsScreenshotCommand(command_id) || !controller ||
++      !IsCommandIdEnabled(command_id)) {
++    OnContextUploadCanceled();
++    return;
++  }
++
++  auto* service = OmniboxEverywhereServiceFactory::GetForProfile(profile_);
++  if (service) {
++    service->OnLensSearchClicked();
++  }
++
+   if (!omnibox_everywhere::prefs::IsScreenshotDisclosureAccepted(profile_)) {
+-    if (auto* service =
+-            OmniboxEverywhereServiceFactory::GetForProfile(profile_)) {
+-      // If the user cancels the disclosure prompt, the screenshot command is
+-      // aborted.
+-      service->ShowScreenshotDisclosureDialog(
+-          base::BindOnce(&OmniboxEverywhereUI::ExecuteScreenshotCommand,
+-                         weak_factory_.GetWeakPtr(), command_id, controller),
+-          /*on_cancelled=*/base::NullCallback());
++    if (!service) {
++      OnContextUploadCanceled();
++      return;
+     }
++    // If the user cancels the disclosure prompt, the screenshot command is
++    // aborted.
++    service->ShowScreenshotDisclosureDialog(
++        base::BindOnce(&OmniboxEverywhereUI::ExecuteScreenshotCommand,
++                       weak_factory_.GetWeakPtr(), command_id, controller),
++        base::BindOnce(&OmniboxEverywhereUI::OnContextUploadCanceled,
++                       weak_factory_.GetWeakPtr()));
+     return;
+   }
+ 
+@@ -935,6 +956,7 @@
+     int command_id,
+     base::WeakPtr<ContextualSearchboxScreenshareController> controller) {
+   if (!controller) {
++    OnContextUploadCanceled();
+     return;
+   }
+ 
+diff --git a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h
+index eb8df1a6..5ce46a9 100644
+--- a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h
++++ b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h
+@@ -229,6 +229,10 @@
+   bool IsCommandIdEnabled(int command_id) const override;
+   bool IsCommandIdVisible(int command_id) const override;
+ 
++  void ExecuteScreenshotOption(
++      int command_id,
++      base::WeakPtr<ContextualSearchboxScreenshareController> controller);
++
+   void OnFileChooserOpened();
+   void OnFileChooserClosed();
+ 
+diff --git a/chrome/test/data/webui/omnibox_everywhere/BUILD.gn b/chrome/test/data/webui/omnibox_everywhere/BUILD.gn
+index d8ddca2..8ebd53b 100644
+--- a/chrome/test/data/webui/omnibox_everywhere/BUILD.gn
++++ b/chrome/test/data/webui/omnibox_everywhere/BUILD.gn
+@@ -33,6 +33,7 @@
+     "//ui/webui/resources/cr_components/most_visited:build_ts",
+     "//ui/webui/resources/cr_components/search:build_ts",
+     "//ui/webui/resources/cr_components/searchbox:build_ts",
++    "//ui/webui/resources/cr_elements:build_ts",
+     "//ui/webui/resources/js:build_ts",
+     "//ui/webui/resources/mojo:build_ts",
+   ]
 diff --git a/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.cc b/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.cc
 index 24d779b..b0f57401 100644
 --- a/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.cc
