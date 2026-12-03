@@ -1,0 +1,74 @@
+Carried fix for restricted crbug 590253997 "Destroy WebDataRequest callbacks on
+originating sequence": when a WebDataRequest was cancelled before it started
+executing, its consumer callback was destroyed on the database sequence
+instead of the sequence that made the request, unlike base::PostTaskAndReply,
+so objects bound into the callback could be destroyed on the wrong thread
+(browser process; autofill/password/web data). The callback is now deleted on
+the originating sequence.
+
+From main 8cf0084f6c30669db757ae42e667104f39568a99 (refs/heads/main@{#1758974},
+after 160's branch point), merged to 159 as c1c692ce598a
+(refs/branch-heads/8154@{#2494}); 160 has no merge yet. Without its unit test;
+applies to 160's files cleanly; the change is the same as 159's. Drop this
+patch once 160's branch has the fix.
+
+diff --git a/components/webdata/common/web_data_request_manager.cc b/components/webdata/common/web_data_request_manager.cc
+index c0aa49c..4ecc323 100644
+--- a/components/webdata/common/web_data_request_manager.cc
++++ b/components/webdata/common/web_data_request_manager.cc
+@@ -4,8 +4,10 @@
+ 
+ #include "components/webdata/common/web_data_request_manager.h"
+ 
++#include <memory>
+ #include <utility>
+ 
++#include "base/debug/leak_annotations.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+ #include "base/memory/ptr_util.h"
+@@ -23,6 +25,16 @@ WebDataRequest::~WebDataRequest() {
+   if (manager) {
+     manager->CancelRequest(handle_);
+   }
++  if (consumer_ && task_runner_ &&
++      !task_runner_->RunsTasksInCurrentSequence()) {
++    auto consumer_to_delete =
++        std::make_unique<WebDataServiceRequestCallback>(std::move(consumer_));
++    // If `task_runner_` has already stopped running tasks during shutdown,
++    // `DeleteSoon()` intentionally leaks `consumer_to_delete` rather than
++    // destroying sequence-affine state on the wrong sequence.
++    ANNOTATE_LEAKING_OBJECT_PTR(consumer_to_delete.get());
++    task_runner_->DeleteSoon(FROM_HERE, std::move(consumer_to_delete));
++  }
+ }
+ 
+ WebDataServiceBase::Handle WebDataRequest::GetHandle() const {
+diff --git a/components/webdata/common/web_data_request_manager.h b/components/webdata/common/web_data_request_manager.h
+index ea75ae8..0ae4eb7 100644
+--- a/components/webdata/common/web_data_request_manager.h
++++ b/components/webdata/common/web_data_request_manager.h
+@@ -78,7 +78,8 @@ class WebDataRequest {
+   // not this request is active (non-nullptr => active).
+   std::atomic<WebDataRequestManager*> atomic_manager_;
+ 
+-  // The originator of the service request.
++  // The originator of the service request. Invoked and destroyed on
++  // `task_runner_` if non-null.
+   WebDataServiceRequestCallback consumer_;
+ 
+   // Identifier for this request.
+diff --git a/components/webdata/common/web_database_service.h b/components/webdata/common/web_database_service.h
+index 76f2c02..2d5d8fd 100644
+--- a/components/webdata/common/web_database_service.h
++++ b/components/webdata/common/web_database_service.h
+@@ -108,7 +108,8 @@ class WEBDATA_EXPORT WebDatabaseService
+       ReadTask task,
+       WebDataServiceConsumer* consumer);
+ 
+-  // Schedule a read task on the DB sequence.
++  // Schedule a read task on the DB sequence. `consumer` is invoked and
++  // destroyed on the calling sequence.
+   WebDataServiceBase::Handle ScheduleDBTaskWithResult(
+       const base::Location& from_here,
+       ReadTask task,
