@@ -1,0 +1,51 @@
+Carried fix for restricted crbug 590071829 "[Blink] Avoid ParserSetAttributes
+after custom element constructor": in HTMLConstructionSite's
+InsertHTMLHtmlStartTagBeforeHTML() and InsertScriptElement(), customized
+built-in elements (is="...") were created with Document::CreateElement(),
+which runs the synchronous custom element constructor, and then passed to
+ParserSetAttributes(); if the constructor had changed attributes, children or
+tree connectivity, that was no longer safe (renderer, web-reachable). Such
+elements now get their attributes set the normal way.
+
+From main e38d0b7aec8aa34ea8063ee6c433eddb7670546b (refs/heads/main@{#1758260},
+just after 160's branch point), merged to 159 as 49473e6908d2
+(refs/branch-heads/8154@{#2492}); 160 has no merge yet. Without its test;
+applies to 160's html_construction_site.cc cleanly; the change is the same as
+159's. Drop this patch once 160's branch has the fix.
+
+diff --git a/third_party/blink/renderer/core/html/parser/html_construction_site.cc b/third_party/blink/renderer/core/html/parser/html_construction_site.cc
+index 850134d..d7c26c0 100644
+--- a/third_party/blink/renderer/core/html/parser/html_construction_site.cc
++++ b/third_party/blink/renderer/core/html/parser/html_construction_site.cc
+@@ -100,7 +100,20 @@ void HTMLConstructionSite::SetAttributes(Element* element,
+   if (!is_scripting_content_allowed_) {
+     element->StripScriptingAttributes(token->Attributes());
+   }
+-  element->ParserSetAttributes(token->Attributes());
++  // If a synchronous custom element constructor already ran on `element`, it
++  // may have manipulated attributes, children, or tree connectivity, so
++  // ParserSetAttributes() is no longer safe. This only happens for customized
++  // built-in elements (is="...") in InsertHTMLHtmlStartTagBeforeHTML and
++  // InsertScriptElement, and can be removed if customized built-in elements are
++  // removed.
++  if (element->GetCustomElementState() == CustomElementState::kCustom ||
++      element->GetCustomElementState() == CustomElementState::kFailed) {
++    for (const auto& attribute : token->Attributes()) {
++      element->setAttribute(attribute.GetName(), attribute.Value());
++    }
++  } else {
++    element->ParserSetAttributes(token->Attributes());
++  }
+   if (token->HasDuplicateAttribute()) {
+     // UseCounter is not free, and only the first call matters. Only call to it
+     // if necessary.
+@@ -507,6 +520,9 @@ void HTMLConstructionSite::InsertHTMLHtmlStartTagBeforeHTML(
+     element = To<HTMLHtmlElement>(document_->CreateElement(
+         html_names::kHTMLTag, GetCreateElementFlags(), is_attribute->Value(),
+         CustomElementRegistry::DefaultRegistry(*document_)));
++    if (!attachment_root_) {
++      return;
++    }
+   } else {
+     element = MakeGarbageCollected<HTMLHtmlElement>(*document_);
+   }
