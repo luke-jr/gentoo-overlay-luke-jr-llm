@@ -45,11 +45,10 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261104"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="8f644ae974c69af28134dd8b3b4ca4cf20bfe602"
-# 159.0.8154.59 is a tag without a tarball (Google's Early Stable, as is .58; refs/branch-heads/8154
-# @{#2443}): built from Google's lite tarball of 159.0.8154.33 (the newest 159 tarball, on the
-# minibranch refs/branch-heads/8154_18) plus files/chromium-159.0.8154.33-to-159.0.8154.59.patch
+# 159.0.8154.75, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
+# of 159.0.8154.58 (the newest 159 tarball) plus files/chromium-159.0.8154.58-to-159.0.8154.75.patch
 # (see its header).
-CHROMIUM_TARBALL_PV="159.0.8154.33"
+CHROMIUM_TARBALL_PV="159.0.8154.58"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
@@ -188,10 +187,29 @@ LICENSE+=" IJG ISC LGPL-2 LGPL-2.1 MIT MPL-1.1 MPL-2.0 Ms-PL Old-MIT PSF-2 SGI-B
 LICENSE+=" Unicode-DFS-2015 Unlicense UoI-NCSA ZLIB libtiff openssl"
 LICENSE+=" rar? ( unRAR )"
 
-# Google's Early Stable (Windows and Mac first): ~amd64 in the stable slot. No sub-slot: no fixes
-# beyond Google's release (the bleeding edge, 159.0.8154.<tag>_p<N>_pre in stable/fixes, is the build with fixes).
-SLOT="stable"
+# Sub-slot "fixes": upstream changes from after Google's release (the branch's and carried fixes).
+# Masking www-client/chromium:stable/fixes keeps only the builds of Google's releases in this slot.
+SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
+
+# The 159 branch's changes after the 159.0.8154.75 tag, up to #2486 (see its header), and the
+# carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted
+# bounds and clip-path linear() easing (crbug 568408119), native paint worklet keyframe
+# resolution on dirty layout trees (crbug 587057770), timing functions with extreme and
+# non-finite values (crbug 587542721), the composebox query controller's re-entrant
+# destruction (b:590930512), BytesConsumer state changes during two-phase reads (crbug 574804521)
+# and ResponseBodyLoader's re-entrant state changes (crbugs 589555669, 589824263; merged to 160)
+# and buffer handling (crbug 590363717; on main only).
+CHROMIUM_FIXES=(
+	chromium-159.0.8154.75-branch-fixes.patch
+	chromium-159-clip-path-linear-easing.patch
+	chromium-159-npw-dirty-layout-tree.patch
+	chromium-159-linear-timing-extreme-values.patch
+	chromium-159-composebox-controller-reentrancy.patch
+	chromium-159-bytes-consumer-two-phase-read.patch
+	chromium-159-response-body-loader-reentrancy.patch
+	chromium-159-response-body-loader-buffer-hardening.patch
+)
 
 # The overlay's patches, after the Gentoo patchset's common ones.
 CHROMIUM_PATCHES=(
@@ -230,6 +248,9 @@ CHROMIUM_PATCHES=(
 	# Manifest V2 extensions with --disable-features=ExtensionManifestV2Disabled (see the patch,
 	# and doc/chromium.md).
 	chromium-157-manifest-v2-features.patch
+	# v8.h without V8's version macros: a new V8 patch level rebuilds only what uses them (see
+	# the patch, and the eclass's src_prepare).
+	chromium-158-v8-h-without-version.patch
 )
 
 # Copium's patches (with the system toolchain).
