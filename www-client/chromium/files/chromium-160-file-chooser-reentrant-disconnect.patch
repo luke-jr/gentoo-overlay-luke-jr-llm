@@ -1,0 +1,96 @@
+Carried fix for restricted crbug 589865723 "Avoid UAF in FileChooser on
+re-entrant Mojo disconnect": a FileChooser's Mojo disconnect handler could be
+re-entered while the chooser was still in use, freeing it underneath its own
+call (a use-after-free in Blink's file input handling; renderer,
+web-reachable). The chooser now guards its lifetime across the disconnect.
+
+From main f6cb8d42f50e7029f69e7103db6dbf759a79c6cc (refs/heads/main@{#1759567},
+after 160's branch point), merged to 159 as d4f23293586b
+(refs/branch-heads/8154@{#2502}); 160 has no merge yet. Without its test (with
+the mock_file_chooser.h test helper it changes); applies to 160's files
+cleanly; the change is the same as 159's. Drop this patch once 160's branch has
+the fix.
+
+diff --git a/third_party/blink/renderer/core/html/forms/file_chooser.cc b/third_party/blink/renderer/core/html/forms/file_chooser.cc
+index 4d7e658..d4446df 100644
+--- a/third_party/blink/renderer/core/html/forms/file_chooser.cc
++++ b/third_party/blink/renderer/core/html/forms/file_chooser.cc
+@@ -81,13 +81,10 @@ bool FileChooser::OpenFileChooser(ChromeClientImpl& chrome_client_impl) {
+   frame->GetBrowserInterfaceBroker().GetInterface(
+       file_chooser_.BindNewPipeAndPassReceiver());
+   file_chooser_.set_disconnect_handler(
+-      blink::BindOnce(&FileChooser::DidCloseChooser, blink::Unretained(this)));
++      blink::BindOnce(&FileChooser::DidCloseChooser, blink::RetainedRef(this)));
+   file_chooser_->OpenFileChooser(
+       params_.Clone(),
+-      blink::BindOnce(&FileChooser::DidChooseFiles, blink::Unretained(this)));
+-
+-  // Should be released on file choosing or connection error.
+-  AddRef();
++      blink::BindOnce(&FileChooser::DidChooseFiles, blink::RetainedRef(this)));
+   chrome_client_impl.RegisterPopupOpeningObserver(client_);
+   return true;
+ }
+@@ -101,16 +98,16 @@ void FileChooser::EnumerateChosenDirectory() {
+   frame->GetBrowserInterfaceBroker().GetInterface(
+       file_chooser_.BindNewPipeAndPassReceiver());
+   file_chooser_.set_disconnect_handler(
+-      blink::BindOnce(&FileChooser::DidCloseChooser, blink::Unretained(this)));
++      blink::BindOnce(&FileChooser::DidCloseChooser, blink::RetainedRef(this)));
+   file_chooser_->EnumerateChosenDirectory(
+       std::move(params_->selected_files[0]),
+-      blink::BindOnce(&FileChooser::DidChooseFiles, blink::Unretained(this)));
+-
+-  // Should be released on file choosing or connection error.
+-  AddRef();
++      blink::BindOnce(&FileChooser::DidChooseFiles, blink::RetainedRef(this)));
+ }
+ 
+ void FileChooser::DidChooseFiles(mojom::blink::FileChooserResultPtr result) {
++  // Close the single-response remote before synchronous event dispatch so a
++  // nested message loop cannot invoke the disconnect handler mid-dispatch.
++  file_chooser_.reset();
+   if (client_) {
+     if (result) {
+       client_->FilesChosen(std::move(result->files), result->base_directory);
+@@ -137,7 +134,6 @@ void FileChooser::DidCloseChooser() {
+ 
+   if (client_)
+     client_->DisconnectFileChooser();
+-  Release();
+ }
+ 
+ FileChooserFileInfoPtr CreateFileChooserFileInfoNative(
+diff --git a/third_party/blink/renderer/core/html/forms/mock_file_chooser.h b/third_party/blink/renderer/core/html/forms/mock_file_chooser.h
+index 101a979..47e2088 100644
+--- a/third_party/blink/renderer/core/html/forms/mock_file_chooser.h
++++ b/third_party/blink/renderer/core/html/forms/mock_file_chooser.h
+@@ -42,14 +42,27 @@ class MockFileChooser : public mojom::blink::FileChooser {
+   }
+ 
+   void ResponseOnOpenFileChooser(FileChooserFileInfoList files) {
++    ResponseOnOpenFileChooserWithoutFlush(std::move(files));
++    receivers_.FlushForTesting();
++  }
++
++  void ResponseOnOpenFileChooserWithoutFlush(FileChooserFileInfoList files) {
+     DCHECK(callback_)
+         << "OpenFileChooser() or EnumerateChosenDirectory() should "
+            "be called beforehand.";
+     std::move(callback_).Run(mojom::blink::FileChooserResult::New(
+         std::move(files), base::FilePath()));
+-    receivers_.FlushForTesting();
+   }
+ 
++  void CancelFileChooserWithoutFlush() {
++    DCHECK(callback_)
++        << "OpenFileChooser() or EnumerateChosenDirectory() should "
++           "be called beforehand.";
++    std::move(callback_).Run(nullptr);
++  }
++
++  void DisconnectReceivers() { receivers_.Clear(); }
++
+  private:
+   void BindFileChooserReceiver(mojo::ScopedMessagePipeHandle handle) {
+     receivers_.Add(this, mojo::PendingReceiver<FileChooser>(std::move(handle)));
