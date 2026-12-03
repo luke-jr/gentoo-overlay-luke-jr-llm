@@ -1,0 +1,87 @@
+Prerequisite for chromium-159-cc-impl-only-event-reentrancy.patch, and a fix
+of its own: a paint-worklet (NPW) compositor animation whose effect starts
+outside its active interval kept using the previous effect's tracked value
+(stuck at a wrong value until the active interval was reached again), a
+rendering regression from main@{#1731554} ("Preserve last animated
+PaintWorklet value across commit teardown"), which 159 has. The fix resets
+the tracked custom property value when a paint worklet effect is first ticked
+while inactive (KeyframeEffect::Tick, new ResetCustomPropertyValue). Not a
+security fix (public bug 581870108 with WPT tests); carried because the
+security fix's KeyframeEffect::Tick and keyframe_effect.h hunks are written
+against it, and taking it whole keeps those hunks identical to 160 instead of
+hand-adapting a security fix.
+
+From main 568abda0e8491379f6dc3f4465ad52a739aaee14 (refs/heads/main@{#1757334},
+after 159's branch point), in 160 from its branch point (main@{#1758256});
+159 has no merge. Without its web test changes (TestExpectations and WPT
+files). Applies to 159's files at 8154@{#2503} cleanly. Drop this patch once
+159's branch has the fix.
+
+diff --git a/cc/animation/keyframe_effect.cc b/cc/animation/keyframe_effect.cc
+index 710b906..68e60ec 100644
+--- a/cc/animation/keyframe_effect.cc
++++ b/cc/animation/keyframe_effect.cc
+@@ -131,6 +131,17 @@ bool KeyframeEffect::Tick(base::TimeTicks monotonic_time) {
+     bool is_active = keyframe_model->HasActiveTime(monotonic_time);
+     is_effect_active |= is_active;
+     became_inactive |= (was_active && !is_active);
++
++    // If we're just starting a paint worklet based effect, we need to ensure
++    // the tracked value for our element gets fully reset, in case there are
++    // stale values from previous effects.
++    bool worklet_effect_started_as_inactive =
++        element_id_ == kReservedElementIdForPaintWorklet &&
++        !last_tick_time_.has_value() && !is_active;
++    if (worklet_effect_started_as_inactive) {
++      ResetCustomPropertyValue(keyframe_model.get(),
++                               keyframe_model->TargetProperty());
++    }
+   }
+ 
+   last_tick_time_ = monotonic_time;
+@@ -141,6 +152,29 @@ bool KeyframeEffect::Tick(base::TimeTicks monotonic_time) {
+   return is_effect_active;
+ }
+ 
++void KeyframeEffect::ResetCustomPropertyValue(
++    gfx::KeyframeModel* keyframe_model,
++    int target_property_id) {
++  KeyframeModel* cc_keyframe_model =
++      KeyframeModel::ToCcKeyframeModel(keyframe_model);
++  if (!cc_keyframe_model->element_id()) {
++    return;
++  }
++
++  PaintWorkletInput::PropertyKey property_key =
++      target_property_id == TargetProperty::NATIVE_PROPERTY
++          ? PaintWorkletInput::PropertyKey(
++                cc_keyframe_model->native_property_type(),
++                cc_keyframe_model->element_id())
++          : PaintWorkletInput::PropertyKey(
++                cc_keyframe_model->custom_property_name(),
++                cc_keyframe_model->element_id());
++  animation_->animation_host()
++      ->mutator_host_delegate()
++      ->OnCustomPropertyMutated(std::move(property_key),
++                                PaintWorkletInput::PropertyValue(/* Empty */));
++}
++
+ void KeyframeEffect::RemoveFromTicking() {
+   is_ticking_ = false;
+   // Resetting last_tick_time_ here ensures that calling ::UpdateState
+diff --git a/cc/animation/keyframe_effect.h b/cc/animation/keyframe_effect.h
+index f0d02a2..c949969 100644
+--- a/cc/animation/keyframe_effect.h
++++ b/cc/animation/keyframe_effect.h
+@@ -191,6 +191,11 @@ class CC_ANIMATION_EXPORT KeyframeEffect : public gfx::KeyframeEffect {
+       typename KeyframeModels::iterator to_remove_end) override;
+ 
+  private:
++  // Resets a custom property's tracked value so stale values from a previous
++  // effect do not carry into an inactive effect.
++  void ResetCustomPropertyValue(gfx::KeyframeModel* keyframe_model,
++                                int target_property_id);
++
+   void StartKeyframeModels(base::TimeTicks monotonic_time);
+   void PromoteStartedKeyframeModels(AnimationEvents* events);
+   void PurgeDeletedKeyframeModels();
