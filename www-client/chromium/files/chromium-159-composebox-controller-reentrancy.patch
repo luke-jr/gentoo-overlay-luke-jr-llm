@@ -1,0 +1,179 @@
+Carried fix for b:590930512 "[ContextualSearch] Prevent synchronous controller
+destruction during callbacks": synchronous callbacks and observer notifications
+in ComposeboxQueryController (stashed search URL failure callbacks in
+StartFileUploadFlow(), upload status updates) could make callers release their
+last ContextualSearchSessionHandle and destroy the controller while its methods
+were still on the stack (a use-after-free in the browser process, driven by the
+AI Mode composebox and its server responses). Stashed CreateSearchUrl()
+callbacks and the session handle's release are now posted instead of run
+synchronously.
+
+From main a5794a2128f936fcd0783ac61f60f2c41c494a8d (refs/heads/main@{#1758473},
+after 159's branch point), merged to 160 as 407c738b12e0
+(refs/branch-heads/8195@{#138}) with a batch of feature merges; 159 has no merge
+(it isn't a Chromium security bug). Without its unit tests; applies to 159's
+files at 159.0.8154.75 (8154@{#2483}) cleanly. Drop this patch once 159's branch
+has the fix.
+
+diff --git a/components/contextual_search/contextual_search_service.cc b/components/contextual_search/contextual_search_service.cc
+index 6a56028..57d43ac 100644
+--- a/components/contextual_search/contextual_search_service.cc
++++ b/components/contextual_search/contextual_search_service.cc
+@@ -4,7 +4,12 @@
+ 
+ #include "components/contextual_search/contextual_search_service.h"
+ 
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/location.h"
+ #include "base/memory/ptr_util.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/unguessable_token.h"
+ #include "components/contextual_search/contextual_search_context_controller.h"
+ #include "components/contextual_search/contextual_search_metrics_recorder.h"
+@@ -54,15 +59,19 @@ ContextualSearchService::ContextualSearchService(
+       locale_(locale),
+       get_auth_headers_callback_(get_auth_headers_callback) {}
+ 
+-ContextualSearchService::~ContextualSearchService() = default;
++ContextualSearchService::~ContextualSearchService() {
++  DestroyAllSessions();
++}
+ 
+ void ContextualSearchService::Shutdown() {
+   // The IdentityManager may be destroyed before this service, so clear the
+   // pointer to avoid dangling pointer issues.
+   identity_manager_ = nullptr;
+-  // Destroy sessions now to invalidate the WeakPtrs held by pending
+-  // callbacks (e.g. the cluster-info reset timer in ComposeboxQueryController).
+-  sessions_.clear();
++  // Destroy active and pending sessions now to invalidate the WeakPtrs held by
++  // pending callbacks (e.g. the cluster-info reset timer in
++  // `ComposeboxQueryController`) and drop `raw_ptr`s before dependencies shut
++  // down.
++  DestroyAllSessions();
+ }
+ 
+ // static
+@@ -166,9 +175,35 @@ void ContextualSearchService::ReleaseSession(
+   if (auto it = sessions_.find(session_id); it != sessions_.end()) {
+     it->second.ref_count_--;
+     if (it->second.ref_count_ == 0) {
+-      sessions_.erase(it);
++      auto node = sessions_.extract(it);
++      if (base::SequencedTaskRunner::HasCurrentDefault()) {
++        const bool should_post = sessions_pending_deletion_.empty();
++        sessions_pending_deletion_.insert(std::move(node));
++        if (should_post) {
++          base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++              FROM_HERE,
++              base::BindOnce(&ContextualSearchService::DestroyPendingSessions,
++                             weak_ptr_factory_.GetWeakPtr()));
++        }
++      }
+     }
+   }
+ }
+ 
++void ContextualSearchService::DestroyPendingSessions() {
++  while (!sessions_pending_deletion_.empty()) {
++    auto pending = std::exchange(sessions_pending_deletion_, {});
++    pending.clear();
++  }
++}
++
++void ContextualSearchService::DestroyAllSessions() {
++  while (!sessions_.empty() || !sessions_pending_deletion_.empty()) {
++    auto sessions = std::exchange(sessions_, {});
++    auto pending = std::exchange(sessions_pending_deletion_, {});
++    sessions.clear();
++    pending.clear();
++  }
++}
++
+ }  // namespace contextual_search
+diff --git a/components/contextual_search/contextual_search_service.h b/components/contextual_search/contextual_search_service.h
+index 2c0e4f6..7a1b3a7 100644
+--- a/components/contextual_search/contextual_search_service.h
++++ b/components/contextual_search/contextual_search_service.h
+@@ -105,9 +105,20 @@ class ContextualSearchService : public KeyedService {
+   // Called by SessionHandle to manage ref counts.
+   void ReleaseSession(const SessionId& session_id);
+ 
++  // Destroys sessions queued for deferred deletion.
++  void DestroyPendingSessions();
++
++  // Destroys both active and pending-deletion sessions synchronously.
++  void DestroyAllSessions();
++
+   // Map of active sessions, keyed by the session ID.
+   std::map<SessionId, ContextualSearchSessionEntry> sessions_;
+ 
++  // Sessions removed from `sessions_` whose destruction is deferred to the next
++  // task turn so a controller cannot be destroyed synchronously while one of
++  // its methods is still on the stack.
++  std::map<SessionId, ContextualSearchSessionEntry> sessions_pending_deletion_;
++
+   std::unique_ptr<ContextualSearchSessionHandle::TabValidator> tab_validator_;
+ 
+   raw_ptr<signin::IdentityManager> identity_manager_;
+diff --git a/components/contextual_search/internal/composebox_query_controller.cc b/components/contextual_search/internal/composebox_query_controller.cc
+index 98feb70..eb62602 100644
+--- a/components/contextual_search/internal/composebox_query_controller.cc
++++ b/components/contextual_search/internal/composebox_query_controller.cc
+@@ -569,9 +569,8 @@ ComposeboxQueryController::ComposeboxQueryController(
+ }
+ 
+ ComposeboxQueryController::~ComposeboxQueryController() {
+-  for (auto& observer : observers_) {
+-    observer.OnControllerDestroyed();
+-  }
++  observers_.NotifyAllowReentrancy(
++      &ContextUploadStatusObserver::OnControllerDestroyed);
+ }
+ 
+ // static
+@@ -752,11 +751,14 @@ void ComposeboxQueryController::CreateSearchUrl(
+     // clears the stashed request (callback) and calls this function:
+     // the stashed request should always be empty here.
+     assert(!has_stashed_search_url_request());
+-    // Pause the url creation until all pending uploads are complete.
+-    pending_search_url_request_ =
+-        base::BindOnce(&ComposeboxQueryController::BeforeCreateSearchUrl,
+-                       weak_ptr_factory_.GetWeakPtr(),
+-                       std::move(search_url_request_info), std::move(callback));
++    // Pause the url creation until all pending uploads are complete. Wrap the
++    // callback with `base::BindPostTaskToCurrentDefault()` so resuming or
++    // failing a stashed request never synchronously re-enters callers (e.g.,
++    // destroying the controller mid-`StartFileUploadFlow()`).
++    pending_search_url_request_ = base::BindOnce(
++        &ComposeboxQueryController::BeforeCreateSearchUrl,
++        weak_ptr_factory_.GetWeakPtr(), std::move(search_url_request_info),
++        base::BindPostTaskToCurrentDefault(std::move(callback)));
+     return;
+   }
+ 
+@@ -1681,16 +1683,18 @@ lens::LensOverlayClientContext ComposeboxQueryController::CreateClientContext()
+ 
+ bool ComposeboxQueryController::DeleteFile(
+     const base::UnguessableToken& file_token) {
+-  MarkContextUploadAsInTerminalState(file_token);
+-  auto it = active_files_.find(file_token);
++  const base::UnguessableToken token_copy = file_token;
++  bool deleted = false;
++  auto it = active_files_.find(token_copy);
+   if (it != active_files_.end()) {
+     if (it->second) {
+       it->second->MarkAsCancelled();
+     }
+     active_files_.erase(it);
+-    return true;
++    deleted = true;
+   }
+-  return false;
++  MarkContextUploadAsInTerminalState(token_copy);
++  return deleted;
+ }
+ 
+ void ComposeboxQueryController::ClearFiles() {
