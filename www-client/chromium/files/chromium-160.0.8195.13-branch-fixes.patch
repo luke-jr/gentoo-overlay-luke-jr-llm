@@ -1,0 +1,1130 @@
+Chromium 160.0.8195.13 + the later changes of its release branch, up to
+0b3d73b416acf514d65f769844701f62131634e1 (refs/branch-heads/8195@{#167}), for the
+160.0.8195.13 tree (the chromium-160.0.8195.7-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.7-to-160.0.8195.13.patch). The newest change it carries is 8195@{#167}.
+
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.13..0b3d73b416ac (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.13
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 160.0.8195.13 tag are not tags yet),
+the DEPS files and the stamp files stay at 160.0.8195.13.
+
+Commits contributing to it (oldest first):
+  64f0be760df7 [M160] Extend omnibox-aim-open-in-new-tab flag expiration to M170 (8195@{#145})
+  d4298cb44c9a [M160] [Contextual Tasks] Add profile indicator sign out UI test (8195@{#151})
+  daa64a2c9be5 [M160] [LHS] Align <cr-threads-rail> layout with Search (8195@{#153})
+  af528e295e01 [M160] [LHS] Move post-collapse pointer hover suppression to <cr-left-hand-side> (8195@{#155})
+  743bd74918b0 [M160] [OmniboxEverywhere] Add DesktopWindowService (8195@{#162})
+  520525eed7df [M160] [layout] Prevent UAF with `TableConstraintSpaceData` (8195@{#165})
+  0b3d73b416ac [M160] [line-break] Clear cached lines on unconsumed leading floats (8195@{#167})
+
+Checked: applies to the 160.0.8195.13 tree; every patched file is byte-identical to its
+version at 0b3d73b416ac.
+
+Apply with git apply.
+
+diff --git a/chrome/browser/contextual_tasks/BUILD.gn b/chrome/browser/contextual_tasks/BUILD.gn
+index 4d5517d0..0e8a77e 100644
+--- a/chrome/browser/contextual_tasks/BUILD.gn
++++ b/chrome/browser/contextual_tasks/BUILD.gn
+@@ -1166,6 +1166,7 @@
+       "//components/sessions",
+       "//components/strings:components_strings",
+       "//extensions/common",
++      "//google_apis",
+       "//services/network:test_support",
+       "//third_party/lens_server_proto:lens_overlay_proto",
+       "//ui/base/interaction:test_support",
+diff --git a/chrome/browser/flag-metadata.json b/chrome/browser/flag-metadata.json
+index 941b6283..fed2d1e 100644
+--- a/chrome/browser/flag-metadata.json
++++ b/chrome/browser/flag-metadata.json
+@@ -7513,7 +7513,7 @@
+   {
+     "name": "omnibox-aim-open-in-new-tab",
+     "owners": ["peterkang@google.com", "chrome-mobile-search@google.com"],
+-    "expiry_milestone": 160
++    "expiry_milestone": 170
+   },
+   {
+     "name": "omnibox-aim-suppress-verbatim-match",
+diff --git a/chrome/browser/resources/new_tab_page/left_hand_side.css b/chrome/browser/resources/new_tab_page/left_hand_side.css
+index acbf360e..b1bd46a6 100644
+--- a/chrome/browser/resources/new_tab_page/left_hand_side.css
++++ b/chrome/browser/resources/new_tab_page/left_hand_side.css
+@@ -24,6 +24,13 @@
+   width: var(--cr-left-hand-side-width, fit-content);
+ }
+ 
++/* Overrides cr-icon-button's pointer-events: auto inside #folded (and any
++ * sibling folded controls) while pointer hit-testing is suppressed after
++ * collapse. */
++:host([suppress-folded-pointer-hover_]) {
++  --lhs-folded-pointer-events: none;
++}
++
+ /* Stack the views in one grid cell and hide each unless it is active. Uses CSS
+  * rather than the hidden attribute so the views can cross-fade. */
+ #expanded,
+@@ -57,10 +64,17 @@
+ :host([view_=folded]) #folded,
+ :host([view_=expanded]) #expanded {
+   opacity: 1;
+-  pointer-events: auto;
+   visibility: visible;
+ }
+ 
++:host([view_=folded]) #folded {
++  pointer-events: var(--lhs-folded-pointer-events, auto);
++}
++
++:host([view_=expanded]) #expanded {
++  pointer-events: auto;
++}
++
+ :host([view_=ghostLoader]) #ghostLoader {
+   opacity: 1;
+   /* Lets the user click the ghost loader's close button. */
+diff --git a/chrome/browser/resources/new_tab_page/left_hand_side.ts b/chrome/browser/resources/new_tab_page/left_hand_side.ts
+index 1b4b3ac..d03aa922 100644
+--- a/chrome/browser/resources/new_tab_page/left_hand_side.ts
++++ b/chrome/browser/resources/new_tab_page/left_hand_side.ts
+@@ -165,6 +165,10 @@
+       },
+       isExpandedReady_: {type: Boolean},
+       preloadStartTime_: {type: Number},
++      suppressFoldedPointerHover_: {
++        type: Boolean,
++        reflect: true,
++      },
+       threadsRailPreloadDebounceMs_: {type: Number},
+       view_: {
+         type: String,
+@@ -183,6 +187,7 @@
+   // it starts loading expandedLhsUrl_, or null while it is not stamped. Set
+   // once ensureLazyLoaded() resolves on hover, focus, or expand.
+   protected accessor preloadStartTime_: number|null = null;
++  protected accessor suppressFoldedPointerHover_: boolean = false;
+   private accessor threadsRailPreloadDebounceMs_: number =
+       loadTimeData.valueExists('threadsRailPreloadDebounceMs') ?
+       loadTimeData.getInteger('threadsRailPreloadDebounceMs') :
+@@ -229,11 +234,29 @@
+   override disconnectedCallback() {
+     super.disconnectedCallback();
+     this.eventTracker_.removeAll();
++    this.suppressFoldedPointerHover_ = false;
+     this.cancelPreloadTimer_();
+   }
+ 
+   override willUpdate(changedProperties: PropertyValues<this>) {
+     super.willUpdate(changedProperties);
++    const changedPrivateProperties =
++        changedProperties as Map<PropertyKey, unknown>;
++    if (changedPrivateProperties.has('isExpanded_')) {
++      this.unsuppressFoldedPointerHover_();
++      // Suppress pointer hit-testing on the folded rail when collapsing out of
++      // the expanded OOPIF until the next real pointer event, so Blink's
++      // post-layout hover recomputation at a stale pre-OOPIF mouse coordinate
++      // does not trigger :hover or native tooltips.
++      if (!this.isExpanded_ &&
++          changedPrivateProperties.get('isExpanded_') === true) {
++        this.suppressFoldedPointerHover_ = true;
++        this.eventTracker_.add(
++            window, 'pointermove', this.unsuppressFoldedPointerHover_);
++        this.eventTracker_.add(
++            window, 'pointerdown', this.unsuppressFoldedPointerHover_);
++      }
++    }
+     this.view_ = this.getVisibleView_();
+     this.hadFocusBeforeUpdate_ = this.shadowRoot.activeElement !== null;
+   }
+@@ -431,6 +454,12 @@
+     }
+   }
+ 
++  private unsuppressFoldedPointerHover_ = () => {
++    this.eventTracker_.remove(window, 'pointermove');
++    this.eventTracker_.remove(window, 'pointerdown');
++    this.suppressFoldedPointerHover_ = false;
++  };
++
+   private async preloadExpanded_() {
+     if (this.preloadStartTime_ !== null) {
+       return;
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn b/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn
+index e6ae2b3..08a4b77 100644
+--- a/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn
+@@ -99,6 +99,7 @@
+   public_deps = [ ":omnibox_everywhere" ]
+   deps = [
+     ":prefs",
++    "desktop_windows",
+     "//build:branding_buildflags",
+     "//chrome/app:branded_strings",
+     "//chrome/app:generated_resources",
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/BUILD.gn b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/BUILD.gn
+new file mode 100644
+index 0000000..9b532cb8
+--- /dev/null
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/BUILD.gn
+@@ -0,0 +1,19 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++source_set("desktop_windows") {
++  sources = [
++    "desktop_window_provider.h",
++    "desktop_window_provider_stub.cc",
++    "desktop_window_service.cc",
++  ]
++  public = [ "desktop_window_service.h" ]
++  public_deps = [
++    "//base",
++    "//content/public/browser",
++    "//ui/display/types",
++    "//ui/gfx/geometry",
++  ]
++  deps = [ "//ui/display" ]
++}
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/DEPS b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/DEPS
+new file mode 100644
+index 0000000..0356c78d
+--- /dev/null
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/DEPS
+@@ -0,0 +1,6 @@
++# Kept independent of Omnibox Everywhere so it can move to a shared directory
++# if other consumers need it.
++include_rules = [
++  "-chrome/browser/ui/omnibox/omnibox_everywhere",
++  "+chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows",
++]
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_provider.h b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_provider.h
+new file mode 100644
+index 0000000..a0db878
+--- /dev/null
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_provider.h
+@@ -0,0 +1,35 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_OMNIBOX_OMNIBOX_EVERYWHERE_DESKTOP_WINDOWS_DESKTOP_WINDOW_PROVIDER_H_
++#define CHROME_BROWSER_UI_OMNIBOX_OMNIBOX_EVERYWHERE_DESKTOP_WINDOWS_DESKTOP_WINDOW_PROVIDER_H_
++
++#include "base/memory/scoped_refptr.h"
++#include "base/types/expected.h"
++#include "chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.h"
++#include "ui/gfx/geometry/rect.h"
++
++namespace base {
++class SequencedTaskRunner;
++}
++
++// Platform implementation of DesktopWindowService. One implementation file per
++// platform.
++namespace omnibox_everywhere {
++namespace desktop_window_provider {
++
++scoped_refptr<base::SequencedTaskRunner> CreateTaskRunner();
++
++// Run on the task runner. Bounds are in native screen coordinates and
++// `display_id` is unset; the service fills both in on the UI thread.
++DesktopWindowSnapshot ListWindows();
++base::expected<CurrentWindow, WindowUnavailable> GetCurrentWindow(WindowId id);
++
++// Converts native screen coordinates to screen DIPs. UI thread only.
++gfx::Rect ToScreenDips(const gfx::Rect& native_bounds);
++
++}  // namespace desktop_window_provider
++}  // namespace omnibox_everywhere
++
++#endif  // CHROME_BROWSER_UI_OMNIBOX_OMNIBOX_EVERYWHERE_DESKTOP_WINDOWS_DESKTOP_WINDOW_PROVIDER_H_
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_provider_stub.cc b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_provider_stub.cc
+new file mode 100644
+index 0000000..bcb2d2f
+--- /dev/null
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_provider_stub.cc
+@@ -0,0 +1,30 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_provider.h"
++
++#include "base/task/thread_pool.h"
++
++namespace omnibox_everywhere {
++namespace desktop_window_provider {
++
++scoped_refptr<base::SequencedTaskRunner> CreateTaskRunner() {
++  return base::ThreadPool::CreateSequencedTaskRunner(
++      {base::MayBlock(), base::TaskPriority::USER_VISIBLE});
++}
++
++DesktopWindowSnapshot ListWindows() {
++  return DesktopWindowSnapshot();
++}
++
++base::expected<CurrentWindow, WindowUnavailable> GetCurrentWindow(WindowId id) {
++  return base::unexpected(WindowUnavailable::kClosed);
++}
++
++gfx::Rect ToScreenDips(const gfx::Rect& native_bounds) {
++  return native_bounds;
++}
++
++}  // namespace desktop_window_provider
++}  // namespace omnibox_everywhere
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.cc b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.cc
+new file mode 100644
+index 0000000..632fb47
+--- /dev/null
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.cc
+@@ -0,0 +1,69 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.h"
++
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/task/sequenced_task_runner.h"
++#include "chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_provider.h"
++#include "ui/display/display.h"
++#include "ui/display/screen.h"
++
++namespace omnibox_everywhere {
++
++namespace {
++
++int64_t GetDisplayId(const gfx::Rect& bounds) {
++  display::Screen* screen = display::Screen::Get();
++  return screen ? screen->GetDisplayMatching(bounds).id()
++                : display::kInvalidDisplayId;
++}
++
++void OnListedWindows(DesktopWindowService::SnapshotCallback callback,
++                     DesktopWindowSnapshot snapshot) {
++  for (WindowInfo& window : snapshot.windows) {
++    window.bounds = desktop_window_provider::ToScreenDips(window.bounds);
++    window.display_id = GetDisplayId(window.bounds);
++  }
++  std::move(callback).Run(std::move(snapshot));
++}
++
++void OnCurrentWindow(DesktopWindowService::CurrentWindowCallback callback,
++                     base::expected<CurrentWindow, WindowUnavailable> result) {
++  if (result.has_value()) {
++    result->bounds = desktop_window_provider::ToScreenDips(result->bounds);
++    result->display_id = GetDisplayId(result->bounds);
++  }
++  std::move(callback).Run(std::move(result));
++}
++
++}  // namespace
++
++DesktopWindowSnapshot::DesktopWindowSnapshot() = default;
++DesktopWindowSnapshot::DesktopWindowSnapshot(DesktopWindowSnapshot&&) = default;
++DesktopWindowSnapshot& DesktopWindowSnapshot::operator=(
++    DesktopWindowSnapshot&&) = default;
++DesktopWindowSnapshot::~DesktopWindowSnapshot() = default;
++
++DesktopWindowService::DesktopWindowService()
++    : task_runner_(desktop_window_provider::CreateTaskRunner()) {}
++
++DesktopWindowService::~DesktopWindowService() = default;
++
++void DesktopWindowService::GetSnapshot(SnapshotCallback callback) {
++  task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&desktop_window_provider::ListWindows),
++      base::BindOnce(&OnListedWindows, std::move(callback)));
++}
++
++void DesktopWindowService::GetCurrentWindow(WindowId id,
++                                            CurrentWindowCallback callback) {
++  task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&desktop_window_provider::GetCurrentWindow, id),
++      base::BindOnce(&OnCurrentWindow, std::move(callback)));
++}
++
++}  // namespace omnibox_everywhere
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.h b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.h
+new file mode 100644
+index 0000000..cdd85265
+--- /dev/null
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.h
+@@ -0,0 +1,101 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_OMNIBOX_OMNIBOX_EVERYWHERE_DESKTOP_WINDOWS_DESKTOP_WINDOW_SERVICE_H_
++#define CHROME_BROWSER_UI_OMNIBOX_OMNIBOX_EVERYWHERE_DESKTOP_WINDOWS_DESKTOP_WINDOW_SERVICE_H_
++
++#include <stdint.h>
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/types/expected.h"
++#include "base/types/strong_alias.h"
++#include "content/public/browser/desktop_media_id.h"
++#include "ui/display/types/display_constants.h"
++#include "ui/gfx/geometry/rect.h"
++
++namespace base {
++class SequencedTaskRunner;
++}
++
++namespace omnibox_everywhere {
++
++// Identifies the app that owns a window. Consumers may only compare, hash and
++// use it as a map key. It contains user data (e.g. exe paths), so it must
++// never be logged or recorded in metrics.
++using AppId = base::StrongAlias<class AppIdTag, std::string>;
++
++// Identifies a top-level desktop window: the HWND on Windows, the CGWindowID
++// on Mac. Never send it to a renderer. The same window gets the same ID in
++// every snapshot.
++using WindowId = base::StrongAlias<class WindowIdTag, uint64_t>;
++
++struct WindowInfo {
++  WindowId id;
++  AppId app_id;
++  // Windows only.
++  std::optional<std::u16string> title;
++  // Screen DIPs.
++  gfx::Rect bounds;
++  // The display containing most of the window.
++  int64_t display_id = display::kInvalidDisplayId;
++  // Owned by this Chrome process.
++  bool is_chrome = false;
++};
++
++struct DesktopWindowSnapshot {
++  DesktopWindowSnapshot();
++  DesktopWindowSnapshot(DesktopWindowSnapshot&&);
++  DesktopWindowSnapshot& operator=(DesktopWindowSnapshot&&);
++  ~DesktopWindowSnapshot();
++
++  // Visible app windows on the current desktop, front to back.
++  std::vector<WindowInfo> windows;
++};
++
++enum class WindowUnavailable {
++  // The window closed.
++  kClosed,
++  // The window still exists, but is minimized or on another desktop.
++  kNotVisible,
++};
++
++struct CurrentWindow {
++  content::DesktopMediaID media_id;
++  // Screen DIPs.
++  gfx::Rect bounds;
++  int64_t display_id = display::kInvalidDisplayId;
++};
++
++// Lists the user's open desktop windows. Requests run in order on one
++// background sequence and reply on the calling sequence. There is no cancel
++// API: callers bind replies to a weak pointer and drop stale results.
++class DesktopWindowService {
++ public:
++  using SnapshotCallback = base::OnceCallback<void(DesktopWindowSnapshot)>;
++  using CurrentWindowCallback = base::OnceCallback<void(
++      base::expected<CurrentWindow, WindowUnavailable>)>;
++
++  DesktopWindowService();
++  DesktopWindowService(const DesktopWindowService&) = delete;
++  DesktopWindowService& operator=(const DesktopWindowService&) = delete;
++  ~DesktopWindowService();
++
++  void GetSnapshot(SnapshotCallback callback);
++
++  // Re-checks `id` right before acting on it, and returns its current
++  // geometry.
++  void GetCurrentWindow(WindowId id, CurrentWindowCallback callback);
++
++ private:
++  scoped_refptr<base::SequencedTaskRunner> task_runner_;
++};
++
++}  // namespace omnibox_everywhere
++
++#endif  // CHROME_BROWSER_UI_OMNIBOX_OMNIBOX_EVERYWHERE_DESKTOP_WINDOWS_DESKTOP_WINDOW_SERVICE_H_
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_controller.cc b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_controller.cc
+index 6dd4c7e..be7fbf01b 100644
+--- a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_controller.cc
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_controller.cc
+@@ -22,6 +22,7 @@
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.h"
+ #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
+ #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_ui_manager.h"
+ #include "chrome/browser/ui/omnibox/omnibox_everywhere_service_factory.h"
+@@ -85,6 +86,9 @@
+       listener_(listener ? listener
+                          : ui::GlobalAcceleratorListener::GetInstance()) {
+   CHECK(base::FeatureList::IsEnabled(omnibox::kOmniboxEverywhere));
++  if (base::FeatureList::IsEnabled(omnibox::kOmniboxEverywhereSmartChips)) {
++    desktop_window_service_ = std::make_unique<DesktopWindowService>();
++  }
+   if (g_browser_process && g_browser_process->local_state()) {
+     enabled_pref_member_.Init(
+         prefs::kOmniboxEverywhereEnabled, g_browser_process->local_state(),
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_controller.h b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_controller.h
+index 9685f80..c8b1d7c 100644
+--- a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_controller.h
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_controller.h
+@@ -28,6 +28,7 @@
+ 
+ namespace omnibox_everywhere {
+ 
++class DesktopWindowService;
+ class OmniboxEverywhereBackgroundModeManager;
+ 
+ // The source of the Omnibox Everywhere invocation.
+@@ -89,6 +90,11 @@
+     return background_mode_manager_.get();
+   }
+ 
++  // Null unless smart chips are enabled.
++  DesktopWindowService* desktop_window_service() {
++    return desktop_window_service_.get();
++  }
++
+   // Dismisses the Omnibox Everywhere widget according to the active persistence
+   // model:
+   // - In ephemeral mode: Closes and hides the widget synchronously.
+@@ -204,6 +210,7 @@
+   std::unique_ptr<OmniboxEverywhereUIManager> ui_manager_;
+   std::unique_ptr<OmniboxEverywhereBackgroundModeManager>
+       background_mode_manager_;
++  std::unique_ptr<DesktopWindowService> desktop_window_service_;
+   raw_ptr<Profile> target_profile_ = nullptr;
+   base::ScopedObservation<ProfileManager, ProfileManagerObserver>
+       profile_manager_observation_{this};
+diff --git a/chrome/browser/ui/omnibox/omnibox_next_features.cc b/chrome/browser/ui/omnibox/omnibox_next_features.cc
+index 9012ea731..6b612f1f 100644
+--- a/chrome/browser/ui/omnibox/omnibox_next_features.cc
++++ b/chrome/browser/ui/omnibox/omnibox_next_features.cc
+@@ -136,6 +136,9 @@
+ // dogfooders/teamfooders (targeted via g/loomnibox-dogfood and
+ // g/loomnibox-teamfood).
+ BASE_FEATURE(kOmniboxEverywhereDogfoodFeedback, DISABLED);
++// If enabled, Omnibox Everywhere lists the user's open desktop windows for
++// smart chips.
++BASE_FEATURE(kOmniboxEverywhereSmartChips, DISABLED);
+ // If enabled, submitting a query with screenshots attached in Omnibox
+ // Everywhere opens the result in a new browser window aligned with the
+ // Omnibox Everywhere popup.
+diff --git a/chrome/browser/ui/omnibox/omnibox_next_features.h b/chrome/browser/ui/omnibox/omnibox_next_features.h
+index 6f3cb8d..0accfc8 100644
+--- a/chrome/browser/ui/omnibox/omnibox_next_features.h
++++ b/chrome/browser/ui/omnibox/omnibox_next_features.h
+@@ -86,6 +86,7 @@
+ BASE_DECLARE_FEATURE(kOmniboxEverywhere);
+ BASE_DECLARE_FEATURE(kOmniboxEverywhereDeferStatusIcon);
+ BASE_DECLARE_FEATURE(kOmniboxEverywhereDogfoodFeedback);
++BASE_DECLARE_FEATURE(kOmniboxEverywhereSmartChips);
+ BASE_DECLARE_FEATURE(kOmniboxEverywhereScreenshotNewWindow);
+ BASE_DECLARE_FEATURE(kOmniboxEverywhereNewWindowForAllQueries);
+ extern const base::FeatureParam<int>
+diff --git a/third_party/blink/renderer/core/layout/constraint_space.h b/third_party/blink/renderer/core/layout/constraint_space.h
+index f82f10a4..2d77cea 100644
+--- a/third_party/blink/renderer/core/layout/constraint_space.h
++++ b/third_party/blink/renderer/core/layout/constraint_space.h
+@@ -7,6 +7,7 @@
+ 
+ #include <optional>
+ 
++#include "base/check.h"
+ #include "base/check_op.h"
+ #include "base/notreached.h"
+ #include "third_party/blink/renderer/bindings/core/v8/serialization/serialized_script_value.h"
+@@ -1272,7 +1273,14 @@
+           table_data.IsTableSpecificDataEqual(*(table_row_data_.table_data)));
+       DCHECK(table_data.MaySkipRowLayout(*table_row_data_.table_data, row_index,
+                                          table_row_data_.row_index));
+-      table_row_data_.table_data = &table_data;
++      if (table_row_data_.table_data.get() != &table_data) {
++        // TODO(crbug.com/591996483): Replacing `TableConstraintSpaceData` while
++        // it is actively used on the stack indicates re-entrant table layout,
++        // which would otherwise free the data out from under the active
++        // algorithm.
++        CHECK(!table_row_data_.table_data->HasActiveLayout());
++        table_row_data_.table_data = &table_data;
++      }
+       table_row_data_.row_index = row_index;
+     }
+ 
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+index d929df8..b4a0345c 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+@@ -64,7 +64,8 @@
+                     const InlineNode& node,
+                     const ComputedStyle& block_style,
+                     const InlineBreakToken* break_token,
+-                    const ColumnSpannerPath* column_spanner_path) {
++                    const ColumnSpannerPath* column_spanner_path)
++      : context_(context) {
+     if (!column_spanner_path) {
+       const TextWrapStyle text_wrap = block_style.GetTextWrapStyle();
+       if (text_wrap == TextWrapStyle::kBalance) [[unlikely]] {
+@@ -94,10 +95,33 @@
+ #endif  // EXPENSIVE_DCHECKS_ARE_ON()
+   }
+ 
++  ~LineBreakStrategy() {
++    if (did_prepare_ && RuntimeEnabledFeatures::
++                            ScoreLineBreakerUnconsumedLeadingFloatsEnabled())
++        [[unlikely]] {
++      ResetPrepared();
++    }
++  }
++
+   bool NeedsToPrepare() const {
+     return initiate_balancing_ || use_score_line_break_;
+   }
+ 
++  bool DidPrepare() const { return did_prepare_; }
++
++  void ResetPrepared() {
++    if (!did_prepare_) {
++      return;
++    }
++    did_prepare_ = false;
++    if (score_line_break_context_) {
++      score_line_break_context_->Reset();
++    }
++    if (initiate_balancing_) {
++      context_->SetBalancedAvailableWidth(std::nullopt);
++    }
++  }
++
+   void Prepare(InlineChildLayoutContext* context,
+                const InlineNode& node,
+                const ConstraintSpace& space,
+@@ -106,6 +130,7 @@
+                const LeadingFloats& leading_floats,
+                const InlineBreakToken* break_token,
+                ExclusionSpace* exclusion_space) {
++    did_prepare_ = true;
+     if (initiate_balancing_) {
+       Balance(context, node, space, opportunities, line_opportunity,
+               leading_floats, break_token, exclusion_space);
+@@ -131,6 +156,7 @@
+   }
+ 
+   void DidCreateLine(bool is_end_paragraph) {
++    did_prepare_ = false;
+     if (score_line_break_context_) [[unlikely]] {
+       score_line_break_context_->DidCreateLine(is_end_paragraph);
+     }
+@@ -217,8 +243,10 @@
+     }
+   }
+ 
++  InlineChildLayoutContext* context_ = nullptr;
+   bool initiate_balancing_ = false;
+   bool use_score_line_break_ = false;
++  bool did_prepare_ = false;
+   ScoreLineBreakContext* score_line_break_context_ = nullptr;
+ };
+ 
+@@ -1232,6 +1260,30 @@
+     container_builder_.Reset();
+     container_builder_.SetExclusionSpace(initial_exclusion_space);
+     is_line_created = false;
++    if (line_break_strategy.DidPrepare() &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      // A previous opportunity failed; rollback prepared line-break state so
++      // the next opportunity can prepare cleanly.
++      line_break_strategy.ResetPrepared();
++    }
++    if (ScoreLineBreakContext* score_context =
++            context_->GetScoreLineBreakContext();
++        score_context && !score_context->GetLineInfoList().IsEmpty()) {
++      const bool has_mismatched_start =
++          break_token
++              ? score_context->GetLineInfoList().Front().Start() !=
++                    break_token->Start()
++              : !score_context->GetLineInfoList().Front().Start().IsZero();
++      if ((!leading_floats.Empty() || opportunities_index > 0 ||
++           has_mismatched_start) &&
++          RuntimeEnabledFeatures::
++              ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++        // Cached lines were computed before these leading floats were
++        // positioned (or for a previous opportunity/pass) and cannot be reused.
++        score_context->GetLineInfoList().Clear();
++      }
++    }
+ 
+     LineLayoutOpportunity line_opportunity =
+         opportunity.ComputeLineLayoutOpportunity(constraint_space,
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h
+index 46c403d..b9afe920 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h
++++ b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h
+@@ -85,6 +85,7 @@
+ 
+  private:
+   friend class LineWidthsTest;
++  friend class ScoreLineBreakerTest;
+ 
+   void PositionLeadingFloats(ExclusionSpace&, LeadingFloats&);
+   PositionedFloat PositionFloat(LayoutUnit origin_block_bfc_offset,
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.cc b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+index 31ee089..445c1e75 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+@@ -3995,8 +3995,18 @@
+         }
+       }
+ 
+-      *exclusion_space_ = item_result.exclusion_space_before_position_float;
+-      UpdateLineOpportunity();
++      // Only restore `exclusion_space_` and recompute the line opportunity when
++      // a subsequent float actually modified it. `ScoreLineBreaker` uses a
++      // synthetic `LineLayoutOpportunity` at offset 0, where re-querying an
++      // unchanged exclusion space would overwrite its width or mismatch
++      // offsets.
++      if (*exclusion_space_ !=
++              item_result.exclusion_space_before_position_float ||
++          !RuntimeEnabledFeatures::
++              ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) {
++        *exclusion_space_ = item_result.exclusion_space_before_position_float;
++        UpdateLineOpportunity();
++      }
+       break;
+     }
+   }
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.h b/third_party/blink/renderer/core/layout/inline/line_breaker.h
+index 5dde857b..5e69183f 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.h
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.h
+@@ -73,6 +73,10 @@
+   // `InlineNode::IsScoreLineBreakDisabled()`, but some conditions can change
+   // withoiut `CollectInlines`. They are determined by this.
+   bool ShouldDisableScoreLineBreak() const { return disable_score_line_break_; }
++  // True if there are leading floats that have not been consumed yet.
++  bool HasUnconsumedLeadingFloats() const {
++    return leading_floats_index_ < leading_floats_.Count();
++  }
+   // True if there are items that `ParagraphLineBreaker` doesn't support.
+   bool ShouldDisableBisectLineBreak() const {
+     return disable_bisect_line_break_;
+diff --git a/third_party/blink/renderer/core/layout/inline/score_line_break_context.h b/third_party/blink/renderer/core/layout/inline/score_line_break_context.h
+index 29179bbb..5c06c09 100644
+--- a/third_party/blink/renderer/core/layout/inline/score_line_break_context.h
++++ b/third_party/blink/renderer/core/layout/inline/score_line_break_context.h
+@@ -46,6 +46,15 @@
+   // Update states after a line was created.
+   void DidCreateLine(bool is_end_paragraph);
+ 
++  // Reset cached lines, break points, and suspension state when a layout pass
++  // is retried or aborted before `DidCreateLine()`.
++  void Reset() {
++    line_info_list_.Clear();
++    line_break_points_.Shrink(0);
++    line_break_points_index_ = 0;
++    is_suspended_ = false;
++  }
++
+  protected:
+   explicit ScoreLineBreakContext(LineInfoList& line_info_list)
+       : line_info_list_(line_info_list) {}
+diff --git a/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc b/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc
+index 5bfaf05..de72a5a 100644
+--- a/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "third_party/blink/renderer/core/layout/inline/inline_break_token.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_node.h"
++#include "third_party/blink/renderer/core/layout/inline/leading_floats.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_breaker.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_info_list.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_widths.h"
+@@ -50,6 +51,43 @@
+   return false;
+ }
+ 
++// True if breaking the first line at `first_break` would leave a leading float
++// unconsumed or leave the first line empty (with no item creating a line box).
++bool LeavesLeadingFloatsUnconsumedOrEmpty(const LineInfo& first_line_info,
++                                          const LeadingFloats& leading_floats,
++                                          bool has_exclusions,
++                                          const LineBreakPoint& first_break) {
++  if (leading_floats.Empty() && !has_exclusions) {
++    return false;
++  }
++  if (!leading_floats.Empty() &&
++      first_break.offset.item_index <=
++          leading_floats.At(leading_floats.Count() - 1).item_index) {
++    return true;
++  }
++  if (first_break.offset == first_line_info.End()) {
++    return false;
++  }
++  if (!first_break) {
++    return true;
++  }
++  for (const InlineItemResult& item_result : first_line_info.Results()) {
++    if (!item_result.should_create_line_box) {
++      continue;
++    }
++    if (!item_result.item->Length()) {
++      return first_break.offset.item_index <= item_result.item_index;
++    }
++    // `InlineItemTextIndex::operator<=` is component-wise (`item_index <=` and
++    // `text_offset <=`). Every preceding item has `item_index + 1 <=
++    // start.item_index` and `EndOffset() <= start.text_offset`, so `offset <=
++    // item_result.Start()` holds iff `BreakLine()` stops before consuming any
++    // part of `item_result`.
++    return first_break.offset <= item_result.Start();
++  }
++  return false;  // HasLineIfEmpty() (e.g., contenteditable).
++}
++
+ }  // namespace
+ 
+ void ScoreLineBreaker::SetScoresOutForTesting(Vector<float>* scores_out) {
+@@ -68,14 +106,20 @@
+   DCHECK_LT(line_info_list.Size(), max_lines);
+   wtf_size_t line_index = 0;
+   if (!line_info_list.IsEmpty()) {
+-    line_index = line_info_list.Size();
+-    // To compute the next line after the last cached line, update
+-    // `break_token_` to the last cached break token.
+-    const LineInfo& last_line = line_info_list.Back();
+-    break_token_ = last_line.GetBreakToken();
+-    // The last line should not be the end of paragraph.
+-    // `SuspendUntilConsumed()` should have prevented this from happening.
+-    DCHECK(break_token_ && !last_line.HasForcedBreak());
++    if (!leading_floats.Empty() &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      line_info_list.Clear();
++    } else {
++      line_index = line_info_list.Size();
++      // To compute the next line after the last cached line, update
++      // `break_token_` to the last cached break token.
++      const LineInfo& last_line = line_info_list.Back();
++      break_token_ = last_line.GetBreakToken();
++      // The last line should not be the end of paragraph.
++      // `SuspendUntilConsumed()` should have prevented this from happening.
++      DCHECK(break_token_ && !last_line.HasForcedBreak());
++    }
+   }
+ 
+   // Compute line breaks and cache the results (`LineInfo`) up to
+@@ -102,6 +146,26 @@
+     LineInfo& line_info = line_info_list.Append();
+     line_breaker.NextLine(&line_info);
+     break_token_ = line_info.GetBreakToken();
++    if (line_breaker.HasUnconsumedLeadingFloats() &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      // Leading floats are positioned for the first line only. If any remain
++      // unconsumed, subsequent lines will reposition them, so stop and discard
++      // cached lines without suspending the context.
++      line_info_list.Clear();
++      return;
++    }
++    if (line_index == 0 && line_info.IsEmptyLine() &&
++        !line_info.IsEndParagraph() &&
++        (!leading_floats.Empty() || line_widths_.HasExclusions()) &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      // An empty first line has zero block size and preserves
++      // first-formatted-line state, so subsequent lines cannot reuse
++      // `line_widths_` or cached lookahead lines from this pass.
++      line_info_list.Clear();
++      return;
++    }
+     if (RuntimeEnabledFeatures::ScoreLineBreakerAbortEnabled() &&
+         line_info.HasUnsuccessfulBlockInInline()) {
+       context.SuspendUntilEndParagraph();
+@@ -154,6 +218,18 @@
+   }
+   DCHECK(!break_points.empty());
+ 
++  if (LeavesLeadingFloatsUnconsumedOrEmpty(
++          line_info_list.Front(), leading_floats, line_widths_.HasExclusions(),
++          break_points[0]) &&
++      RuntimeEnabledFeatures::ScoreLineBreakerUnconsumedLeadingFloatsEnabled())
++      [[unlikely]] {
++    // Reject break points that would leave a leading float unconsumed or leave
++    // the first line empty, falling back to the greedy `line_info_list` which
++    // already consumed all leading floats on a non-empty first line.
++    break_points.clear();
++    return;
++  }
++
+   // If succeeded, clear the previously computed `line_info_list` if optimized
+   // break points are different.
+   DCHECK_EQ(line_info_list.Size(), break_points.size());
+diff --git a/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h b/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h
+index 1971c7754..457a34e 100644
+--- a/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h
++++ b/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h
+@@ -5,11 +5,14 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_TABLE_TABLE_CONSTRAINT_SPACE_DATA_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_TABLE_TABLE_CONSTRAINT_SPACE_DATA_H_
+ 
++#include "base/check.h"
+ #include "base/check_op.h"
++#include "base/memory/scoped_refptr.h"
+ #include "third_party/blink/renderer/core/layout/geometry/logical_size.h"
+ #include "third_party/blink/renderer/core/layout/table/table_column_location.h"
+ #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
+ #include "third_party/blink/renderer/platform/text/writing_mode.h"
++#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ #include "third_party/blink/renderer/platform/wtf/ref_counted.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+@@ -21,6 +24,35 @@
+ // from most other algorithms, where the constraint space data is not shared.
+ class TableConstraintSpaceData : public RefCounted<TableConstraintSpaceData> {
+  public:
++  // TODO(crbug.com/591996483): Keeps a `TableConstraintSpaceData` alive and
++  // marks it as actively in use while a table section or row layout algorithm
++  // is on the stack, so re-entrant layout cannot free or replace it out from
++  // under the algorithm.
++  class ActiveLayoutScope {
++    STACK_ALLOCATED();
++
++   public:
++    explicit ActiveLayoutScope(const TableConstraintSpaceData* data)
++        : data_(data) {
++      CHECK(data_);
++      ++data_->active_layout_count_;
++    }
++    ActiveLayoutScope(const ActiveLayoutScope&) = delete;
++    ActiveLayoutScope& operator=(const ActiveLayoutScope&) = delete;
++    ~ActiveLayoutScope() {
++      DCHECK_GT(data_->active_layout_count_, 0u);
++      --data_->active_layout_count_;
++    }
++
++    const TableConstraintSpaceData& operator*() const { return *data_; }
++    const TableConstraintSpaceData* operator->() const { return data_.get(); }
++
++   private:
++    const scoped_refptr<const TableConstraintSpaceData> data_;
++  };
++
++  bool HasActiveLayout() const { return active_layout_count_ > 0; }
++
+   // |Section| holds the row index information used to map between table and
+   // section row indexes.
+   struct Section {
+@@ -185,6 +217,9 @@
+   // If the block-size of the table is specified (not 'auto').
+   bool is_table_block_size_specified;
+   bool has_collapsed_borders;
++
++ private:
++  mutable wtf_size_t active_layout_count_ = 0;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc b/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc
+index a8047f4a..2a6ecaf 100644
+--- a/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc
+@@ -35,8 +35,9 @@
+     : LayoutAlgorithm(params) {}
+ 
+ const LayoutResult* TableRowLayoutAlgorithm::Layout() {
+-  const TableConstraintSpaceData& table_data =
+-      *GetConstraintSpace().TableData();
++  const TableConstraintSpaceData::ActiveLayoutScope table_data_scope(
++      GetConstraintSpace().TableData());
++  const TableConstraintSpaceData& table_data = *table_data_scope;
+   const auto& row = table_data.rows[GetConstraintSpace().TableRowIndex()];
+ 
+   auto CreateCellConstraintSpace =
+diff --git a/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc b/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc
+index 3afcc4a8..d2f82c2 100644
+--- a/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc
+@@ -31,7 +31,9 @@
+ // +--------------------------+
+ const LayoutResult* TableSectionLayoutAlgorithm::Layout() {
+   const auto& constraint_space = GetConstraintSpace();
+-  const TableConstraintSpaceData& table_data = *constraint_space.TableData();
++  const TableConstraintSpaceData::ActiveLayoutScope table_data_scope(
++      constraint_space.TableData());
++  const TableConstraintSpaceData& table_data = *table_data_scope;
+   const auto& section =
+       table_data.sections[constraint_space.TableSectionIndex()];
+   const wtf_size_t start_row_index = section.start_row_index;
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 64ded09..c2da894 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -6146,6 +6146,12 @@
+       status: "stable",
+     },
+     {
++      // Stops score line breaking and clears cached lines when leading floats
++      // remain unconsumed or cannot be preserved across lines.
++      name: "ScoreLineBreakerUnconsumedLeadingFloats",
++      status: "stable",
++    },
++    {
+       // https://github.com/w3c/window-management/issues/149
+       name: "ScreenDetailedHdrHeadroom",
+       status: "experimental",
+diff --git a/ui/webui/resources/cr_components/composebox/threads_rail.css b/ui/webui/resources/cr_components/composebox/threads_rail.css
+index 0970676..d70c547 100644
+--- a/ui/webui/resources/cr_components/composebox/threads_rail.css
++++ b/ui/webui/resources/cr_components/composebox/threads_rail.css
+@@ -17,29 +17,31 @@
+   height: 100%;
+ }
+ 
++/* Search: google3/java/com/google/search/next/aim/ui/lhspanel/lhs_panel.scss
++ * &ColumnIcons */
+ #rail {
+   align-items: center;
+   box-sizing: border-box;
+   cursor: e-resize;
+-  display: inline-flex;
++  display: flex;
+   flex-direction: column;
+-  gap: 18px;
+   height: 100%;
+-  padding: 30px 12px 20px 12px;
+-}
+-
+-:host([suppress-pointer-hover_]) #rail,
+-:host([suppress-pointer-hover_]) cr-icon-button {
+-  pointer-events: none;
++  inline-size: 64px;
++  padding-block: 0 24px;
++  position: relative;
+ }
+ 
+ :host-context([dir='rtl']) #rail {
+   cursor: w-resize;
+ }
+ 
++/* Search: lhs_panel.scss &MinimizedTopGroup */
+ #iconsContainer {
++  align-items: center;
+   display: flex;
+   flex-direction: column;
++  gap: 0;
++  margin-block-start: 88px;
+ }
+ 
+ cr-icon-button {
+@@ -55,6 +57,7 @@
+   display: flex;
+   justify-content: center;
+   margin: 0;
++  pointer-events: var(--lhs-folded-pointer-events, auto);
+ }
+ 
+ #logoButton {
+@@ -65,6 +68,9 @@
+   background-position: center;
+   background-repeat: no-repeat;
+   background-size: 26px;
++  inset-block-start: 30px;
++  inset-inline-start: 12px;
++  position: absolute;
+ }
+ 
+ @media (forced-colors: active) {
+diff --git a/ui/webui/resources/cr_components/composebox/threads_rail.ts b/ui/webui/resources/cr_components/composebox/threads_rail.ts
+index 4f17dbfd..b05e524 100644
+--- a/ui/webui/resources/cr_components/composebox/threads_rail.ts
++++ b/ui/webui/resources/cr_components/composebox/threads_rail.ts
+@@ -5,9 +5,7 @@
+ 
+ import {I18nMixinLit} from '//resources/cr_elements/i18n_mixin_lit.js';
+ import {assert} from '//resources/js/assert.js';
+-import {EventTracker} from '//resources/js/event_tracker.js';
+ import {loadTimeData} from '//resources/js/load_time_data.js';
+-import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
+ import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
+ 
+ import {recordBoolean, recordEnumerationValue} from './common.js';
+@@ -82,59 +80,17 @@
+   static override get properties() {
+     return {
+       config_: {type: Object},
+-      inert: {
+-        type: Boolean,
+-        reflect: true,
+-      },
+-      suppressPointerHover_: {
+-        type: Boolean,
+-        reflect: true,
+-      },
+     };
+   }
+ 
+-  override accessor inert: boolean = false;
+   private accessor config_: LhsRailConfig =
+       loadTimeData.getValue('lhsRailConfig');
+-  protected accessor suppressPointerHover_: boolean = false;
+-  private eventTracker_: EventTracker = new EventTracker();
+ 
+   override connectedCallback() {
+     super.connectedCallback();
+     recordBoolean('NewTabPage.ThreadsRail.Shown', true);
+   }
+ 
+-  override disconnectedCallback() {
+-    super.disconnectedCallback();
+-    this.unsuppressPointerHover_();
+-  }
+-
+-  override willUpdate(changedProperties: PropertyValues<this>) {
+-    super.willUpdate(changedProperties);
+-    if (!changedProperties.has('inert')) {
+-      return;
+-    }
+-
+-    this.unsuppressPointerHover_();
+-    // Suppress pointer hit-testing when leaving inert until the next real
+-    // pointer event so Blink's post-layout hover recomputation at a stale
+-    // pre-OOPIF mouse position does not re-trigger :hover or tooltips on
+-    // collapse.
+-    this.suppressPointerHover_ =
+-        !this.inert && changedProperties.get('inert') === true;
+-    if (this.suppressPointerHover_) {
+-      this.eventTracker_.add(
+-          window, 'pointermove', () => this.unsuppressPointerHover_());
+-      this.eventTracker_.add(
+-          window, 'pointerdown', () => this.unsuppressPointerHover_());
+-    }
+-  }
+-
+-  private unsuppressPointerHover_(): void {
+-    this.eventTracker_.removeAll();
+-    this.suppressPointerHover_ = false;
+-  }
+-
+   focusItemWithAction(clientAction: LhsClientAction): void {
+     const index =
+         this.getItems_().findIndex(item => item.clientAction === clientAction);
