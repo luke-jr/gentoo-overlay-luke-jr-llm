@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.75 tag, up to #2503 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.75 tag, up to #2505 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted
 # bounds and clip-path linear() easing (crbug 568408119), native paint worklet keyframe
 # resolution on dirty layout trees (crbug 587057770), timing functions with extreme and
@@ -200,8 +200,10 @@ KEYWORDS="~amd64 ~arm64"
 # destruction (b:590930512), ResponseBodyLoader's re-entrant state changes (crbugs 589555669,
 # 589824263; merged to 160) and buffer handling (crbug 590363717; on main only), V8 Maglev's
 # root-constant checks of constant inputs (crbug 590772715; in V8's 16.0 branch), V8's generic
-# error creation running JS (sandbox, crbug 590962346; in V8's 16.0 branch), and Autofill AI's
-# cached encrypted SPII outliving its TTL (crbug 548257908; merged to 160).
+# error creation running JS (sandbox, crbug 590962346; in V8's 16.0 branch), Autofill AI's
+# cached encrypted SPII outliving its TTL (crbug 548257908; merged to 160), and cc's impl-only
+# animation events re-entering keyframe model iteration (crbug 513791322; merged to 160; with its
+# prerequisite, the paint worklet stale value fix, crbug 581870108).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.75-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -213,6 +215,8 @@ CHROMIUM_FIXES=(
 	chromium-159-v8-maglev-root-constant-fold.patch
 	chromium-159-v8-sandbox-generic-error-no-js.patch
 	chromium-159-autofill-ai-encrypted-spii-eviction.patch
+	chromium-159-npw-stale-inactive-effect-value.patch
+	chromium-159-cc-impl-only-event-reentrancy.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
