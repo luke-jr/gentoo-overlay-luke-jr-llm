@@ -1,0 +1,149 @@
+Carried fix for restricted crbug 573982579 "Close popup widgets whose creator
+frame isn't focused": on Aura (Linux included), while a popup widget such as
+a <select> popup is open, the root RenderWidgetHostViewAura forwards the tab's
+keyboard events to it, and the browser didn't check that the frame that
+created the popup is the focused one, so a popup from an unfocused frame could
+receive keystrokes meant for another, possibly cross-site, frame.
+WebContentsImpl::ShowCreatedWidget() now refuses to show a popup unless its
+creator is the focused frame (of the focused frame tree), and
+SetFocusedFrame() closes popups not created by the newly focused frame. Behind
+the kill switch kPopupWidgetRequiresFocusedCreator, enabled by default.
+
+From main 03d7cb3447312f635ac35b5765d1b1f5deec2135 (refs/heads/main@{#1758585},
+after 159's branch point), merged to 160 as 2f5e7a72104c
+(refs/branch-heads/8195@{#255}); 159's cherry-pick (Gerrit change 8894930) is
+pending, with the same changes. Without its browser tests (and their web_tests
+helper); applies to 159's files at 8154@{#2520} cleanly. Drop this patch once
+159's branch has the fix.
+
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index a8f780e..bffb45c 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -1408,6 +1408,16 @@
+   return PopupExclusionAreaIntersection::kIntersectsNone;
+ }
+ 
++// Returns the focused frame in `rfh`'s frame tree. If no frame in the tree is
++// focused yet, returns the tree's main frame, matching the rule that
++// TextInputManager::IsViewFocused() uses for popup widgets.
++RenderFrameHostImpl* GetFocusedFrameInFrameTree(RenderFrameHostImpl* rfh) {
++  FrameTreeNode* focused_node =
++      rfh->frame_tree_node()->frame_tree().GetFocusedFrame();
++  return focused_node ? focused_node->current_frame_host()
++                      : rfh->GetMainFrame();
++}
++
+ }  // namespace
+ 
+ WebContentsImpl::WebContentsImpl(BrowserContext* browser_context)
+@@ -6279,6 +6289,21 @@
+     return;
+   }
+ 
++  // Do not show a popup widget unless its creator is the focused frame. On
++  // Aura, a popup widget receives the tab's keyboard input while it's open, so
++  // a popup opened by a frame that doesn't have focus could take keystrokes
++  // meant for the focused (possibly cross-site) frame. A frame tree keeps its
++  // focused frame when focus moves to another frame tree (e.g. from a
++  // <webview> guest to its embedder), so also check that the creator's frame
++  // tree is the focused one. See https://crbug.com/573982579.
++  if (base::FeatureList::IsEnabled(
++          features::kPopupWidgetRequiresFocusedCreator) &&
++      (GetFocusedFrameTree() != creator_rfh->frame_tree() ||
++       creator_rfh != GetFocusedFrameInFrameTree(creator_rfh))) {
++    render_widget_host_impl->ShutdownAndDestroyWidget(true);
++    return;
++  }
++
+   RenderWidgetHostImpl* rwh = GetPrimaryMainFrame()->GetRenderWidgetHost();
+   if (base::FeatureList::IsEnabled(
+           blink::features::kBlockSelectPopupUnfocusedWindow) &&
+@@ -6446,6 +6471,24 @@
+   }
+ }
+ 
++void WebContentsImpl::ClosePopupWidgetsNotCreatedByFrame(
++    const RenderFrameHostImpl& focused_frame) {
++  GlobalRenderFrameHostId focused_frame_id = focused_frame.GetGlobalId();
++  std::vector<base::WeakPtr<RenderWidgetHostImpl>> widgets_to_destroy;
++  for (const auto& [_, host] : created_widgets_) {
++    std::optional<GlobalRenderFrameHostId> creator_frame_id =
++        host->GetPopupCreatorFrameId();
++    if (creator_frame_id && *creator_frame_id != focused_frame_id) {
++      widgets_to_destroy.push_back(host->GetWeakPtr());
++    }
++  }
++  for (base::WeakPtr<RenderWidgetHostImpl>& widget : widgets_to_destroy) {
++    if (widget) {
++      widget->ShutdownAndDestroyWidget(true);
++    }
++  }
++}
++
+ void WebContentsImpl::CreateMediaPlayerHostForRenderFrameHost(
+     RenderFrameHostImpl* frame_host,
+     mojo::PendingAssociatedReceiver<media::mojom::MediaPlayerHost> receiver) {
+@@ -11260,6 +11303,15 @@
+     SetFocusedFrameTree(&node->frame_tree());
+   }
+ 
++  // Close any popup widgets that weren't created by the newly focused frame.
++  // The renderer doesn't always close its popup when its frame loses focus
++  // (and a compromised renderer may never do so), and a popup that stays open
++  // keeps receiving keyboard input on Aura. See https://crbug.com/573982579.
++  if (base::FeatureList::IsEnabled(
++          features::kPopupWidgetRequiresFocusedCreator)) {
++    ClosePopupWidgetsNotCreatedByFrame(*node->current_frame_host());
++  }
++
+   CloseListenerManager::DidChangeFocusedFrame(this);
+ }
+ 
+diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
+index 31c5a06..48c57ca 100644
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -2122,6 +2122,11 @@
+   // `render_frame_host`.
+   void ClosePopupWidgetsForFrame(RenderFrameHost* render_frame_host);
+ 
++  // Closes and destroys any pending or shown popup widgets that were created by
++  // a frame other than `focused_frame`.
++  void ClosePopupWidgetsNotCreatedByFrame(
++      const RenderFrameHostImpl& focused_frame);
++
+   // Finds the new CreatedWindow by |main_frame_widget_route_id|, initializes
+   // it for renderer-initiated creation, and returns it. Note that this can only
+   // be called once as this call also removes it from the internal map.
+diff --git a/content/common/features.cc b/content/common/features.cc
+index 1c27566..83435070 100644
+--- a/content/common/features.cc
++++ b/content/common/features.cc
+@@ -595,6 +595,14 @@
+ #endif
+ );
+ 
++// When enabled, the browser only shows a popup widget (e.g. a <select> popup)
++// if the frame that created it is the focused frame, and closes popup widgets
++// when focus moves to a different frame. See https://crbug.com/573982579.
++// TODO(crbug.com/573982579): Remove this killswitch after it has been on
++// stable for a few milestones.
++BASE_FEATURE(kPopupWidgetRequiresFocusedCreator,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // If enabled, responses with an operative Cookie-Indices will not be used
+ // if the relevant cookie values have changed.
+ BASE_FEATURE(kPrefetchCookieIndices, base::FEATURE_DISABLED_BY_DEFAULT);
+diff --git a/content/common/features.h b/content/common/features.h
+index c3a838e..550e4a5 100644
+--- a/content/common/features.h
++++ b/content/common/features.h
+@@ -186,6 +186,7 @@
+ #endif
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kMouseEventPreservePointerType);
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kPointerLockRestoreScreenPosition);
++CONTENT_EXPORT BASE_DECLARE_FEATURE(kPopupWidgetRequiresFocusedCreator);
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kPrecomputeSiteInfo);
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kPrefetchCookieIndices);
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kPrefetchDevtoolsUserAgentOverride);
