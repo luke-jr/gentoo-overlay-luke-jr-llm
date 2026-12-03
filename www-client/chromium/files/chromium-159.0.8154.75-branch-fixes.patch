@@ -1,10 +1,10 @@
 Chromium 159.0.8154.75 + the later changes of its release branch, up to
-d48bf951bb81db58e539a11b49b251e0cb0d757a (refs/branch-heads/8154@{#2486}), for the
+49473e6908d260fa97e6f9867736f223d2d862a4 (refs/branch-heads/8154@{#2492}), for the
 159.0.8154.75 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.75.patch). The newest change it carries is
-8154@{#2486}.
+8154@{#2492}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.75..d48bf951bb81 (no
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.75..49473e6908d2 (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.75
 tree's files): left out are files not in the release tarball,
@@ -16,9 +16,13 @@ the DEPS files and the stamp files stay at 159.0.8154.75.
 Commits contributing to it (oldest first):
   b710ab37caa9 [M159] [Offline Pages] Scope offline request headers to their intended load (8154@{#2485})
   d48bf951bb81 [M159] Validate fetch properties in StyleImageCache before reuse (8154@{#2486})
+  5007ea092dc1 [M159] [layout] Prevent UAF with `TableConstraintSpaceData` (8154@{#2488})
+  9ebddc060413 [M159] [line-break] Clear cached lines on unconsumed leading floats (8154@{#2489})
+  b8d049e36715 [M159] Defer BytesConsumer state-change notifications during two-phase reads (8154@{#2490})
+  49473e6908d2 [M159] [Blink] Avoid ParserSetAttributes after custom element constructor (8154@{#2492})
 
 Checked: applies to the 159.0.8154.75 tree; every patched file is byte-identical to its
-version at d48bf951bb81.
+version at 49473e6908d2.
 
 Apply with git apply.
 
@@ -586,3 +590,1077 @@ index 4b4d339..6cccd48 100644
    friend class StyleImageCacheTest;
  };
  
+diff --git a/third_party/blink/renderer/core/html/parser/html_construction_site.cc b/third_party/blink/renderer/core/html/parser/html_construction_site.cc
+index bee84aa..fa3bedd 100644
+--- a/third_party/blink/renderer/core/html/parser/html_construction_site.cc
++++ b/third_party/blink/renderer/core/html/parser/html_construction_site.cc
+@@ -97,7 +97,20 @@
+   if (!is_scripting_content_allowed_) {
+     element->StripScriptingAttributes(token->Attributes());
+   }
+-  element->ParserSetAttributes(token->Attributes());
++  // If a synchronous custom element constructor already ran on `element`, it
++  // may have manipulated attributes, children, or tree connectivity, so
++  // ParserSetAttributes() is no longer safe. This only happens for customized
++  // built-in elements (is="...") in InsertHTMLHtmlStartTagBeforeHTML and
++  // InsertScriptElement, and can be removed if customized built-in elements are
++  // removed.
++  if (element->GetCustomElementState() == CustomElementState::kCustom ||
++      element->GetCustomElementState() == CustomElementState::kFailed) {
++    for (const auto& attribute : token->Attributes()) {
++      element->setAttribute(attribute.GetName(), attribute.Value());
++    }
++  } else {
++    element->ParserSetAttributes(token->Attributes());
++  }
+   if (token->HasDuplicateAttribute()) {
+     // UseCounter is not free, and only the first call matters. Only call to it
+     // if necessary.
+@@ -471,6 +484,9 @@
+     element = To<HTMLHtmlElement>(document_->CreateElement(
+         html_names::kHTMLTag, GetCreateElementFlags(), is_attribute->Value(),
+         CustomElementRegistry::DefaultRegistry(*document_)));
++    if (!attachment_root_) {
++      return;
++    }
+   } else {
+     element = MakeGarbageCollected<HTMLHtmlElement>(*document_);
+   }
+diff --git a/third_party/blink/renderer/core/layout/constraint_space.h b/third_party/blink/renderer/core/layout/constraint_space.h
+index f82f10a4..2d77cea 100644
+--- a/third_party/blink/renderer/core/layout/constraint_space.h
++++ b/third_party/blink/renderer/core/layout/constraint_space.h
+@@ -7,6 +7,7 @@
+ 
+ #include <optional>
+ 
++#include "base/check.h"
+ #include "base/check_op.h"
+ #include "base/notreached.h"
+ #include "third_party/blink/renderer/bindings/core/v8/serialization/serialized_script_value.h"
+@@ -1272,7 +1273,14 @@
+           table_data.IsTableSpecificDataEqual(*(table_row_data_.table_data)));
+       DCHECK(table_data.MaySkipRowLayout(*table_row_data_.table_data, row_index,
+                                          table_row_data_.row_index));
+-      table_row_data_.table_data = &table_data;
++      if (table_row_data_.table_data.get() != &table_data) {
++        // TODO(crbug.com/591996483): Replacing `TableConstraintSpaceData` while
++        // it is actively used on the stack indicates re-entrant table layout,
++        // which would otherwise free the data out from under the active
++        // algorithm.
++        CHECK(!table_row_data_.table_data->HasActiveLayout());
++        table_row_data_.table_data = &table_data;
++      }
+       table_row_data_.row_index = row_index;
+     }
+ 
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+index d8d1ecc..95370e3f 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+@@ -64,7 +64,8 @@
+                     const InlineNode& node,
+                     const ComputedStyle& block_style,
+                     const InlineBreakToken* break_token,
+-                    const ColumnSpannerPath* column_spanner_path) {
++                    const ColumnSpannerPath* column_spanner_path)
++      : context_(context) {
+     if (!column_spanner_path) {
+       const TextWrapStyle text_wrap = block_style.GetTextWrapStyle();
+       if (text_wrap == TextWrapStyle::kBalance) [[unlikely]] {
+@@ -94,10 +95,33 @@
+ #endif  // EXPENSIVE_DCHECKS_ARE_ON()
+   }
+ 
++  ~LineBreakStrategy() {
++    if (did_prepare_ && RuntimeEnabledFeatures::
++                            ScoreLineBreakerUnconsumedLeadingFloatsEnabled())
++        [[unlikely]] {
++      ResetPrepared();
++    }
++  }
++
+   bool NeedsToPrepare() const {
+     return initiate_balancing_ || use_score_line_break_;
+   }
+ 
++  bool DidPrepare() const { return did_prepare_; }
++
++  void ResetPrepared() {
++    if (!did_prepare_) {
++      return;
++    }
++    did_prepare_ = false;
++    if (score_line_break_context_) {
++      score_line_break_context_->Reset();
++    }
++    if (initiate_balancing_) {
++      context_->SetBalancedAvailableWidth(std::nullopt);
++    }
++  }
++
+   void Prepare(InlineChildLayoutContext* context,
+                const InlineNode& node,
+                const ConstraintSpace& space,
+@@ -106,6 +130,7 @@
+                const LeadingFloats& leading_floats,
+                const InlineBreakToken* break_token,
+                ExclusionSpace* exclusion_space) {
++    did_prepare_ = true;
+     if (initiate_balancing_) {
+       Balance(context, node, space, opportunities, line_opportunity,
+               leading_floats, break_token, exclusion_space);
+@@ -131,6 +156,7 @@
+   }
+ 
+   void DidCreateLine(bool is_end_paragraph) {
++    did_prepare_ = false;
+     if (score_line_break_context_) [[unlikely]] {
+       score_line_break_context_->DidCreateLine(is_end_paragraph);
+     }
+@@ -217,8 +243,10 @@
+     }
+   }
+ 
++  InlineChildLayoutContext* context_ = nullptr;
+   bool initiate_balancing_ = false;
+   bool use_score_line_break_ = false;
++  bool did_prepare_ = false;
+   ScoreLineBreakContext* score_line_break_context_ = nullptr;
+ };
+ 
+@@ -1231,6 +1259,30 @@
+     container_builder_.Reset();
+     container_builder_.SetExclusionSpace(initial_exclusion_space);
+     is_line_created = false;
++    if (line_break_strategy.DidPrepare() &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      // A previous opportunity failed; rollback prepared line-break state so
++      // the next opportunity can prepare cleanly.
++      line_break_strategy.ResetPrepared();
++    }
++    if (ScoreLineBreakContext* score_context =
++            context_->GetScoreLineBreakContext();
++        score_context && !score_context->GetLineInfoList().IsEmpty()) {
++      const bool has_mismatched_start =
++          break_token
++              ? score_context->GetLineInfoList().Front().Start() !=
++                    break_token->Start()
++              : !score_context->GetLineInfoList().Front().Start().IsZero();
++      if ((!leading_floats.Empty() || opportunities_index > 0 ||
++           has_mismatched_start) &&
++          RuntimeEnabledFeatures::
++              ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++        // Cached lines were computed before these leading floats were
++        // positioned (or for a previous opportunity/pass) and cannot be reused.
++        score_context->GetLineInfoList().Clear();
++      }
++    }
+ 
+     LineLayoutOpportunity line_opportunity =
+         opportunity.ComputeLineLayoutOpportunity(constraint_space,
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h
+index 5650ffd..fc3aea8d 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h
++++ b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.h
+@@ -85,6 +85,7 @@
+ 
+  private:
+   friend class LineWidthsTest;
++  friend class ScoreLineBreakerTest;
+ 
+   void PositionLeadingFloats(ExclusionSpace&, LeadingFloats&);
+   PositionedFloat PositionFloat(LayoutUnit origin_block_bfc_offset,
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.cc b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+index 5d397e35..1450048 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+@@ -3967,8 +3967,18 @@
+         }
+       }
+ 
+-      *exclusion_space_ = item_result.exclusion_space_before_position_float;
+-      UpdateLineOpportunity();
++      // Only restore `exclusion_space_` and recompute the line opportunity when
++      // a subsequent float actually modified it. `ScoreLineBreaker` uses a
++      // synthetic `LineLayoutOpportunity` at offset 0, where re-querying an
++      // unchanged exclusion space would overwrite its width or mismatch
++      // offsets.
++      if (*exclusion_space_ !=
++              item_result.exclusion_space_before_position_float ||
++          !RuntimeEnabledFeatures::
++              ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) {
++        *exclusion_space_ = item_result.exclusion_space_before_position_float;
++        UpdateLineOpportunity();
++      }
+       break;
+     }
+   }
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.h b/third_party/blink/renderer/core/layout/inline/line_breaker.h
+index 8b8d6dd..4172d4d 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.h
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.h
+@@ -73,6 +73,10 @@
+   // `InlineNode::IsScoreLineBreakDisabled()`, but some conditions can change
+   // withoiut `CollectInlines`. They are determined by this.
+   bool ShouldDisableScoreLineBreak() const { return disable_score_line_break_; }
++  // True if there are leading floats that have not been consumed yet.
++  bool HasUnconsumedLeadingFloats() const {
++    return leading_floats_index_ < leading_floats_.Count();
++  }
+   // True if there are items that `ParagraphLineBreaker` doesn't support.
+   bool ShouldDisableBisectLineBreak() const {
+     return disable_bisect_line_break_;
+diff --git a/third_party/blink/renderer/core/layout/inline/score_line_break_context.h b/third_party/blink/renderer/core/layout/inline/score_line_break_context.h
+index 29179bbb..5c06c09 100644
+--- a/third_party/blink/renderer/core/layout/inline/score_line_break_context.h
++++ b/third_party/blink/renderer/core/layout/inline/score_line_break_context.h
+@@ -46,6 +46,15 @@
+   // Update states after a line was created.
+   void DidCreateLine(bool is_end_paragraph);
+ 
++  // Reset cached lines, break points, and suspension state when a layout pass
++  // is retried or aborted before `DidCreateLine()`.
++  void Reset() {
++    line_info_list_.Clear();
++    line_break_points_.Shrink(0);
++    line_break_points_index_ = 0;
++    is_suspended_ = false;
++  }
++
+  protected:
+   explicit ScoreLineBreakContext(LineInfoList& line_info_list)
+       : line_info_list_(line_info_list) {}
+diff --git a/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc b/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc
+index 291445b..7eed41e 100644
+--- a/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/score_line_breaker.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "third_party/blink/renderer/core/layout/inline/inline_break_token.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_node.h"
++#include "third_party/blink/renderer/core/layout/inline/leading_floats.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_breaker.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_info_list.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_widths.h"
+@@ -50,6 +51,43 @@
+   return false;
+ }
+ 
++// True if breaking the first line at `first_break` would leave a leading float
++// unconsumed or leave the first line empty (with no item creating a line box).
++bool LeavesLeadingFloatsUnconsumedOrEmpty(const LineInfo& first_line_info,
++                                          const LeadingFloats& leading_floats,
++                                          bool has_exclusions,
++                                          const LineBreakPoint& first_break) {
++  if (leading_floats.Empty() && !has_exclusions) {
++    return false;
++  }
++  if (!leading_floats.Empty() &&
++      first_break.offset.item_index <=
++          leading_floats.At(leading_floats.Count() - 1).item_index) {
++    return true;
++  }
++  if (first_break.offset == first_line_info.End()) {
++    return false;
++  }
++  if (!first_break) {
++    return true;
++  }
++  for (const InlineItemResult& item_result : first_line_info.Results()) {
++    if (!item_result.should_create_line_box) {
++      continue;
++    }
++    if (!item_result.item->Length()) {
++      return first_break.offset.item_index <= item_result.item_index;
++    }
++    // `InlineItemTextIndex::operator<=` is component-wise (`item_index <=` and
++    // `text_offset <=`). Every preceding item has `item_index + 1 <=
++    // start.item_index` and `EndOffset() <= start.text_offset`, so `offset <=
++    // item_result.Start()` holds iff `BreakLine()` stops before consuming any
++    // part of `item_result`.
++    return first_break.offset <= item_result.Start();
++  }
++  return false;  // HasLineIfEmpty() (e.g., contenteditable).
++}
++
+ }  // namespace
+ 
+ void ScoreLineBreaker::SetScoresOutForTesting(Vector<float>* scores_out) {
+@@ -68,14 +106,20 @@
+   DCHECK_LT(line_info_list.Size(), max_lines);
+   wtf_size_t line_index = 0;
+   if (!line_info_list.IsEmpty()) {
+-    line_index = line_info_list.Size();
+-    // To compute the next line after the last cached line, update
+-    // `break_token_` to the last cached break token.
+-    const LineInfo& last_line = line_info_list.Back();
+-    break_token_ = last_line.GetBreakToken();
+-    // The last line should not be the end of paragraph.
+-    // `SuspendUntilConsumed()` should have prevented this from happening.
+-    DCHECK(break_token_ && !last_line.HasForcedBreak());
++    if (!leading_floats.Empty() &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      line_info_list.Clear();
++    } else {
++      line_index = line_info_list.Size();
++      // To compute the next line after the last cached line, update
++      // `break_token_` to the last cached break token.
++      const LineInfo& last_line = line_info_list.Back();
++      break_token_ = last_line.GetBreakToken();
++      // The last line should not be the end of paragraph.
++      // `SuspendUntilConsumed()` should have prevented this from happening.
++      DCHECK(break_token_ && !last_line.HasForcedBreak());
++    }
+   }
+ 
+   // Compute line breaks and cache the results (`LineInfo`) up to
+@@ -103,6 +147,26 @@
+     LineInfo& line_info = line_info_list.Append();
+     line_breaker.NextLine(&line_info);
+     break_token_ = line_info.GetBreakToken();
++    if (line_breaker.HasUnconsumedLeadingFloats() &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      // Leading floats are positioned for the first line only. If any remain
++      // unconsumed, subsequent lines will reposition them, so stop and discard
++      // cached lines without suspending the context.
++      line_info_list.Clear();
++      return;
++    }
++    if (line_index == 0 && line_info.IsEmptyLine() &&
++        !line_info.IsEndParagraph() &&
++        (!leading_floats.Empty() || line_widths_.HasExclusions()) &&
++        RuntimeEnabledFeatures::
++            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
++      // An empty first line has zero block size and preserves
++      // first-formatted-line state, so subsequent lines cannot reuse
++      // `line_widths_` or cached lookahead lines from this pass.
++      line_info_list.Clear();
++      return;
++    }
+     if (RuntimeEnabledFeatures::ScoreLineBreakerAbortEnabled() &&
+         line_info.HasUnsuccessfulBlockInInline()) {
+       context.SuspendUntilEndParagraph();
+@@ -155,6 +219,18 @@
+   }
+   DCHECK(!break_points.empty());
+ 
++  if (LeavesLeadingFloatsUnconsumedOrEmpty(
++          line_info_list.Front(), leading_floats, line_widths_.HasExclusions(),
++          break_points[0]) &&
++      RuntimeEnabledFeatures::ScoreLineBreakerUnconsumedLeadingFloatsEnabled())
++      [[unlikely]] {
++    // Reject break points that would leave a leading float unconsumed or leave
++    // the first line empty, falling back to the greedy `line_info_list` which
++    // already consumed all leading floats on a non-empty first line.
++    break_points.clear();
++    return;
++  }
++
+   // If succeeded, clear the previously computed `line_info_list` if optimized
+   // break points are different.
+   DCHECK_EQ(line_info_list.Size(), break_points.size());
+diff --git a/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h b/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h
+index 1971c7754..457a34e 100644
+--- a/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h
++++ b/third_party/blink/renderer/core/layout/table/table_constraint_space_data.h
+@@ -5,11 +5,14 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_TABLE_TABLE_CONSTRAINT_SPACE_DATA_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_TABLE_TABLE_CONSTRAINT_SPACE_DATA_H_
+ 
++#include "base/check.h"
+ #include "base/check_op.h"
++#include "base/memory/scoped_refptr.h"
+ #include "third_party/blink/renderer/core/layout/geometry/logical_size.h"
+ #include "third_party/blink/renderer/core/layout/table/table_column_location.h"
+ #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
+ #include "third_party/blink/renderer/platform/text/writing_mode.h"
++#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ #include "third_party/blink/renderer/platform/wtf/ref_counted.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+@@ -21,6 +24,35 @@
+ // from most other algorithms, where the constraint space data is not shared.
+ class TableConstraintSpaceData : public RefCounted<TableConstraintSpaceData> {
+  public:
++  // TODO(crbug.com/591996483): Keeps a `TableConstraintSpaceData` alive and
++  // marks it as actively in use while a table section or row layout algorithm
++  // is on the stack, so re-entrant layout cannot free or replace it out from
++  // under the algorithm.
++  class ActiveLayoutScope {
++    STACK_ALLOCATED();
++
++   public:
++    explicit ActiveLayoutScope(const TableConstraintSpaceData* data)
++        : data_(data) {
++      CHECK(data_);
++      ++data_->active_layout_count_;
++    }
++    ActiveLayoutScope(const ActiveLayoutScope&) = delete;
++    ActiveLayoutScope& operator=(const ActiveLayoutScope&) = delete;
++    ~ActiveLayoutScope() {
++      DCHECK_GT(data_->active_layout_count_, 0u);
++      --data_->active_layout_count_;
++    }
++
++    const TableConstraintSpaceData& operator*() const { return *data_; }
++    const TableConstraintSpaceData* operator->() const { return data_.get(); }
++
++   private:
++    const scoped_refptr<const TableConstraintSpaceData> data_;
++  };
++
++  bool HasActiveLayout() const { return active_layout_count_ > 0; }
++
+   // |Section| holds the row index information used to map between table and
+   // section row indexes.
+   struct Section {
+@@ -185,6 +217,9 @@
+   // If the block-size of the table is specified (not 'auto').
+   bool is_table_block_size_specified;
+   bool has_collapsed_borders;
++
++ private:
++  mutable wtf_size_t active_layout_count_ = 0;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc b/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc
+index a8047f4a..2a6ecaf 100644
+--- a/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/table/table_row_layout_algorithm.cc
+@@ -35,8 +35,9 @@
+     : LayoutAlgorithm(params) {}
+ 
+ const LayoutResult* TableRowLayoutAlgorithm::Layout() {
+-  const TableConstraintSpaceData& table_data =
+-      *GetConstraintSpace().TableData();
++  const TableConstraintSpaceData::ActiveLayoutScope table_data_scope(
++      GetConstraintSpace().TableData());
++  const TableConstraintSpaceData& table_data = *table_data_scope;
+   const auto& row = table_data.rows[GetConstraintSpace().TableRowIndex()];
+ 
+   auto CreateCellConstraintSpace =
+diff --git a/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc b/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc
+index 3afcc4a8..d2f82c2 100644
+--- a/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/table/table_section_layout_algorithm.cc
+@@ -31,7 +31,9 @@
+ // +--------------------------+
+ const LayoutResult* TableSectionLayoutAlgorithm::Layout() {
+   const auto& constraint_space = GetConstraintSpace();
+-  const TableConstraintSpaceData& table_data = *constraint_space.TableData();
++  const TableConstraintSpaceData::ActiveLayoutScope table_data_scope(
++      constraint_space.TableData());
++  const TableConstraintSpaceData& table_data = *table_data_scope;
+   const auto& section =
+       table_data.sections[constraint_space.TableSectionIndex()];
+   const wtf_size_t start_row_index = section.start_row_index;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.cc b/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.cc
+index de53db9c..1036318 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.h"
+ 
++#include "base/check_op.h"
++#include "base/feature_list.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+@@ -69,13 +71,26 @@
+ 
+ BytesConsumer::Result BufferingBytesConsumer::BeginRead(
+     base::span<const char>& buffer) {
++  CHECK(read_state_ == ReadState::kNone ||
++        !base::FeatureList::IsEnabled(
++            kDeferBytesConsumerStateChangeInTwoPhaseRead));
+   // Stop delaying buffering on the first read as it will no longer be safe to
+   // drain the underlying |bytes_consumer_| anyway.
+   MaybeStartBuffering();
+ 
+   if (buffer_.empty()) {
+-    if (buffering_state_ != BufferingState::kStarted)
+-      return bytes_consumer_->BeginRead(buffer);
++    if (buffering_state_ != BufferingState::kStarted) {
++      Result result = bytes_consumer_->BeginRead(buffer);
++      if (result == Result::kOk) {
++        read_state_ = ReadState::kReadingFromUnderlying;
++      } else if ((result == Result::kDone || result == Result::kError) &&
++                 client_ &&
++                 base::FeatureList::IsEnabled(
++                     kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++        ClearClient();
++      }
++      return result;
++    }
+ 
+     if (has_seen_error_)
+       return Result::kError;
+@@ -97,11 +112,31 @@
+   GCedHeapVector<char>* first_chunk = buffer_[0];
+   DCHECK_LT(offset_for_first_chunk_, first_chunk->size());
+   buffer = base::span(*first_chunk).subspan(offset_for_first_chunk_);
++  read_state_ = ReadState::kReadingFromBuffer;
+   return Result::kOk;
+ }
+ 
+ BytesConsumer::Result BufferingBytesConsumer::EndRead(size_t read_size) {
++  CHECK(read_state_ != ReadState::kNone ||
++        !base::FeatureList::IsEnabled(
++            kDeferBytesConsumerStateChangeInTwoPhaseRead));
++
++  if (read_state_ == ReadState::kReadingFromUnderlying) {
++    // Keep `read_state_` active across `bytes_consumer_->EndRead()` so any
++    // synchronous `OnStateChange()` flushed during `EndRead()` is deferred.
++    Result result = bytes_consumer_->EndRead(read_size);
++    read_state_ = ReadState::kNone;
++    has_pending_state_change_ = false;
++    if ((result == Result::kDone || result == Result::kError) && client_ &&
++        base::FeatureList::IsEnabled(
++            kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++      ClearClient();
++    }
++    return result;
++  }
++
+   if (buffer_.empty()) {
++    read_state_ = ReadState::kNone;
+     if (buffering_state_ != BufferingState::kStarted)
+       return bytes_consumer_->EndRead(read_size);
+ 
+@@ -111,9 +146,10 @@
+ 
+   GCedHeapVector<char>* first_chunk = buffer_[0];
+ 
+-  DCHECK_LE(offset_for_first_chunk_ + read_size, first_chunk->size());
++  DCHECK_LE(read_size, first_chunk->size() - offset_for_first_chunk_);
+   offset_for_first_chunk_ += read_size;
+ 
++  bool should_buffer_data = has_pending_state_change_;
+   if (offset_for_first_chunk_ == first_chunk->size()) {
+     const bool was_waiting_for_capacity = is_limiting_total_buffer_size_ &&
+                                           !has_seen_end_of_data_ &&
+@@ -127,34 +163,61 @@
+     first_chunk = nullptr;
+     buffer_.pop_front();
+     if (was_waiting_for_capacity && total_buffer_size_ < kMaxBufferSize) {
+-      // We might have stopped buffering due to not having enough space, so try
+-      // reading more.
+-      BufferData();
+-      if (has_seen_error_) {
+-        DCHECK(buffer_.empty());
+-        return Result::kError;
+-      }
++      should_buffer_data = true;
+     }
+   }
+ 
+-  if (buffer_.empty() && has_seen_end_of_data_) {
+-    ClearClient();
+-    return Result::kDone;
++  if (should_buffer_data) {
++    // We might have stopped buffering due to not having enough space or an
++    // active two-phase read, so try reading more before clearing `read_state_`.
++    BufferData();
++  }
++  read_state_ = ReadState::kNone;
++  has_pending_state_change_ = false;
++
++  if (has_seen_error_) {
++    DCHECK(buffer_.empty());
++    return Result::kError;
++  }
++
++  if (buffer_.empty()) {
++    if (has_seen_end_of_data_) {
++      ClearClient();
++      return Result::kDone;
++    }
++    if (buffering_state_ != BufferingState::kStarted) {
++      const PublicState state = bytes_consumer_->GetPublicState();
++      if (state != PublicState::kReadableOrWaiting &&
++          base::FeatureList::IsEnabled(
++              kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++        ClearClient();
++        return state == PublicState::kClosed ? Result::kDone : Result::kError;
++      }
++    }
+   }
+   return Result::kOk;
+ }
+ 
+ scoped_refptr<BlobDataHandle> BufferingBytesConsumer::DrainAsBlobDataHandle(
+     BlobSizePolicy policy) {
++  CHECK(read_state_ == ReadState::kNone ||
++        !base::FeatureList::IsEnabled(
++            kDeferBytesConsumerStateChangeInTwoPhaseRead));
+   return bytes_consumer_->DrainAsBlobDataHandle(policy);
+ }
+ 
+ scoped_refptr<EncodedFormData> BufferingBytesConsumer::DrainAsFormData() {
++  CHECK(read_state_ == ReadState::kNone ||
++        !base::FeatureList::IsEnabled(
++            kDeferBytesConsumerStateChangeInTwoPhaseRead));
+   return bytes_consumer_->DrainAsFormData();
+ }
+ 
+ mojo::ScopedDataPipeConsumerHandle BufferingBytesConsumer::DrainAsDataPipe(
+     DrainedDataPipeClient** client) {
++  CHECK(read_state_ == ReadState::kNone ||
++        !base::FeatureList::IsEnabled(
++            kDeferBytesConsumerStateChangeInTwoPhaseRead));
+   if (buffering_state_ != BufferingState::kStarted)
+     return bytes_consumer_->DrainAsDataPipe(client);
+ 
+@@ -177,6 +240,9 @@
+ }
+ 
+ void BufferingBytesConsumer::Cancel() {
++  CHECK(read_state_ == ReadState::kNone ||
++        !base::FeatureList::IsEnabled(
++            kDeferBytesConsumerStateChangeInTwoPhaseRead));
+   ClearClient();
+   bytes_consumer_->Cancel();
+ }
+@@ -214,6 +280,13 @@
+ 
+ void BufferingBytesConsumer::OnStateChange() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (read_state_ != ReadState::kNone &&
++      base::FeatureList::IsEnabled(
++          kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++    // Defer buffering and client notifications until EndRead() completes.
++    has_pending_state_change_ = true;
++    return;
++  }
+   BytesConsumer::Client* client = client_;
+   BufferData();
+   if (client)
+@@ -245,6 +318,7 @@
+     }
+     if (result != Result::kOk) {
+       buffer_.clear();
++      offset_for_first_chunk_ = 0;
+       total_buffer_size_ = 0;
+       has_seen_error_ = true;
+       ClearClient();
+diff --git a/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.h b/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.h
+index 2fa0b76..c1d48e7 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.h
++++ b/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.h
+@@ -108,6 +108,14 @@
+   };
+   BufferingState buffering_state_ = BufferingState::kDelayed;
+ 
++  enum class ReadState {
++    kNone,
++    kReadingFromBuffer,
++    kReadingFromUnderlying,
++  };
++  ReadState read_state_ = ReadState::kNone;
++
++  bool has_pending_state_change_ = false;
+   bool has_seen_end_of_data_ = false;
+   bool has_seen_error_ = false;
+   bool is_limiting_total_buffer_size_;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/bytes_consumer.cc b/third_party/blink/renderer/platform/loader/fetch/bytes_consumer.cc
+index d0f5166..e9b7f2d 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/bytes_consumer.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/bytes_consumer.cc
+@@ -6,6 +6,9 @@
+ 
+ namespace blink {
+ 
++BASE_FEATURE(kDeferBytesConsumerStateChangeInTwoPhaseRead,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ namespace {
+ 
+ class ErroredBytesConsumer final : public BytesConsumer {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/bytes_consumer.h b/third_party/blink/renderer/platform/loader/fetch/bytes_consumer.h
+index 1d774eb5..6c4a382 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/bytes_consumer.h
++++ b/third_party/blink/renderer/platform/loader/fetch/bytes_consumer.h
+@@ -7,6 +7,7 @@
+ 
+ #include <ostream>
+ 
++#include "base/feature_list.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/notreached.h"
+ #include "third_party/blink/renderer/platform/blob/blob_data.h"
+@@ -18,6 +19,9 @@
+ 
+ namespace blink {
+ 
++PLATFORM_EXPORT BASE_DECLARE_FEATURE(
++    kDeferBytesConsumerStateChangeInTwoPhaseRead);
++
+ // BytesConsumer represents the "consumer" side of a data pipe. A user
+ // can read data from it.
+ //
+@@ -69,7 +73,8 @@
+     // This function is not called when the state change is trigerred by
+     // public methods called by a user. For example, when a user reads
+     // data by |read| and the state changes from waiting to readable, this
+-    // function will not be called.
++    // function will not be called. This function is also not called while a
++    // two-phase read is in progress.
+     virtual void OnStateChange() = 0;
+ 
+     // Each implementation should return a string that represents the
+@@ -87,6 +92,7 @@
+   // Returns Error when errored.
+   // When not readable, the caller doesn't have to (and must not) call
+   // EndRead, because the read session implicitly ends in that case.
++  // Another BeginRead must not be called while a two-phase read is active.
+   //
+   // `buffer` will become invalid when this object becomes unreachable,
+   // even if EndRead is not called.
+diff --git a/third_party/blink/renderer/platform/loader/fetch/raw_resource.cc b/third_party/blink/renderer/platform/loader/fetch/raw_resource.cc
+index 16dda90..f19e30b4 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/raw_resource.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/raw_resource.cc
+@@ -28,8 +28,10 @@
+ #include <memory>
+ #include <variant>
+ 
++#include "base/auto_reset.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/feature_list.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/public/mojom/loader/request_context_frame_type.mojom-blink.h"
+@@ -44,6 +46,7 @@
+ #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
+ #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
++#include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+ namespace blink {
+ 
+@@ -119,24 +122,46 @@
+         resource_(resource),
+         client_(&client) {}
+   void OnStateChange() override {
++    const bool defer_state_change = base::FeatureList::IsEnabled(
++        kDeferBytesConsumerStateChangeInTwoPhaseRead);
++    if (in_on_state_change_ && defer_state_change) {
++      return;
++    }
+     auto* client = client_.Get();
+     if (!client) {
+       return;
+     }
++    base::AutoReset<bool> auto_reset(&in_on_state_change_, true);
+     while (resource_->HasClient(client)) {
+       base::span<const char> buffer;
+       auto result = bytes_consumer_->BeginRead(buffer);
+-      if (result == BytesConsumer::Result::kShouldWait)
++      if (result == BytesConsumer::Result::kShouldWait) {
+         return;
++      }
+       if (result == BytesConsumer::Result::kOk) {
+-        client->DataReceived(resource_, buffer);
+-        result = bytes_consumer_->EndRead(buffer.size());
++        if (defer_state_change) {
++          // Complete the two-phase read before notifying the client, since
++          // DataReceived() may synchronously run script or cancel the load.
++          Vector<char> data(buffer);
++          result = bytes_consumer_->EndRead(buffer.size());
++          client->DataReceived(resource_, data);
++        } else {
++          client->DataReceived(resource_, buffer);
++          result = bytes_consumer_->EndRead(buffer.size());
++        }
+       }
+       if (result != BytesConsumer::Result::kOk) {
++        if (defer_state_change) {
++          client_ = nullptr;
++          bytes_consumer_->ClearClient();
++        }
+         return;
+       }
+     }
+     client_ = nullptr;
++    if (defer_state_change) {
++      bytes_consumer_->ClearClient();
++    }
+   }
+ 
+   String DebugName() const override { return "PreloadBytesConsumerClient"; }
+@@ -152,6 +177,7 @@
+   const Member<BytesConsumer> bytes_consumer_;
+   const Member<RawResource> resource_;
+   WeakMember<RawResourceClient> client_;
++  bool in_on_state_change_ = false;
+ };
+ 
+ void RawResource::DidAddClient(ResourceClient* c) {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
+index 39d8daf..3f24285 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
+@@ -8,6 +8,7 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/feature_list.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+@@ -40,14 +41,27 @@
+         task_runner_(std::move(task_runner)) {}
+ 
+   Result BeginRead(base::span<const char>& buffer) override {
++    CHECK(!in_two_phase_read_ ||
++          !base::FeatureList::IsEnabled(
++              kDeferBytesConsumerStateChangeInTwoPhaseRead));
+     buffer = {};
+     switch (GetPublicState()) {
+       case PublicState::kReadableOrWaiting:
+         break;
+       case PublicState::kClosed:
++        if (bytes_consumer_client_ &&
++            base::FeatureList::IsEnabled(
++                kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++          ClearClient();
++        }
+         HandleResult(Result::kDone);
+         return Result::kDone;
+       case PublicState::kErrored:
++        if (bytes_consumer_client_ &&
++            base::FeatureList::IsEnabled(
++                kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++          ClearClient();
++        }
+         HandleResult(Result::kError);
+         return Result::kError;
+     }
+@@ -75,28 +89,72 @@
+         }
+       }
+     }
+-    HandleResult(result);
+-    return result;
+-  }
+-  Result EndRead(size_t read_size) override {
+-    DCHECK_LE(read_size, lookahead_bytes_);
+-    lookahead_bytes_ -= read_size;
+-    auto result = bytes_consumer_->EndRead(read_size);
+-    switch (GetPublicState()) {
+-      case PublicState::kReadableOrWaiting:
+-        break;
+-      case PublicState::kClosed:
+-        HandleResult(Result::kDone);
+-        return Result::kDone;
+-      case PublicState::kErrored:
+-        HandleResult(Result::kError);
+-        return Result::kError;
++    if (result == Result::kOk) {
++      in_two_phase_read_ = true;
++    } else if ((result == Result::kDone || result == Result::kError) &&
++               bytes_consumer_client_ &&
++               base::FeatureList::IsEnabled(
++                   kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++      ClearClient();
+     }
+     HandleResult(result);
+     return result;
+   }
++  Result EndRead(size_t read_size) override {
++    CHECK(in_two_phase_read_ ||
++          !base::FeatureList::IsEnabled(
++              kDeferBytesConsumerStateChangeInTwoPhaseRead));
++    DCHECK_LE(read_size, lookahead_bytes_);
++    lookahead_bytes_ -= read_size;
++    // Keep `in_two_phase_read_` active across `bytes_consumer_->EndRead()` so
++    // synchronous state-change callbacks do not re-enter `OnStateChange()`.
++    auto result = bytes_consumer_->EndRead(read_size);
++    in_two_phase_read_ = false;
++    switch (GetPublicState()) {
++      case PublicState::kReadableOrWaiting:
++        break;
++      case PublicState::kClosed:
++        has_pending_on_state_change_ = false;
++        if (bytes_consumer_client_ &&
++            base::FeatureList::IsEnabled(
++                kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++          ClearClient();
++        }
++        HandleResult(Result::kDone);
++        return Result::kDone;
++      case PublicState::kErrored:
++        has_pending_on_state_change_ = false;
++        if (bytes_consumer_client_ &&
++            base::FeatureList::IsEnabled(
++                kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++          ClearClient();
++        }
++        HandleResult(Result::kError);
++        return Result::kError;
++    }
++    if ((result == Result::kDone || result == Result::kError) &&
++        bytes_consumer_client_ &&
++        base::FeatureList::IsEnabled(
++            kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++      ClearClient();
++    }
++    HandleResult(result);
++    if (result == Result::kDone || result == Result::kError) {
++      has_pending_on_state_change_ = false;
++    } else if (!in_on_state_change_ && state_ == State::kLoading &&
++               !loader_->IsAborted() &&
++               std::exchange(has_pending_on_state_change_, false)) {
++      task_runner_->PostTask(
++          FROM_HERE, base::BindOnce(&DelegatingBytesConsumer::OnStateChange,
++                                    WrapPersistent(this)));
++    }
++    return result;
++  }
+   scoped_refptr<BlobDataHandle> DrainAsBlobDataHandle(
+       BlobSizePolicy policy) override {
++    CHECK(!in_two_phase_read_ ||
++          !base::FeatureList::IsEnabled(
++              kDeferBytesConsumerStateChangeInTwoPhaseRead));
+     if (loader_->IsAborted()) {
+       return nullptr;
+     }
+@@ -107,6 +165,9 @@
+     return handle;
+   }
+   scoped_refptr<EncodedFormData> DrainAsFormData() override {
++    CHECK(!in_two_phase_read_ ||
++          !base::FeatureList::IsEnabled(
++              kDeferBytesConsumerStateChangeInTwoPhaseRead));
+     if (loader_->IsAborted()) {
+       return nullptr;
+     }
+@@ -118,6 +179,9 @@
+   }
+   mojo::ScopedDataPipeConsumerHandle DrainAsDataPipe(
+       DrainedDataPipeClient** client) override {
++    CHECK(!in_two_phase_read_ ||
++          !base::FeatureList::IsEnabled(
++              kDeferBytesConsumerStateChangeInTwoPhaseRead));
+     if (client) {
+       *client = nullptr;
+     }
+@@ -145,11 +209,15 @@
+   }
+   void ClearClient() override { bytes_consumer_client_ = nullptr; }
+   void Cancel() override {
++    CHECK(!in_two_phase_read_ ||
++          !base::FeatureList::IsEnabled(
++              kDeferBytesConsumerStateChangeInTwoPhaseRead));
+     if (GetPublicState() != PublicState::kReadableOrWaiting) {
+       return;
+     }
+ 
+     state_ = State::kCancelled;
++    has_pending_on_state_change_ = false;
+ 
+     if (in_on_state_change_) {
+       has_pending_state_change_signal_ = true;
+@@ -191,12 +259,35 @@
+     state_ = (bytes_consumer_->GetPublicState() == PublicState::kClosed)
+                  ? State::kDone
+                  : State::kErrored;
++    has_pending_on_state_change_ = false;
++    if (in_two_phase_read_ &&
++        base::FeatureList::IsEnabled(
++            kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++      // Defer surfacing the terminal state until EndRead() completes.
++      ClearClient();
++      return;
++    }
+     if (bytes_consumer_client_) {
+-      bytes_consumer_client_->OnStateChange();
++      BytesConsumer::Client* client = bytes_consumer_client_;
++      if (base::FeatureList::IsEnabled(
++              kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++        ClearClient();
++      }
++      client->OnStateChange();
+     }
+   }
+ 
+   void OnStateChange() override {
++    if (base::FeatureList::IsEnabled(
++            kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++      if (loader_->IsAborted() || state_ != State::kLoading) {
++        return;
++      }
++      if (in_two_phase_read_) {
++        has_pending_on_state_change_ = true;
++        return;
++      }
++    }
+     DCHECK(!in_on_state_change_);
+     DCHECK(!has_pending_state_change_signal_);
+     DCHECK(!waiting_for_lookahead_bytes_);
+@@ -241,7 +332,13 @@
+       // Cancel() on seeing it.
+       HandleResult(result);
+       if (bytes_consumer_client_) {
+-        bytes_consumer_client_->OnStateChange();
++        BytesConsumer::Client* client = bytes_consumer_client_;
++        if (state_ != State::kLoading &&
++            base::FeatureList::IsEnabled(
++                kDeferBytesConsumerStateChangeInTwoPhaseRead)) {
++          ClearClient();
++        }
++        client->OnStateChange();
+       }
+       if (!waiting_for_lookahead_bytes_) {
+         break;
+@@ -274,6 +371,14 @@
+           break;
+       }
+     }
++
++    if (!in_two_phase_read_ && state_ == State::kLoading &&
++        !loader_->IsAborted() &&
++        std::exchange(has_pending_on_state_change_, false)) {
++      task_runner_->PostTask(
++          FROM_HERE, base::BindOnce(&DelegatingBytesConsumer::OnStateChange,
++                                    WrapPersistent(this)));
++    }
+   }
+ 
+   void Trace(Visitor* visitor) const override {
+@@ -336,7 +441,11 @@
+   // The size of body which has been reported to |loader_|.
+   size_t lookahead_bytes_ = 0;
+   State state_ = State::kLoading;
++  bool in_two_phase_read_ = false;
+   bool in_on_state_change_ = false;
++  // Set when OnStateChange is invoked while a two-phase read is active so it
++  // can be re-posted asynchronously after EndRead() completes.
++  bool has_pending_on_state_change_ = false;
+   // Set when |state_| changes in OnStateChange.
+   bool has_pending_state_change_signal_ = false;
+   // Set when BeginRead returns kShouldWait due to |lookahead_bytes_| in
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 477ee28..2096ddfb 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5885,6 +5885,12 @@
+       status: "stable",
+     },
+     {
++      // Stops score line breaking and clears cached lines when leading floats
++      // remain unconsumed or cannot be preserved across lines.
++      name: "ScoreLineBreakerUnconsumedLeadingFloats",
++      status: "stable",
++    },
++    {
+       // https://github.com/w3c/window-management/issues/149
+       name: "ScreenDetailedHdrHeadroom",
+       status: "experimental",
