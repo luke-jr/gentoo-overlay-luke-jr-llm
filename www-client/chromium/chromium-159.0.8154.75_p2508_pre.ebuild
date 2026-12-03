@@ -193,17 +193,18 @@ SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
 # The 159 branch's changes after the 159.0.8154.75 tag, up to #2508 (see its header), and the
-# carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted
-# bounds and clip-path linear() easing (crbug 568408119), native paint worklet keyframe
-# resolution on dirty layout trees (crbug 587057770), timing functions with extreme and
-# non-finite values (crbug 587542721), the composebox query controller's re-entrant
-# destruction (b:590930512), ResponseBodyLoader's re-entrant state changes (crbugs 589555669,
-# 589824263; merged to 160) and buffer handling (crbug 590363717; on main only), V8 Maglev's
-# root-constant checks of constant inputs (crbug 590772715; in V8's 16.0 branch), V8's generic
-# error creation running JS (sandbox, crbug 590962346; in V8's 16.0 branch), Autofill AI's
-# cached encrypted SPII outliving its TTL (crbug 548257908; merged to 160), and cc's impl-only
-# animation events re-entering keyframe model iteration (crbug 513791322; merged to 160; with its
-# prerequisite, the paint worklet stale value fix, crbug 581870108).
+# carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
+# and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
+# dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
+# 587542721), the composebox query controller's re-entrant destruction (b:590930512),
+# ResponseBodyLoader's re-entrant state changes (crbugs 589555669, 589824263; merged to 160) and
+# buffer handling (crbug 590363717; on main only), V8 Maglev's root-constant checks of constant
+# inputs (crbug 590772715; in V8's 16.0 branch), V8's generic error creation running JS (sandbox,
+# crbug 590962346; in V8's 16.0 branch), Autofill AI's cached encrypted SPII outliving its TTL
+# (crbug 548257908; merged to 160), cc's impl-only animation events re-entering keyframe model
+# iteration (crbug 513791322; merged to 160; with its prerequisite, the paint worklet stale value
+# fix, crbug 581870108), and the composebox and searchbox handlers' use after their destruction
+# when opening a query (crbug 580286718; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.75-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -217,6 +218,7 @@ CHROMIUM_FIXES=(
 	chromium-159-autofill-ai-encrypted-spii-eviction.patch
 	chromium-159-npw-stale-inactive-effect-value.patch
 	chromium-159-cc-impl-only-event-reentrancy.patch
+	chromium-159-composebox-handler-query-open-uaf.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
