@@ -198,13 +198,11 @@ LICENSE+=" rar? ( unRAR )"
 # (accepted only explicitly, with **) until 160 is the Early Stable.
 SLOT="beta/fixes"
 
-# The 160 branch's changes after the 160.0.8195.13 tag, up to #199 (see its header), and the
-# carried fixes 160 hasn't merged: the payment handler taking focus while hidden (crbug
-# 590196189; merged to 159), ResponseBodyLoader's buffer handling (crbug 590363717; on main) and
-# the parser's attributes on custom elements (crbug 590071829; merged to 159).
+# The 160 branch's changes after the 160.0.8195.13 tag, up to #209 (see its header), and the
+# carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on main)
+# and the parser's attributes on custom elements (crbug 590071829; merged to 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.13-branch-fixes.patch
-	chromium-160-payment-handler-hidden-focus.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-custom-element-parser-attributes.patch
 )

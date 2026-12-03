@@ -339,8 +339,8 @@ OpenXR's with `USE=-openxr`, XNNPACK's RISC-V kernels).
 
 ## 160
 
-`160.0.8195.13_p199_pre` is 160's Beta build: the 160.0.8195.13 tag (the branch's newest,
-8195@{#142}) plus the branch up to 8195@{#199} (`files/chromium-160.0.8195.13-branch-fixes.patch`) of 160's release branch (`refs/branch-heads/8195`, cut 2026-12-01; Linux Dev moves to it),
+`160.0.8195.13_p209_pre` is 160's Beta build: the 160.0.8195.13 tag (the branch's newest,
+8195@{#142}) plus the branch up to 8195@{#209} (`files/chromium-160.0.8195.13-branch-fixes.patch`) of 160's release branch (`refs/branch-heads/8195`, cut 2026-12-01; Linux Dev moves to it),
 from Google's lite tarball of 160.0.8195.7 (the Linux Beta) plus
 `files/chromium-160.0.8195.7-to-160.0.8195.13.patch`:
 `SLOT="beta/fixes"` since 160.0.8195.7 became the Linux Beta (2026-12-02; `unstable/fixes` before), no
