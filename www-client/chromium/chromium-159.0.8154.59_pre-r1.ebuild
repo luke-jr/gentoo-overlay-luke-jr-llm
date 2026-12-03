@@ -46,10 +46,9 @@ CRUBIT_DATE="20261104"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="8f644ae974c69af28134dd8b3b4ca4cf20bfe602"
 # 159.0.8154.59 is a tag without a tarball (Google's Early Stable, as is .58; refs/branch-heads/8154
-# @{#2443}): built from Google's lite tarball of 159.0.8154.33 (the newest 159 tarball, on the
-# minibranch refs/branch-heads/8154_18) plus files/chromium-159.0.8154.33-to-159.0.8154.59.patch
-# (see its header).
-CHROMIUM_TARBALL_PV="159.0.8154.33"
+# @{#2443}): built from Google's lite tarball of 159.0.8154.58 (#2442) plus
+# files/chromium-159.0.8154.58-to-159.0.8154.59.patch (its VERSION commit and the stamps).
+CHROMIUM_TARBALL_PV="159.0.8154.58"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
