@@ -196,10 +196,11 @@ SLOT="beta/fixes"
 
 # The 160 branch's changes after the 160.0.8195.7 tag, up to #141 (see its header), and
 # carried fixes 160 hasn't merged: the payment handler taking focus while hidden (crbug
-# 590196189; merged to 159).
+# 590196189; merged to 159) and ResponseBodyLoader's buffer handling (crbug 590363717; on main).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.7-branch-fixes.patch
 	chromium-160-payment-handler-hidden-focus.patch
+	chromium-160-response-body-loader-buffer-hardening.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
