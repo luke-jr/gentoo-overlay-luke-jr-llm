@@ -1,0 +1,588 @@
+Chromium 159.0.8154.75 + the later changes of its release branch, up to
+d48bf951bb81db58e539a11b49b251e0cb0d757a (refs/branch-heads/8154@{#2486}), for the
+159.0.8154.75 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
+chromium-159.0.8154.58-to-159.0.8154.75.patch). The newest change it carries is
+8154@{#2486}.
+
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.75..d48bf951bb81 (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.75
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 159.0.8154.75 tag are not tags yet),
+the DEPS files and the stamp files stay at 159.0.8154.75.
+
+Commits contributing to it (oldest first):
+  b710ab37caa9 [M159] [Offline Pages] Scope offline request headers to their intended load (8154@{#2485})
+  d48bf951bb81 [M159] Validate fetch properties in StyleImageCache before reuse (8154@{#2486})
+
+Checked: applies to the 159.0.8154.75 tree; every patched file is byte-identical to its
+version at d48bf951bb81.
+
+Apply with git apply.
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 2437a874..035d59e 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -773,6 +773,7 @@
+ #if BUILDFLAG(ENABLE_OFFLINE_PAGES)
+ #include "chrome/browser/offline_pages/offline_page_tab_helper.h"
+ #include "chrome/browser/offline_pages/offline_page_url_loader_request_interceptor.h"
++#include "chrome/browser/offline_pages/offline_page_url_loader_throttle.h"
+ #endif
+ 
+ #if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
+@@ -6279,6 +6280,13 @@
+   Profile* profile = Profile::FromBrowserContext(browser_context);
+   CHECK(profile, base::NotFatalUntil::M163);
+ 
++#if BUILDFLAG(ENABLE_OFFLINE_PAGES)
++  // Strip internal X-Chrome-offline headers before network dispatch or
++  // redirect.
++  result.push_back(
++      std::make_unique<offline_pages::OfflinePageURLLoaderThrottle>());
++#endif
++
+   // TopChromeWebUIProfile only hosts Top Chrome WebUIs, and does not have the
+   // keyed services and prefs that the throttles below depend on.
+   if (profile->IsTopChromeWebUIProfile()) {
+diff --git a/chrome/browser/offline_pages/BUILD.gn b/chrome/browser/offline_pages/BUILD.gn
+index 188db1b..37ce685 100644
+--- a/chrome/browser/offline_pages/BUILD.gn
++++ b/chrome/browser/offline_pages/BUILD.gn
+@@ -22,6 +22,7 @@
+     "offline_page_tab_helper.h",
+     "offline_page_url_loader.h",
+     "offline_page_url_loader_request_interceptor.h",
++    "offline_page_url_loader_throttle.h",
+     "offline_page_utils.h",
+     "offliner_helper.h",
+     "offliner_user_data.h",
+@@ -45,6 +46,8 @@
+     "//components/tabs:public",
+     "//content/public/browser",
+     "//net",
++    "//services/network/public/cpp",
++    "//third_party/blink/public/common",
+     "//ui/base/unowned_user_data",
+     "//url",
+   ]
+@@ -62,6 +65,7 @@
+     "offline_page_tab_helper.cc",
+     "offline_page_url_loader.cc",
+     "offline_page_url_loader_request_interceptor.cc",
++    "offline_page_url_loader_throttle.cc",
+     "offline_page_utils.cc",
+     "offliner_helper.cc",
+     "offliner_user_data.cc",
+@@ -160,6 +164,7 @@
+     "offline_page_navigation_throttle_unittest.cc",
+     "offline_page_request_handler_unittest.cc",
+     "offline_page_tab_helper_unittest.cc",
++    "offline_page_url_loader_throttle_unittest.cc",
+     "offline_page_utils_unittest.cc",
+     "recent_tab_helper_unittest.cc",
+     "visuals_decoder_impl_unittest.cc",
+diff --git a/chrome/browser/offline_pages/offline_page_request_handler.cc b/chrome/browser/offline_pages/offline_page_request_handler.cc
+index f31c61b5..a9f92d7 100644
+--- a/chrome/browser/offline_pages/offline_page_request_handler.cc
++++ b/chrome/browser/offline_pages/offline_page_request_handler.cc
+@@ -205,24 +205,27 @@
+       Profile::FromBrowserContext(web_contents->GetBrowserContext());
+   SimpleFactoryKey* key = profile->GetProfileKey();
+ 
+-  // If an int64 offline ID is present in the offline header, try to load that
+-  // particular version.
++  // If an offline ID is present in the offline header, bind lookup strictly to
++  // that particular page rather than falling back to URL matching.
+   if (!offline_header.id.empty()) {
+     int64_t offline_id;
+-    if (base::StringToInt64(offline_header.id, &offline_id)) {
+-      OfflinePageModel* offline_page_model =
+-          OfflinePageModelFactory::GetForKey(key);
+-      if (!offline_page_model) {
+-        FailedToFindOfflinePage(RequestResult::OFFLINE_PAGE_NOT_FOUND,
+-                                network_state, job);
+-        return;
+-      }
+-      offline_page_model->GetPageByOfflineId(
+-          offline_id,
+-          base::BindOnce(&GetPageByOfflineIdDone, url, offline_header,
+-                         network_state, web_contents_getter, job));
++    if (!base::StringToInt64(offline_header.id, &offline_id) ||
++        offline_id == OfflinePageModel::kInvalidOfflineId) {
++      FailedToFindOfflinePage(RequestResult::OFFLINE_PAGE_NOT_FOUND,
++                              network_state, job);
+       return;
+     }
++    OfflinePageModel* offline_page_model =
++        OfflinePageModelFactory::GetForKey(key);
++    if (!offline_page_model) {
++      FailedToFindOfflinePage(RequestResult::OFFLINE_PAGE_NOT_FOUND,
++                              network_state, job);
++      return;
++    }
++    offline_page_model->GetPageByOfflineId(
++        offline_id, base::BindOnce(&GetPageByOfflineIdDone, url, offline_header,
++                                   network_state, web_contents_getter, job));
++    return;
+   }
+ 
+   OfflinePageUtils::SelectPagesForURL(
+diff --git a/chrome/browser/offline_pages/offline_page_tab_helper.cc b/chrome/browser/offline_pages/offline_page_tab_helper.cc
+index 5a2ea95..466760e0 100644
+--- a/chrome/browser/offline_pages/offline_page_tab_helper.cc
++++ b/chrome/browser/offline_pages/offline_page_tab_helper.cc
+@@ -10,6 +10,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/time/time.h"
+ #include "base/uuid.h"
+ #include "build/build_config.h"
+@@ -192,14 +193,27 @@
+   provisional_offline_info_.Clear();
+ }
+ 
++void OfflinePageTabHelper::DidRedirectNavigation(
++    content::NavigationHandle* navigation_handle) {
++  if (!navigation_handle->IsInPrimaryMainFrame()) {
++    return;
++  }
++
++  // Strip the internal offline header on any redirect (including same-origin
++  // redirects) so subsequent legs cannot re-trigger offline interception.
++  navigation_handle->RemoveRequestHeader(kOfflinePageHeader);
++}
++
+ void OfflinePageTabHelper::DidFinishNavigation(
+     content::NavigationHandle* navigation_handle) {
+   // Skips non-main frame.
+   if (!navigation_handle->IsInPrimaryMainFrame())
+     return;
+ 
+-  if (!navigation_handle->HasCommitted())
++  if (!navigation_handle->HasCommitted()) {
++    reloading_url_on_net_error_ = false;
+     return;
++  }
+ 
+   if (navigation_handle->IsSameDocument())
+     return;
+@@ -218,7 +232,6 @@
+   // This is a new navigation so we can invalidate any previously scheduled
+   // operations.
+   weak_ptr_factory_.InvalidateWeakPtrs();
+-  reloading_url_on_net_error_ = false;
+ 
+   FinalizeOfflineInfo(navigation_handle);
+   provisional_offline_info_.Clear();
+@@ -268,6 +281,13 @@
+ 
+ void OfflinePageTabHelper::TryLoadingOfflinePageOnNetError(
+     content::NavigationHandle* navigation_handle) {
++  // Consume the reload guard here (rather than clearing it unconditionally at
++  // the top of DidFinishNavigation) so a NET_ERROR reload that fails again
++  // bails out after one attempt instead of looping when RecentTabHelper
++  // preserves the tab's last_n snapshot across error-page commits.
++  const bool was_reloading_on_net_error =
++      std::exchange(reloading_url_on_net_error_, false);
++
+   // If the offline page has been loaded successfully, nothing more to do.
+   net::Error error_code = navigation_handle->GetNetErrorCode();
+   if (error_code == net::OK)
+@@ -276,8 +296,9 @@
+   // We might be reloading the URL in order to fetch the offline page.
+   // * If successful, nothing to do.
+   // * Otherwise, we're hitting error again. Bail out to avoid loop.
+-  if (reloading_url_on_net_error_)
++  if (was_reloading_on_net_error) {
+     return;
++  }
+ 
+   // When the navigation starts, the request might be intercepted to serve the
+   // offline content if the network is detected to be in disconnected or poor
+@@ -296,7 +317,11 @@
+   // When there is no valid tab android there is nowhere to show the offline
+   // page, so we can leave.
+   int tab_id;
+-  if (!OfflinePageUtils::GetTabId(web_contents(), &tab_id)) {
++  const bool has_tab_id =
++      tab_id_getter_for_testing_
++          ? tab_id_getter_for_testing_.Run(web_contents(), &tab_id)
++          : OfflinePageUtils::GetTabId(web_contents(), &tab_id);
++  if (!has_tab_id) {
+     // No need to report NO_TAB_ID since it should have already been detected
+     // and reported in offline page request handler.
+     return;
+@@ -321,16 +346,24 @@
+     return;
+   }
+ 
+-  reloading_url_on_net_error_ = true;
+-
+-  // Reloads the page with extra header set to force loading the offline page.
++  // Reloads the page with extra header set to force loading the matched offline
++  // page, and strip extra headers on cross-origin redirects. Arm
++  // `reloading_url_on_net_error_` after LoadURLWithParams() (only when a
++  // navigation or pending entry remains active) so synchronously aborting an
++  // earlier pending navigation inside LoadURLWithParams() cannot clear the
++  // guard, while a synchronously cancelled reload does not leave it stuck.
+   content::NavigationController::LoadURLParams load_params(
+       offline_pages.front().url);
+   load_params.transition_type = ui::PAGE_TRANSITION_RELOAD;
+   OfflinePageHeader offline_header;
+   offline_header.reason = OfflinePageHeader::Reason::NET_ERROR;
++  offline_header.id = base::NumberToString(offline_pages.front().offline_id);
+   load_params.extra_headers = offline_header.GetCompleteHeaderString();
+-  web_contents()->GetController().LoadURLWithParams(load_params);
++  load_params.remove_extra_headers_on_cross_origin_redirect = true;
++  base::WeakPtr<content::NavigationHandle> reload_handle =
++      web_contents()->GetController().LoadURLWithParams(load_params);
++  reloading_url_on_net_error_ =
++      reload_handle || web_contents()->GetController().GetPendingEntry();
+ }
+ 
+ // This is a callback from network request interceptor. It happens between
+diff --git a/chrome/browser/offline_pages/offline_page_tab_helper.h b/chrome/browser/offline_pages/offline_page_tab_helper.h
+index 52cf08f..6f4ae1e4 100644
+--- a/chrome/browser/offline_pages/offline_page_tab_helper.h
++++ b/chrome/browser/offline_pages/offline_page_tab_helper.h
+@@ -7,8 +7,10 @@
+ 
+ #include <memory>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+@@ -116,11 +118,23 @@
+   // Returns trusted state of provisional offline page.
+   OfflinePageTrustedState GetTrustedStateForTest() const;
+ 
++  using TabIdGetter =
++      base::RepeatingCallback<bool(content::WebContents*, int*)>;
++
+   // Sets the target frame, useful for unit testing the MhtmlPageNotifier
+   // interface.
+   void SetCurrentTargetFrameForTest(
+       content::RenderFrameHost* render_frame_host);
+ 
++  void SetTabIdGetterForTesting(TabIdGetter tab_id_getter) {
++    tab_id_getter_for_testing_ = std::move(tab_id_getter);
++  }
++
++  void SelectPagesForURLDoneForTesting(
++      const std::vector<OfflinePageItem>& offline_pages) {
++    SelectPagesForURLDone(offline_pages);
++  }
++
+   // Helper function which normally should only be called by
+   // OfflinePageUtils::ScheduleDownload to do the work. This is because we need
+   // to ensure |web_contents| is still valid after returning from the
+@@ -173,6 +187,8 @@
+   // Overridden from content::WebContentsObserver:
+   void DidStartNavigation(
+       content::NavigationHandle* navigation_handle) override;
++  void DidRedirectNavigation(
++      content::NavigationHandle* navigation_handle) override;
+   void DidFinishNavigation(
+       content::NavigationHandle* navigation_handle) override;
+ 
+@@ -213,6 +229,7 @@
+   LoadedOfflinePageInfo offline_info_;
+ 
+   bool reloading_url_on_net_error_ = false;
++  TabIdGetter tab_id_getter_for_testing_;
+ 
+   // TODO(crbug.com/40569331): We only really want interface messages for the
+   // main frame but this is not easily done with the current helper classes.
+diff --git a/chrome/browser/offline_pages/offline_page_url_loader.cc b/chrome/browser/offline_pages/offline_page_url_loader.cc
+index d21faa1..2439a506 100644
+--- a/chrome/browser/offline_pages/offline_page_url_loader.cc
++++ b/chrome/browser/offline_pages/offline_page_url_loader.cc
+@@ -15,10 +15,12 @@
+ #include "chrome/browser/renderer_host/chrome_navigation_ui_data.h"
+ #include "components/offline_pages/core/offline_page_feature.h"
+ #include "components/offline_pages/core/offline_page_item.h"
++#include "components/offline_pages/core/request_header/offline_page_header.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/web_contents.h"
+ #include "mojo/public/cpp/system/simple_watcher.h"
+ #include "net/base/io_buffer.h"
++#include "net/http/http_request_headers.h"
+ #include "net/url_request/referrer_policy.h"
+ #include "services/network/public/cpp/resource_request.h"
+ #include "services/network/public/mojom/url_response_head.mojom.h"
+@@ -92,8 +94,14 @@
+   // |tentative_resource_request.headers| here, since throttles can rewrite
+   // headers between now and when the request handler passed to
+   // |loader_callback_| is invoked.
++  net::HttpRequestHeaders request_headers = tentative_resource_request.headers;
++  if (tentative_resource_request.navigation_redirect_chain.size() > 1) {
++    // Never honor X-Chrome-offline after a redirect hop, even if the request
++    // was not observed by OfflinePageTabHelper.
++    request_headers.RemoveHeader(kOfflinePageHeader);
++  }
+   request_handler_ = std::make_unique<OfflinePageRequestHandler>(
+-      tentative_resource_request.url, tentative_resource_request.headers, this);
++      tentative_resource_request.url, request_headers, this);
+   request_handler_->Start();
+ }
+ 
+diff --git a/chrome/browser/offline_pages/offline_page_url_loader_throttle.cc b/chrome/browser/offline_pages/offline_page_url_loader_throttle.cc
+new file mode 100644
+index 0000000..8c93776
+--- /dev/null
++++ b/chrome/browser/offline_pages/offline_page_url_loader_throttle.cc
+@@ -0,0 +1,32 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/offline_pages/offline_page_url_loader_throttle.h"
++
++#include "components/offline_pages/core/request_header/offline_page_header.h"
++#include "services/network/public/cpp/http_request_headers_update_params.h"
++#include "services/network/public/cpp/resource_request.h"
++
++namespace offline_pages {
++
++OfflinePageURLLoaderThrottle::OfflinePageURLLoaderThrottle() = default;
++
++OfflinePageURLLoaderThrottle::~OfflinePageURLLoaderThrottle() = default;
++
++void OfflinePageURLLoaderThrottle::WillStartRequest(
++    network::ResourceRequest* request,
++    bool* defer) {
++  request->headers.RemoveHeader(kOfflinePageHeader);
++  request->cors_exempt_headers.RemoveHeader(kOfflinePageHeader);
++}
++
++void OfflinePageURLLoaderThrottle::WillRedirectRequest(
++    net::RedirectInfo* redirect_info,
++    const network::mojom::URLResponseHead& response_head,
++    bool* defer,
++    network::HttpRequestHeadersUpdateParams* headers_update_params) {
++  headers_update_params->RemoveHeader(kOfflinePageHeader);
++}
++
++}  // namespace offline_pages
+diff --git a/chrome/browser/offline_pages/offline_page_url_loader_throttle.h b/chrome/browser/offline_pages/offline_page_url_loader_throttle.h
+new file mode 100644
+index 0000000..eae046f
+--- /dev/null
++++ b/chrome/browser/offline_pages/offline_page_url_loader_throttle.h
+@@ -0,0 +1,41 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_OFFLINE_PAGES_OFFLINE_PAGE_URL_LOADER_THROTTLE_H_
++#define CHROME_BROWSER_OFFLINE_PAGES_OFFLINE_PAGE_URL_LOADER_THROTTLE_H_
++
++#include "third_party/blink/public/common/loader/url_loader_throttle.h"
++
++namespace offline_pages {
++
++// Strips the internal `X-Chrome-offline` request header before a request is
++// dispatched to the network or followed across a redirect.
++//
++// Registered after `OfflinePageURLLoaderRequestInterceptor` on the initial
++// navigation leg so `OfflinePageURLLoader` still observes `X-Chrome-offline`
++// for local archive lookup, while any request that falls back to the network
++// (`FallbackToDefault()`), restarts (e.g. `ACCEPT_CH`), or redirects removes
++// `X-Chrome-offline` before outbound dispatch. Complements redirect-time
++// stripping in `OfflinePageTabHelper` and `OfflinePageURLLoader`.
++class OfflinePageURLLoaderThrottle : public blink::URLLoaderThrottle {
++ public:
++  OfflinePageURLLoaderThrottle();
++  OfflinePageURLLoaderThrottle(const OfflinePageURLLoaderThrottle&) = delete;
++  OfflinePageURLLoaderThrottle& operator=(const OfflinePageURLLoaderThrottle&) =
++      delete;
++  ~OfflinePageURLLoaderThrottle() override;
++
++  // blink::URLLoaderThrottle:
++  void WillStartRequest(network::ResourceRequest* request,
++                        bool* defer) override;
++  void WillRedirectRequest(
++      net::RedirectInfo* redirect_info,
++      const network::mojom::URLResponseHead& response_head,
++      bool* defer,
++      network::HttpRequestHeadersUpdateParams* headers_update_params) override;
++};
++
++}  // namespace offline_pages
++
++#endif  // CHROME_BROWSER_OFFLINE_PAGES_OFFLINE_PAGE_URL_LOADER_THROTTLE_H_
+diff --git a/chrome/browser/offline_pages/recent_tab_helper.cc b/chrome/browser/offline_pages/recent_tab_helper.cc
+index ca4c4ced..3c5ed208 100644
+--- a/chrome/browser/offline_pages/recent_tab_helper.cc
++++ b/chrome/browser/offline_pages/recent_tab_helper.cc
+@@ -232,8 +232,9 @@
+       OfflinePageUtils::GetOfflinePageFromWebContents(web_contents());
+ 
+   // If the previous page was saved, delete it now unless we are currently
+-  // loading that very snapshot.
+-  if (last_n_latest_saved_snapshot_info_ &&
++  // loading that very snapshot or committing an error page (whose subsequent
++  // NET_ERROR reload needs the tab's saved last_n snapshot).
++  if (!navigation_handle->IsErrorPage() && last_n_latest_saved_snapshot_info_ &&
+       (!current_offline_page ||
+        current_offline_page->offline_id !=
+            last_n_latest_saved_snapshot_info_->request_id)) {
+diff --git a/third_party/blink/renderer/core/css/style_image_cache.cc b/third_party/blink/renderer/core/css/style_image_cache.cc
+index 6e9e035..2da05297 100644
+--- a/third_party/blink/renderer/core/css/style_image_cache.cc
++++ b/third_party/blink/renderer/core/css/style_image_cache.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/core/css/style_image_cache.h"
+ 
+ #include "third_party/blink/renderer/core/loader/resource/image_resource_content.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/fetch_parameters.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/memory_cache.h"
+ 
+@@ -12,38 +13,89 @@
+ 
+ namespace {
+ 
+-bool CanReuseImageContent(const ImageResourceContent& image_content,
+-                          FetchParameters& params) {
+-  if (image_content.ErrorOccurred()) {
++bool ShouldBypassCache(const FetchParameters& params) {
++  if (!params.GetIntegrityMetadata().empty()) {
++    return true;
++  }
++  if (params.IsFromOriginDirtyStyleSheet()) {
++    return true;
++  }
++  const ResourceLoaderOptions& options = params.Options();
++  if ((options.WorldForCsp() && options.WorldForCsp()->IsIsolatedWorld()) ||
++      (options.TargetWorld() && options.TargetWorld()->IsIsolatedWorld())) {
++    return true;
++  }
++  return false;
++}
++
++}  // namespace
++
++bool StyleImageCache::CanReuseImageContent(
++    const ImageResourceContent& image_content,
++    const FetchParameters& params) const {
++  if (image_content.ErrorOccurred() || ShouldBypassCache(params)) {
+     return false;
+   }
+   if (params.GetCrossOriginAttributeValue() != kCrossOriginAttributeNotSet &&
+       !image_content.IsCorsSameOrigin()) {
+     return false;
+   }
++  auto it = cached_fetch_properties_.find(&image_content);
++  if (it == cached_fetch_properties_.end()) {
++    return false;
++  }
++  const ResourceRequest& request = params.GetResourceRequest();
++  const CachedFetchProperties& cached = it->value;
++  if (cached.mode != request.GetMode() ||
++      cached.credentials_mode != request.GetCredentialsMode() ||
++      cached.referrer_policy != request.GetReferrerPolicy()) {
++    return false;
++  }
+   return true;
+ }
+ 
+-}  // namespace
+-
+ ImageResourceContent* StyleImageCache::CacheImageContent(
+     ResourceFetcher* fetcher,
+     FetchParameters& params) {
+   CHECK(!params.Url().IsNull());
+ 
++  // Bypass StyleImageCache for requests with SRI metadata, isolated-world
++  // provenance, or origin-dirty stylesheet provenance so ResourceFetcher
++  // handles validation and partitioning without clobbering cached entries.
++  if (ShouldBypassCache(params)) {
++    return ImageResourceContent::Fetch(params, fetcher);
++  }
++
+   const KURL url_without_fragment =
+       MemoryCache::RemoveFragmentIdentifierIfNeeded(params.Url());
+   auto& image_content =
+       fetched_image_map_.insert(url_without_fragment.GetString(), nullptr)
+           .stored_value->value;
+-  if (!image_content || !CanReuseImageContent(*image_content, params)) {
+-    image_content = ImageResourceContent::Fetch(params, fetcher);
++  if (image_content && !image_content->ErrorOccurred()) {
++    if (CanReuseImageContent(*image_content, params)) {
++      return image_content.Get();
++    }
++    // Defer mismatched requests (e.g. different CORS/credentials mode or
++    // referrer policy) to ResourceFetcher without clobbering the valid entry.
++    return ImageResourceContent::Fetch(params, fetcher);
++  }
++
++  const ResourceRequest& request = params.GetResourceRequest();
++  CachedFetchProperties properties{
++      request.GetMode(),
++      request.GetCredentialsMode(),
++      request.GetReferrerPolicy(),
++  };
++  image_content = ImageResourceContent::Fetch(params, fetcher);
++  if (image_content) {
++    cached_fetch_properties_.Set(image_content.Get(), properties);
+   }
+   return image_content.Get();
+ }
+ 
+ void StyleImageCache::Trace(Visitor* visitor) const {
+   visitor->Trace(fetched_image_map_);
++  visitor->Trace(cached_fetch_properties_);
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/css/style_image_cache.h b/third_party/blink/renderer/core/css/style_image_cache.h
+index 4b4d339..6cccd48 100644
+--- a/third_party/blink/renderer/core/css/style_image_cache.h
++++ b/third_party/blink/renderer/core/css/style_image_cache.h
+@@ -5,6 +5,8 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_CSS_STYLE_IMAGE_CACHE_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_CSS_STYLE_IMAGE_CACHE_H_
+ 
++#include "services/network/public/mojom/fetch_api.mojom-blink-forward.h"
++#include "services/network/public/mojom/referrer_policy.mojom-blink-forward.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+ #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+@@ -34,11 +36,26 @@
+   void Trace(Visitor*) const;
+ 
+  private:
++  struct CachedFetchProperties {
++    network::mojom::RequestMode mode;
++    network::mojom::CredentialsMode credentials_mode;
++    network::mojom::ReferrerPolicy referrer_policy;
++  };
++
++  bool CanReuseImageContent(const ImageResourceContent&,
++                            const FetchParameters&) const;
++
+   // Map from resolved URL (string) to ImageResourceContent. A weak reference
+   // makes sure the entry is removed when no style declarations nor computed
+   // styles have a reference to the image.
+   HeapHashMap<String, WeakMember<ImageResourceContent>> fetched_image_map_;
+ 
++  // Fetch properties recorded when each cached ImageResourceContent was
++  // fetched, used to prevent cross-mode, cross-credentials, or cross-referrer
++  // reuse. Weak keys are collected automatically with the ImageResourceContent.
++  HeapHashMap<WeakMember<const ImageResourceContent>, CachedFetchProperties>
++      cached_fetch_properties_;
++
+   friend class StyleImageCacheTest;
+ };
+ 

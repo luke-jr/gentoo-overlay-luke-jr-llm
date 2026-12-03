@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159.0.8154.75 tag is the branch's head (8154@{#2483}), so no branch changes after it; the
+# The 159 branch's changes after the 159.0.8154.75 tag, up to #2486 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted
 # bounds and clip-path linear() easing (crbug 568408119), native paint worklet keyframe
 # resolution on dirty layout trees (crbug 587057770), timing functions with extreme and
@@ -201,6 +201,7 @@ KEYWORDS="~amd64 ~arm64"
 # and ResponseBodyLoader's re-entrant state changes (crbugs 589555669, 589824263; merged to 160)
 # and buffer handling (crbug 590363717; on main only).
 CHROMIUM_FIXES=(
+	chromium-159.0.8154.75-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
 	chromium-159-npw-dirty-layout-tree.patch
 	chromium-159-linear-timing-extreme-values.patch
