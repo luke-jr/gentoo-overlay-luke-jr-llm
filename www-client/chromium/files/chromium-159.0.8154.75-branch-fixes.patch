@@ -1,13 +1,13 @@
 Chromium 159.0.8154.75 + the later changes of its release branch, up to
-8c0b3a1b0afd2d67ba6ddf232c5cc555f5ab8d98 (refs/branch-heads/8154@{#2496}), for the
+d4f23293586be154f0cb1701dd3d271f2fbc9826 (refs/branch-heads/8154@{#2502}), for the
 159.0.8154.75 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.75.patch). The newest change it carries is
-8154@{#2496}.
+8154@{#2502}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.75..8c0b3a1b0afd (no
-dependency's DEPS revision changes with kept files), as served by Gitiles, with
-scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.75
-tree's files): left out are files not in the release tarball,
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.75..d4f23293586b and the
+dependency whose DEPS revision changed: V8 1a84d4450e22..f88b0de28e86 (under v8/), as served
+by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against
+the 159.0.8154.75 tree's files): left out are files not in the release tarball,
 iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
 other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
 (the branch's "Incrementing VERSION" commits after the 159.0.8154.75 tag are not tags yet),
@@ -23,9 +23,14 @@ Commits contributing to it (oldest first):
   0a4f40a99b1c [M159] [RouteMatching] Invalidate previous :navigation-source on state replace (8154@{#2493})
   c1c692ce598a [M159] Destroy WebDataRequest callbacks on originating sequence (8154@{#2494})
   8c0b3a1b0afd [M159] Check WebMediaPlayerMS validity after PaintCanvasVideoRenderer::Copy (8154@{#2496})
+  4b7f2746b1a3 Roll commits from side projects in M159 (V8 1a84d4450e22..f88b0de28e86, 8154@{#2499})
+  d4f23293586b [M159] Avoid UAF in FileChooser on re-entrant Mojo disconnect (8154@{#2502})
+Dependency commits of those rolls that touch kept files:
+  c84452baaa1c [M159] [heap] Synchronize LiveObjectRange size reads with slack tracking (V8: src/heap/live-object-range-inl.h, src/heap/live-object-range.h, src/heap/mark-compact.cc, src/heap/mark-sweep-utilities.cc, src/heap/minor-mark-sweep.cc, src/heap/sweeper.cc, src/objects/map-inl.h, src/objects/map-updater.cc, src/objects/map.h)
+  f88b0de28e86 Version 15.9.128.54 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.75 tree; every patched file is byte-identical to its
-version at 8c0b3a1b0afd.
+version at d4f23293586b (or V8's f88b0de28e86).
 
 Apply with git apply.
 
@@ -653,6 +658,89 @@ index 4b4d339..6cccd48 100644
    friend class StyleImageCacheTest;
  };
  
+diff --git a/third_party/blink/renderer/core/html/forms/file_chooser.cc b/third_party/blink/renderer/core/html/forms/file_chooser.cc
+index 4d7e6588..d4446df 100644
+--- a/third_party/blink/renderer/core/html/forms/file_chooser.cc
++++ b/third_party/blink/renderer/core/html/forms/file_chooser.cc
+@@ -81,13 +81,10 @@
+   frame->GetBrowserInterfaceBroker().GetInterface(
+       file_chooser_.BindNewPipeAndPassReceiver());
+   file_chooser_.set_disconnect_handler(
+-      blink::BindOnce(&FileChooser::DidCloseChooser, blink::Unretained(this)));
++      blink::BindOnce(&FileChooser::DidCloseChooser, blink::RetainedRef(this)));
+   file_chooser_->OpenFileChooser(
+       params_.Clone(),
+-      blink::BindOnce(&FileChooser::DidChooseFiles, blink::Unretained(this)));
+-
+-  // Should be released on file choosing or connection error.
+-  AddRef();
++      blink::BindOnce(&FileChooser::DidChooseFiles, blink::RetainedRef(this)));
+   chrome_client_impl.RegisterPopupOpeningObserver(client_);
+   return true;
+ }
+@@ -101,16 +98,16 @@
+   frame->GetBrowserInterfaceBroker().GetInterface(
+       file_chooser_.BindNewPipeAndPassReceiver());
+   file_chooser_.set_disconnect_handler(
+-      blink::BindOnce(&FileChooser::DidCloseChooser, blink::Unretained(this)));
++      blink::BindOnce(&FileChooser::DidCloseChooser, blink::RetainedRef(this)));
+   file_chooser_->EnumerateChosenDirectory(
+       std::move(params_->selected_files[0]),
+-      blink::BindOnce(&FileChooser::DidChooseFiles, blink::Unretained(this)));
+-
+-  // Should be released on file choosing or connection error.
+-  AddRef();
++      blink::BindOnce(&FileChooser::DidChooseFiles, blink::RetainedRef(this)));
+ }
+ 
+ void FileChooser::DidChooseFiles(mojom::blink::FileChooserResultPtr result) {
++  // Close the single-response remote before synchronous event dispatch so a
++  // nested message loop cannot invoke the disconnect handler mid-dispatch.
++  file_chooser_.reset();
+   if (client_) {
+     if (result) {
+       client_->FilesChosen(std::move(result->files), result->base_directory);
+@@ -137,7 +134,6 @@
+ 
+   if (client_)
+     client_->DisconnectFileChooser();
+-  Release();
+ }
+ 
+ FileChooserFileInfoPtr CreateFileChooserFileInfoNative(
+diff --git a/third_party/blink/renderer/core/html/forms/mock_file_chooser.h b/third_party/blink/renderer/core/html/forms/mock_file_chooser.h
+index 101a979..47e2088 100644
+--- a/third_party/blink/renderer/core/html/forms/mock_file_chooser.h
++++ b/third_party/blink/renderer/core/html/forms/mock_file_chooser.h
+@@ -42,14 +42,27 @@
+   }
+ 
+   void ResponseOnOpenFileChooser(FileChooserFileInfoList files) {
++    ResponseOnOpenFileChooserWithoutFlush(std::move(files));
++    receivers_.FlushForTesting();
++  }
++
++  void ResponseOnOpenFileChooserWithoutFlush(FileChooserFileInfoList files) {
+     DCHECK(callback_)
+         << "OpenFileChooser() or EnumerateChosenDirectory() should "
+            "be called beforehand.";
+     std::move(callback_).Run(mojom::blink::FileChooserResult::New(
+         std::move(files), base::FilePath()));
+-    receivers_.FlushForTesting();
+   }
+ 
++  void CancelFileChooserWithoutFlush() {
++    DCHECK(callback_)
++        << "OpenFileChooser() or EnumerateChosenDirectory() should "
++           "be called beforehand.";
++    std::move(callback_).Run(nullptr);
++  }
++
++  void DisconnectReceivers() { receivers_.Clear(); }
++
+  private:
+   void BindFileChooserReceiver(mojo::ScopedMessagePipeHandle handle) {
+     receivers_.Add(this, mojo::PendingReceiver<FileChooser>(std::move(handle)));
 diff --git a/third_party/blink/renderer/core/html/parser/html_construction_site.cc b/third_party/blink/renderer/core/html/parser/html_construction_site.cc
 index bee84aa..fa3bedd 100644
 --- a/third_party/blink/renderer/core/html/parser/html_construction_site.cc
@@ -1834,3 +1922,413 @@ index 477ee28..2096ddfb 100644
        // https://github.com/w3c/window-management/issues/149
        name: "ScreenDetailedHdrHeadroom",
        status: "experimental",
+diff --git a/v8/include/v8-version.h b/v8/include/v8-version.h
+index 0e5ba4b..6ba78d6 100644
+--- a/v8/include/v8-version.h
++++ b/v8/include/v8-version.h
+@@ -11,7 +11,7 @@
+ #define V8_MAJOR_VERSION 15
+ #define V8_MINOR_VERSION 9
+ #define V8_BUILD_NUMBER 128
+-#define V8_PATCH_LEVEL 53
++#define V8_PATCH_LEVEL 54
+ 
+ // Use 1 for candidates and 0 otherwise.
+ // (Boolean macro values are not supported by all preprocessors.)
+diff --git a/v8/src/heap/live-object-range-inl.h b/v8/src/heap/live-object-range-inl.h
+index cb1aae2..35d14d6 100644
+--- a/v8/src/heap/live-object-range-inl.h
++++ b/v8/src/heap/live-object-range-inl.h
+@@ -11,12 +11,17 @@
+ #include "src/heap/heap-inl.h"
+ #include "src/heap/normal-page-inl.h"
+ #include "src/objects/instance-type-inl.h"
++#include "src/objects/map-inl.h"
++#include "src/sandbox/check.h"
+ 
+ namespace v8::internal {
+ 
+-LiveObjectRange::iterator::iterator() : cage_base_(kNullAddress) {}
++template <ConcurrencyMode kConcurrencyMode>
++LiveObjectRange<kConcurrencyMode>::iterator::iterator()
++    : cage_base_(kNullAddress) {}
+ 
+-LiveObjectRange::iterator::iterator(const NormalPage* page)
++template <ConcurrencyMode kConcurrencyMode>
++LiveObjectRange<kConcurrencyMode>::iterator::iterator(const NormalPage* page)
+     : page_(page),
+       cells_(page->marking_bitmap()->cells()),
+       cage_base_(page->heap()->isolate()),
+@@ -26,31 +31,37 @@
+   AdvanceToNextValidObject();
+ }
+ 
+-LiveObjectRange::iterator& LiveObjectRange::iterator::operator++() {
++template <ConcurrencyMode kConcurrencyMode>
++typename LiveObjectRange<kConcurrencyMode>::iterator&
++LiveObjectRange<kConcurrencyMode>::iterator::operator++() {
+   AdvanceToNextValidObject();
+   return *this;
+ }
+ 
+-LiveObjectRange::iterator LiveObjectRange::iterator::operator++(int) {
++template <ConcurrencyMode kConcurrencyMode>
++typename LiveObjectRange<kConcurrencyMode>::iterator
++LiveObjectRange<kConcurrencyMode>::iterator::operator++(int) {
+   iterator retval = *this;
+   ++(*this);
+   return retval;
+ }
+ 
+-void LiveObjectRange::iterator::AdvanceToNextValidObject() {
++template <ConcurrencyMode kConcurrencyMode>
++void LiveObjectRange<kConcurrencyMode>::iterator::AdvanceToNextValidObject() {
+   // If we found a regular object we are done. In case of free space, we
+   // need to continue.
+   //
+   // Reading the instance type of the map is safe here even in the presence
+   // of the mutator writing a new Map because Map objects are published with
+-  // release stores (or are otherwise read-only) and the map is retrieved  in
+-  // `AdvanceToNextMarkedObject()` using an acquire load.
++  // release stores (or are otherwise read-only) and in concurrent mode the map
++  // is retrieved in `ReadMapAndSize()` using an acquire load.
+   while (AdvanceToNextMarkedObject() &&
+          InstanceTypeChecker::IsFreeSpaceOrFiller(current_map_)) {
+   }
+ }
+ 
+-bool LiveObjectRange::iterator::AdvanceToNextMarkedObject() {
++template <ConcurrencyMode kConcurrencyMode>
++bool LiveObjectRange<kConcurrencyMode>::iterator::AdvanceToNextMarkedObject() {
+   // The following block moves the iterator to the next cell from the current
+   // object. This means skipping all possibly set mark bits (in case of black
+   // allocation).
+@@ -88,10 +99,11 @@
+       Address object_address = current_cell_base + trailing_zeros * kTaggedSize;
+       // The object may be a filler which we want to skip.
+       current_object_ = HeapObject::FromAddress(object_address);
+-      current_map_ = current_object_->map(kAcquireLoad);
+-      DCHECK(MapWord::IsMapOrForwarded(current_map_));
+-      current_size_ = ALIGN_TO_ALLOCATION_ALIGNMENT(
+-          current_object_->SafeSizeFromMap(current_map_).value());
++      const std::pair<Tagged<Map>, SafeHeapObjectSize> map_and_size =
++          ReadMapAndSize(current_object_);
++      current_map_ = map_and_size.first;
++      current_size_ =
++          ALIGN_TO_ALLOCATION_ALIGNMENT(map_and_size.second.value());
+       CHECK(page_->ContainsLimit(object_address + current_size_));
+       return true;
+     }
+@@ -101,9 +113,51 @@
+   return false;
+ }
+ 
+-LiveObjectRange::iterator LiveObjectRange::begin() { return iterator(page_); }
++// static
++template <ConcurrencyMode kConcurrencyMode>
++std::pair<Tagged<Map>, SafeHeapObjectSize>
++LiveObjectRange<kConcurrencyMode>::iterator::ReadMapAndSize(
++    Tagged<HeapObject> object) {
++  if constexpr (kConcurrencyMode == ConcurrencyMode::kSynchronous) {
++    Tagged<Map> map = object->map();
++    DCHECK(MapWord::IsMapOrForwarded(map));
++    return {map, object->SafeSizeFromMap(map)};
++  } else {
++    Tagged<Map> map = object->map(kAcquireLoad);
++    while (true) {
++      DCHECK(MapWord::IsMapOrForwarded(map));
++      if (!IsJSObjectMap(map)) {
++        return {map, object->SafeSizeFromMap(map)};
++      }
++      const int raw_size = map->instance_size(kAcquireLoad);
++      SBXCHECK_NE(raw_size, kVariableSizeSentinel);
++      // Between loading `map` above and reading its `instance_size` here,
++      // `object` may have migrated to a different map that keeps the full size
++      // while in-object slack tracking shrank `map` in-place. Because slack
++      // tracking updates `instance_size` with a release store and `raw_size`
++      // was read with an acquire load, a relaxed reload of `object->map` here
++      // is guaranteed to observe any migration that happened before `map`
++      // shrank.
++      Tagged<Map> confirmed_map = object->map(kAcquireLoad);
++      if (V8_LIKELY(confirmed_map == map)) {
++        return {map, SafeHeapObjectSize(static_cast<uint32_t>(raw_size))};
++      }
++      map = confirmed_map;
++    }
++  }
++}
+ 
+-LiveObjectRange::iterator LiveObjectRange::end() { return iterator(); }
++template <ConcurrencyMode kConcurrencyMode>
++typename LiveObjectRange<kConcurrencyMode>::iterator
++LiveObjectRange<kConcurrencyMode>::begin() {
++  return iterator(page_);
++}
++
++template <ConcurrencyMode kConcurrencyMode>
++typename LiveObjectRange<kConcurrencyMode>::iterator
++LiveObjectRange<kConcurrencyMode>::end() {
++  return iterator();
++}
+ 
+ }  // namespace v8::internal
+ 
+diff --git a/v8/src/heap/live-object-range.h b/v8/src/heap/live-object-range.h
+index b20a657..95da79e7 100644
+--- a/v8/src/heap/live-object-range.h
++++ b/v8/src/heap/live-object-range.h
+@@ -7,6 +7,7 @@
+ 
+ #include <utility>
+ 
++#include "src/common/globals.h"
+ #include "src/heap/marking.h"
+ #include "src/objects/heap-object.h"
+ 
+@@ -14,6 +15,7 @@
+ 
+ class NormalPage;
+ 
++template <ConcurrencyMode kConcurrencyMode>
+ class LiveObjectRange final {
+  public:
+   class iterator final {
+@@ -41,6 +43,8 @@
+    private:
+     inline bool AdvanceToNextMarkedObject();
+     inline void AdvanceToNextValidObject();
++    static inline std::pair<Tagged<Map>, SafeHeapObjectSize> ReadMapAndSize(
++        Tagged<HeapObject> object);
+ 
+     const NormalPage* const page_ = nullptr;
+     const MarkBit::CellType* const cells_ = nullptr;
+diff --git a/v8/src/heap/mark-compact.cc b/v8/src/heap/mark-compact.cc
+index 25b3cfa..ce51fdc 100644
+--- a/v8/src/heap/mark-compact.cc
++++ b/v8/src/heap/mark-compact.cc
+@@ -4572,7 +4572,8 @@
+                                            Tagged<HeapObject>* failed_object) {
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.gc"),
+               "LiveObjectVisitor::VisitMarkedObjects");
+-  for (auto [object, size] : LiveObjectRange(page)) {
++  for (auto [object, size] :
++       LiveObjectRange<ConcurrencyMode::kSynchronous>(page)) {
+     if (!visitor->Visit(object, size)) {
+       *failed_object = object;
+       return false;
+@@ -4586,7 +4587,8 @@
+                                                  Visitor* visitor) {
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.gc"),
+               "LiveObjectVisitor::VisitMarkedObjectsNoFail");
+-  for (auto [object, size] : LiveObjectRange(page)) {
++  for (auto [object, size] :
++       LiveObjectRange<ConcurrencyMode::kSynchronous>(page)) {
+     const bool success = visitor->Visit(object, size);
+     USE(success);
+     DCHECK(success);
+diff --git a/v8/src/heap/mark-sweep-utilities.cc b/v8/src/heap/mark-sweep-utilities.cc
+index 65fa041..c91f3df 100644
+--- a/v8/src/heap/mark-sweep-utilities.cc
++++ b/v8/src/heap/mark-sweep-utilities.cc
+@@ -40,7 +40,8 @@
+                                               Address start, Address end) {
+   Address next_object_must_be_here_or_later = start;
+ 
+-  for (auto [object, size] : LiveObjectRange(page)) {
++  for (auto [object, size] :
++       LiveObjectRange<ConcurrencyMode::kSynchronous>(page)) {
+     Address current = object.address();
+     if (current < start) continue;
+     if (current >= end) break;
+diff --git a/v8/src/heap/minor-mark-sweep.cc b/v8/src/heap/minor-mark-sweep.cc
+index 7801749..e5ef506 100644
+--- a/v8/src/heap/minor-mark-sweep.cc
++++ b/v8/src/heap/minor-mark-sweep.cc
+@@ -751,7 +751,8 @@
+   size_t allocatable_bytes = 0;
+   for (NormalPage* p : *new_space) {
+     Address free_start = p->area_start();
+-    for (auto [object, size] : LiveObjectRange(p)) {
++    for (auto [object, size] :
++         LiveObjectRange<ConcurrencyMode::kSynchronous>(p)) {
+       Address free_end = object.address();
+       if (free_end != free_start) {
+         size_t free_bytes = free_end - free_start;
+diff --git a/v8/src/heap/sweeper.cc b/v8/src/heap/sweeper.cc
+index fb453c7..c3aac34 100644
+--- a/v8/src/heap/sweeper.cc
++++ b/v8/src/heap/sweeper.cc
+@@ -716,8 +716,8 @@
+       DCHECK(!page->is_evacuation_candidate());
+       const ZappingMode zapping_mode = ShouldZapDeadObjectsOnPage();
+       Address dead_start = page->area_start();
+-      for (auto [object, size] :
+-           LiveObjectRange(static_cast<NormalPage*>(page))) {
++      for (auto [object, size] : LiveObjectRange<ConcurrencyMode::kConcurrent>(
++               static_cast<NormalPage*>(page))) {
+         record_visitor.Process(object);
+         if (zapping_mode != ZappingMode::kNone) {
+           Address dead_end = object.address();
+@@ -840,7 +840,8 @@
+   }
+   Address dead_start = p->area_start();
+   // Iterate over the page using the live objects.
+-  for (auto [object, size] : LiveObjectRange(p)) {
++  for (auto [object, size] :
++       LiveObjectRange<ConcurrencyMode::kSynchronous>(p)) {
+     Address dead_end = object.address();
+     ZapDeadObjectsInRange(heap, dead_start, dead_end, zapping_mode);
+     dead_start = dead_end + size.value();
+@@ -1260,28 +1261,37 @@
+   // the given live object.
+   Address free_start = p->area_start();
+ 
+-  for (auto [object, size] : LiveObjectRange(p)) {
+-    SYNCHRONIZATION_POINT_TEST_ONLY(is_main_thread ? "SweeperPerItemMainThread"
+-                                                   : "SweeperPerItemBgThread");
+-    DCHECK(marking_state_->IsMarked(object));
+-    Address free_end = object.address();
+-    if (free_end != free_start) {
+-      FreeAndProcessFreedMemory(free_start, free_end, p, space,
+-                                free_space_treatment_mode,
+-                                should_reduce_memory);
+-      CleanupRememberedSetEntriesForFreedMemory(
+-          free_start, free_end, p, record_free_ranges, &free_ranges_map,
+-          sweeping_mode);
+-    }
+-    live_bytes += size.value();
+-    free_start = free_end + size.value();
++  auto sweep_live_objects = [&](auto live_objects) {
++    for (auto [object, size] : live_objects) {
++      SYNCHRONIZATION_POINT_TEST_ONLY(is_main_thread
++                                          ? "SweeperPerItemMainThread"
++                                          : "SweeperPerItemBgThread");
++      DCHECK(marking_state_->IsMarked(object));
++      Address free_end = object.address();
++      if (free_end != free_start) {
++        FreeAndProcessFreedMemory(free_start, free_end, p, space,
++                                  free_space_treatment_mode,
++                                  should_reduce_memory);
++        CleanupRememberedSetEntriesForFreedMemory(
++            free_start, free_end, p, record_free_ranges, &free_ranges_map,
++            sweeping_mode);
++      }
++      live_bytes += size.value();
++      free_start = free_end + size.value();
+ 
+-    if (active_system_pages_after_sweeping) {
+-      MemoryChunk* chunk = p->Chunk();
+-      active_system_pages_after_sweeping->Add(
+-          chunk->Offset(free_end), chunk->Offset(free_start),
+-          MemoryAllocator::GetCommitPageSizeBits());
++      if (active_system_pages_after_sweeping) {
++        MemoryChunk* chunk = p->Chunk();
++        active_system_pages_after_sweeping->Add(
++            chunk->Offset(free_end), chunk->Offset(free_start),
++            MemoryAllocator::GetCommitPageSizeBits());
++      }
+     }
++  };
++  if ((is_main_thread || sweeping_mode == SweepingMode::kEagerDuringGC) &&
++      !p->is_writable_shared()) {
++    sweep_live_objects(LiveObjectRange<ConcurrencyMode::kSynchronous>(p));
++  } else {
++    sweep_live_objects(LiveObjectRange<ConcurrencyMode::kConcurrent>(p));
+   }
+ 
+   // If there is free memory after the last live object also free that.
+diff --git a/v8/src/objects/map-inl.h b/v8/src/objects/map-inl.h
+index 68eff1e..d41a465 100644
+--- a/v8/src/objects/map-inl.h
++++ b/v8/src/objects/map-inl.h
+@@ -396,21 +396,43 @@
+   return instance_size_in_words_.load(std::memory_order_relaxed);
+ }
+ 
++int Map::instance_size_in_words(AcquireLoadTag) const {
++  return instance_size_in_words_.load(std::memory_order_acquire);
++}
++
+ void Map::set_instance_size_in_words(int value) {
+   instance_size_in_words_.store(static_cast<uint8_t>(value),
+                                 std::memory_order_relaxed);
+ }
+ 
++void Map::set_instance_size_in_words(int value, ReleaseStoreTag) {
++  instance_size_in_words_.store(static_cast<uint8_t>(value),
++                                std::memory_order_release);
++}
++
+ int Map::instance_size() const {
+   return instance_size_in_words() << kTaggedSizeLog2;
+ }
+ 
+-void Map::set_instance_size(int size_in_bytes) {
++int Map::instance_size(AcquireLoadTag tag) const {
++  return instance_size_in_words(tag) << kTaggedSizeLog2;
++}
++
++// static
++int Map::InstanceSizeInWordsFromBytes(int size_in_bytes) {
+   CHECK(IsAligned(size_in_bytes, kTaggedSize));
+   DCHECK_LE(static_cast<unsigned>(size_in_bytes), JSObject::kMaxInstanceSize);
+-  int size_in_words = size_in_bytes >>= kTaggedSizeLog2;
++  int size_in_words = size_in_bytes >> kTaggedSizeLog2;
+   CHECK_LE(static_cast<unsigned>(size_in_words), kMaxUInt8);
+-  set_instance_size_in_words(size_in_words);
++  return size_in_words;
++}
++
++void Map::set_instance_size(int size_in_bytes) {
++  set_instance_size_in_words(InstanceSizeInWordsFromBytes(size_in_bytes));
++}
++
++void Map::set_instance_size(int size_in_bytes, ReleaseStoreTag tag) {
++  set_instance_size_in_words(InstanceSizeInWordsFromBytes(size_in_bytes), tag);
+ }
+ 
+ uint8_t Map::inobject_properties_start_or_constructor_function_index() const {
+diff --git a/v8/src/objects/map-updater.cc b/v8/src/objects/map-updater.cc
+index ed15f56..7df4095 100644
+--- a/v8/src/objects/map-updater.cc
++++ b/v8/src/objects/map-updater.cc
+@@ -477,7 +477,13 @@
+       int old_visitor_id = Map::GetVisitorId(map);
+       int new_unused = map->UnusedPropertyFields() - slack;
+ #endif
+-      map->set_instance_size(map->InstanceSizeFromSlack(slack));
++      // Synchronize with the concurrent sweeper (see
++      // `LiveObjectRange::iterator::ReadMapAndSize`): if the sweeper observes
++      // this shrunk `instance_size` via an acquire load, a subsequent reload of
++      // an object's map is guaranteed to see any map migration that happened
++      // before slack tracking completed.
++      DCHECK(IsJSObjectMap(map));
++      map->set_instance_size(map->InstanceSizeFromSlack(slack), kReleaseStore);
+       map->set_construction_counter(Map::kNoSlackTracking);
+       DCHECK_EQ(old_visitor_id, Map::GetVisitorId(map));
+       DCHECK_EQ(new_unused, map->UnusedPropertyFields());
+diff --git a/v8/src/objects/map.h b/v8/src/objects/map.h
+index 9e38cce..ee575db 100644
+--- a/v8/src/objects/map.h
++++ b/v8/src/objects/map.h
+@@ -261,9 +261,11 @@
+   // Size in bytes or kVariableSizeSentinel if instances do not have
+   // a fixed size.
+   DECL_INT_ACCESSORS(instance_size)
++  DECL_RELEASE_ACQUIRE_INT_ACCESSORS(instance_size)
+   // Size in words or kVariableSizeSentinel if instances do not have
+   // a fixed size.
+   DECL_INT_ACCESSORS(instance_size_in_words)
++  DECL_RELEASE_ACQUIRE_INT_ACCESSORS(instance_size_in_words)
+ 
+   // [inobject_properties_start_or_constructor_function_index]:
+   // Provides access to the inobject properties start offset in words in case of
+@@ -1191,6 +1193,8 @@
+   void ReplaceDescriptors(Isolate* isolate,
+                           Tagged<DescriptorArray> new_descriptors);
+ 
++  V8_INLINE static int InstanceSizeInWordsFromBytes(int size_in_bytes);
++
+   // This is the replacement for IsMap() which avoids reading the instance type
+   // but compares the object's map against given meta_map, so it can be used
+   // concurrently without acquire load.
