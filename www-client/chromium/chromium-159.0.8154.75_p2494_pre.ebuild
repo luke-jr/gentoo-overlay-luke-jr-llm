@@ -192,15 +192,14 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.75 tag, up to #2492 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.75 tag, up to #2494 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted
 # bounds and clip-path linear() easing (crbug 568408119), native paint worklet keyframe
 # resolution on dirty layout trees (crbug 587057770), timing functions with extreme and
 # non-finite values (crbug 587542721), the composebox query controller's re-entrant
 # destruction (b:590930512), ResponseBodyLoader's re-entrant state changes (crbugs 589555669,
-# 589824263; merged to 160) and buffer handling (crbug 590363717; on main only), V8 Maglev's
-# root-constant checks of constant inputs (crbug 590772715; in V8's 16.0 branch), and route
-# matching's :navigation-source invalidation (crbug 590209766; merged to 160).
+# 589824263; merged to 160) and buffer handling (crbug 590363717; on main only), and V8
+# Maglev's root-constant checks of constant inputs (crbug 590772715; in V8's 16.0 branch).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.75-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -210,7 +209,6 @@ CHROMIUM_FIXES=(
 	chromium-159-response-body-loader-reentrancy.patch
 	chromium-159-response-body-loader-buffer-hardening.patch
 	chromium-159-v8-maglev-root-constant-fold.patch
-	chromium-159-route-matching-navigation-source.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
