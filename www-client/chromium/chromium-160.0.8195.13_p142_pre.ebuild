@@ -43,6 +43,10 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
+# 160.0.8195.13, the 160 branch's newest tag, has no tarball: built from Google's lite tarball
+# of 160.0.8195.7 (the newest 160 tarball) plus files/chromium-160.0.8195.7-to-160.0.8195.13.patch
+# (see its header).
+CHROMIUM_TARBALL_PV="160.0.8195.7"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
@@ -194,15 +198,12 @@ LICENSE+=" rar? ( unRAR )"
 # (accepted only explicitly, with **) until 160 is the Early Stable.
 SLOT="beta/fixes"
 
-# The 160 branch's changes after the 160.0.8195.7 tag, up to #108 (see its header), and
-# carried fixes 160 hasn't merged (all merged to 159): the payment handler taking focus while
-# hidden (crbug 590196189), the barcode detector's oversized images (crbug 589462384) and web
-# app modal dialogs closing mid-open (crbug 590077500).
+# The 160.0.8195.13 tag is the branch's head (8195@{#142}), so no branch changes after it; the
+# carried fixes 160 hasn't merged: the payment handler taking focus while hidden (crbug
+# 590196189; merged to 159) and ResponseBodyLoader's buffer handling (crbug 590363717; on main).
 CHROMIUM_FIXES=(
-	chromium-160.0.8195.7-branch-fixes.patch
 	chromium-160-payment-handler-hidden-focus.patch
-	chromium-160-barcode-detector-downscale.patch
-	chromium-160-web-app-dialog-deferred-close.patch
+	chromium-160-response-body-loader-buffer-hardening.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
