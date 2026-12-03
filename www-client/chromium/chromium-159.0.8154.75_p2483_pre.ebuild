@@ -196,13 +196,18 @@ KEYWORDS="~amd64 ~arm64"
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted
 # bounds and clip-path linear() easing (crbug 568408119), native paint worklet keyframe
 # resolution on dirty layout trees (crbug 587057770), timing functions with extreme and
-# non-finite values (crbug 587542721) and the composebox query controller's re-entrant
-# destruction (b:590930512).
+# non-finite values (crbug 587542721), the composebox query controller's re-entrant
+# destruction (b:590930512), BytesConsumer state changes during two-phase reads (crbug 574804521)
+# and ResponseBodyLoader's re-entrant state changes (crbugs 589555669, 589824263; merged to 160)
+# and buffer handling (crbug 590363717; on main only).
 CHROMIUM_FIXES=(
 	chromium-159-clip-path-linear-easing.patch
 	chromium-159-npw-dirty-layout-tree.patch
 	chromium-159-linear-timing-extreme-values.patch
 	chromium-159-composebox-controller-reentrancy.patch
+	chromium-159-bytes-consumer-two-phase-read.patch
+	chromium-159-response-body-loader-reentrancy.patch
+	chromium-159-response-body-loader-buffer-hardening.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
