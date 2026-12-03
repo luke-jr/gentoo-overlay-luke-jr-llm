@@ -194,7 +194,7 @@ LICENSE+=" rar? ( unRAR )"
 # (accepted only explicitly, with **) until 160 is the Early Stable.
 SLOT="beta/fixes"
 
-# The 160 branch's changes after the 160.0.8195.7 tag, up to #140 (see its header), and
+# The 160 branch's changes after the 160.0.8195.7 tag, up to #141 (see its header), and
 # carried fixes 160 hasn't merged: the payment handler taking focus while hidden (crbug
 # 590196189; merged to 159).
 CHROMIUM_FIXES=(
