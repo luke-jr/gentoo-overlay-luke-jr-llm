@@ -1,10 +1,10 @@
 Chromium 159.0.8154.75 + the later changes of its release branch, up to
-de7c473d4a4d587bc467dd8eea2ebaaa16f620db (refs/branch-heads/8154@{#2508}), for the
+38bd9de436b147f3241238a72ae5e05aa1dee725 (refs/branch-heads/8154@{#2509}), for the
 159.0.8154.75 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.75.patch). The newest change it carries is
-8154@{#2508}.
+8154@{#2509}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.75..de7c473d4a4d and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.75..38bd9de436b1 and the
 dependencies whose DEPS revision changed: Skia 0426edc17189..37ea25960096 (under
 third_party/skia/), V8 1a84d4450e22..31faeb52a76c (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.75
@@ -31,6 +31,7 @@ Commits contributing to it (oldest first):
   812f9f48c55a 🌺 [M159] Use matching non-opaque SecurityOrigin in worker script tests (8154@{#2506})
   fca6689a67f8 [M159] [webauthn] Post FidoHidDevice cancel callbacks (8154@{#2507})
   de7c473d4a4d [M159] [WebApps] Post tab focus and open work from tabbed app throttle (8154@{#2508})
+  38bd9de436b1 [M159] Fix NetworkContext HttpAuthPreferences destruction order (8154@{#2509})
 Dependency commits of those rolls that touch kept files:
   368b9a80019b [M159] [ganesh] Use 64-bit generation IDs in ClipStack (Skia: src/gpu/ganesh/ClipStack.cpp, src/gpu/ganesh/ClipStack.h, src/gpu/ganesh/GrAppliedClip.h, src/gpu/ganesh/StencilClip.h, src/gpu/ganesh/StencilMaskHelper.cpp, src/gpu/ganesh/StencilMaskHelper.h, src/gpu/ganesh/SurfaceDrawContext.cpp, src/gpu/ganesh/SurfaceDrawContext.h, src/gpu/ganesh/ops/OpsTask.h)
   37ea25960096 [M159] [Ganesh][Vulkan] Don't readback on device lost (Skia: src/gpu/ganesh/GrGpuBuffer.cpp)
@@ -40,7 +41,7 @@ Dependency commits of those rolls that touch kept files:
   31faeb52a76c Version 15.9.128.55 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.75 tree; every patched file is byte-identical to its
-version at de7c473d4a4d (or Skia's 37ea25960096) (or V8's 31faeb52a76c).
+version at 38bd9de436b1 (or Skia's 37ea25960096) (or V8's 31faeb52a76c).
 
 Apply with git apply.
 
@@ -835,6 +836,93 @@ index 8e11673..03415db 100644
  
        // Some devices fail when sent a wink command immediately followed by a
        // CBOR command. Only try to wink if device claims support and it is
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index b8e4c44..512fd63 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -791,6 +791,7 @@
+     OnURLRequestContextBuilderConfiguredCallback
+         on_url_request_context_builder_configured)
+     : network_service_(network_service),
++      http_auth_merged_preferences_(network_service),
+       url_request_context_(nullptr),
+ #if BUILDFLAG(ENABLE_REPORTING)
+       is_observing_reporting_service_(false),
+@@ -799,7 +800,6 @@
+       on_connection_close_callback_(std::move(on_connection_close_callback)),
+       receiver_(std::in_place_type<Receiver>, this),
+       cors_preflight_controller_(network_service),
+-      http_auth_merged_preferences_(network_service),
+       ohttp_handler_(this),
+       prefetch_enabled_(
+           base::FeatureList::IsEnabled(features::kNetworkContextPrefetch)),
+@@ -996,6 +996,7 @@
+     net::URLRequestContext* url_request_context,
+     const std::vector<std::string>& cors_exempt_header_list)
+     : network_service_(network_service),
++      http_auth_merged_preferences_(network_service),
+       url_request_context_(url_request_context),
+ #if BUILDFLAG(ENABLE_REPORTING)
+       is_observing_reporting_service_(false),
+@@ -1010,7 +1011,6 @@
+       cors_exempt_header_list_(cors_exempt_header_list.begin(),
+                                cors_exempt_header_list.end()),
+       cors_preflight_controller_(network_service),
+-      http_auth_merged_preferences_(network_service),
+       ohttp_handler_(this),
+       prefetch_enabled_(
+           base::FeatureList::IsEnabled(features::kNetworkContextPrefetch)),
+diff --git a/services/network/network_context.h b/services/network/network_context.h
+index 3b9f605..ad2da9a 100644
+--- a/services/network/network_context.h
++++ b/services/network/network_context.h
+@@ -1086,6 +1086,22 @@
+       device_bound_session_service_delegate_;
+ #endif
+ 
++  // Used by `http_auth_merged_preferences_`'s scheme filter, via
++  // IsAllowedToUseAllHttpAuthSchemes(), so these must outlive the
++  // URLRequestContext, and be declared before it.
++  std::unique_ptr<url_matcher::URLMatcher> url_matcher_;
++  std::unique_ptr<url_matcher::URLMatcher> proxy_url_matcher_;
++
++  // Each network context holds its own HttpAuthPreferences.
++  // The dynamic preferences of `NetworkService` and the static
++  // preferences from `NetworkContext` are merged into
++  // `http_auth_merged_preferences_` which is then used to create
++  // HttpAuthHandlers via `NetworkContext::CreateHttpAuthHandlerFactory`.
++  //
++  // The URLRequestContext's HttpAuthHandlerFactory holds a raw pointer to this,
++  // so it must outlive the URLRequestContext, and be declared before it.
++  NetworkContextHttpAuthPreferences http_auth_merged_preferences_;
++
+   // Holds owning pointer to |url_request_context_|. Will contain a nullptr for
+   // |url_request_context| when the NetworkContextImpl doesn't own its own
+   // URLRequestContext.
+@@ -1247,13 +1263,6 @@
+   std::unique_ptr<NetworkQualitiesPrefDelegate>
+       network_qualities_pref_delegate_;
+ 
+-  // Each network context holds its own HttpAuthPreferences.
+-  // The dynamic preferences of |NetworkService| and the static
+-  // preferences from |NetworkContext| would be merged to
+-  // `http_auth_merged_preferences_` which would then be used to create
+-  // HttpAuthHandle via |NetworkContext::CreateHttpAuthHandlerFactory|.
+-  NetworkContextHttpAuthPreferences http_auth_merged_preferences_;
+-
+   // Each network context holds its own WebBundleManager, which
+   // manages the lifetiem of a WebBundleURLLoaderFactory object.
+   WebBundleManager web_bundle_manager_;
+@@ -1300,9 +1309,6 @@
+            base::UniquePtrComparator>
+       connection_change_observers_;
+ 
+-  std::unique_ptr<url_matcher::URLMatcher> url_matcher_;
+-  std::unique_ptr<url_matcher::URLMatcher> proxy_url_matcher_;
+-
+   scoped_refptr<MojoBackendFileOperationsFactory>
+       http_cache_file_operations_factory_;
+ 
 diff --git a/third_party/blink/renderer/core/css/style_image_cache.cc b/third_party/blink/renderer/core/css/style_image_cache.cc
 index 6e9e035..2da05297 100644
 --- a/third_party/blink/renderer/core/css/style_image_cache.cc
