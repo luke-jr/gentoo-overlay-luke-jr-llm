@@ -200,7 +200,10 @@ KEYWORDS="~amd64 ~arm64"
 # destruction (b:590930512), ResponseBodyLoader's re-entrant state changes (crbugs 589555669,
 # 589824263; merged to 160) and buffer handling (crbug 590363717; on main only), V8 Maglev's
 # root-constant checks of constant inputs (crbug 590772715; in V8's 16.0 branch), and V8's
-# generic error creation running JS (sandbox, crbug 590962346; in V8's 16.0 branch).
+# generic error creation running JS (sandbox, crbug 590962346; in V8's 16.0 branch), and V8's
+# LiveObjectRange size reads racing slack tracking (crbug 585624829; on V8's 15.9 branch, not
+# rolled), and Autofill AI's cached encrypted SPII outliving its TTL (crbug 548257908; merged to
+# 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.75-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -211,6 +214,8 @@ CHROMIUM_FIXES=(
 	chromium-159-response-body-loader-buffer-hardening.patch
 	chromium-159-v8-maglev-root-constant-fold.patch
 	chromium-159-v8-sandbox-generic-error-no-js.patch
+	chromium-159-v8-heap-live-object-range-slack.patch
+	chromium-159-autofill-ai-encrypted-spii-eviction.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.

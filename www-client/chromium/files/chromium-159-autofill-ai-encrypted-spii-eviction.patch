@@ -1,0 +1,170 @@
+Carried fix for restricted crbug 548257908 "[AutofillAi] Evict encrypted SPII
+protos on TTL expiry and cache wipe": encrypted sensitive personal data
+entities (Entity::kEncryptedEntity) in AutofillAiPersonalContextAccessManager's
+prefetched proto cache were skipped by eviction, because ToEntityType() returns
+nothing for them; so they stayed cached after their TTL or after Personal
+Context was disabled, and could still be unmasked or resurrected (browser
+process; Autofill AI personal data). The cache now stores each entity's
+resolved type with its proto, so encrypted ones are evicted by type.
+
+From main bb12b7c6dd621b5d25f3239553432125ae98e2f5 (refs/heads/main@{#1760091},
+after 159's branch point), merged to 160 as c668f2a5f1a1
+(refs/branch-heads/8195@{#198}); 159 has no merge yet. Without its unit test.
+Adapted to 159: one hunk of autofill_ai_personal_context_access_manager_impl.h
+loses a context line (the log_manager_ member 159 doesn't have yet); the change
+itself is the same; the other hunks apply as they are (with offsets). Drop this
+patch once 159's branch has the fix.
+
+diff --git a/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.cc b/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.cc
+index 92a2d1c..ed785c5 100644
+--- a/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.cc
++++ b/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.cc
+@@ -495,20 +495,21 @@ void AutofillAiPersonalContextAccessManagerImpl::GetUnmaskedSpiiEntity(
+     return;
+   }
+ 
+-  personal_context::proto::Entity* proto_entity =
++  const CachedProtoEntity* cached_entity =
+       base::FindOrNull(prefetched_proto_cache_, id);
+-  if (!proto_entity) {
++  if (!cached_entity) {
+     std::move(callback).Run(std::nullopt);
+     return;
+   }
++  const personal_context::proto::Entity& proto_entity = cached_entity->proto;
+   const base::TimeTicks request_start_time = base::TimeTicks::Now();
+ 
+   if (base::FeatureList::IsEnabled(
+           features::kAutofillAmbientAutofillSpiiCache) &&
+-      proto_entity->entity_case() ==
++      proto_entity.entity_case() ==
+           personal_context::proto::Entity::kEncryptedEntity) {
+     if (std::optional<EntityInstance> unmasked_entity =
+-            ConvertProtoToEntityInstance(*proto_entity,
++            ConvertProtoToEntityInstance(proto_entity,
+                                          /*mask_spii=*/false)) {
+       EntityInstance final_entity = unmasked_entity->CopyWithNewEntityId(id);
+       CacheUnmaskedSpiiEntity(final_entity);
+@@ -528,7 +529,7 @@ void AutofillAiPersonalContextAccessManagerImpl::GetUnmaskedSpiiEntity(
+   personal_context::proto::FetchPiiEntitiesRequest request;
+   request.set_feature(
+       personal_context::proto::CONTEXT_MEMORY_FEATURE_AMBIENT_AUTOFILL);
+-  *request.add_masked_entities() = *proto_entity;
++  *request.add_masked_entities() = proto_entity;
+ 
+   personal_context_service_->FetchPiiEntities(
+       request, /*options=*/{},
+@@ -616,7 +617,7 @@ void AutofillAiPersonalContextAccessManagerImpl::ResetStateForType(
+     EntityType type) {
+   // Clear existing proto entities of this type.
+   absl::erase_if(prefetched_proto_cache_, [type](const auto& entry) {
+-    return ToEntityType(entry.second.entity_case()) == type;
++    return entry.second.type == type;
+   });
+   // Clear unmasked SPII of this type.
+   base::EraseIf(unmasked_spii_cache_, [type](EntityInstance& entity) {
+@@ -671,7 +672,9 @@ void AutofillAiPersonalContextAccessManagerImpl::ProcessPrefetchedEntities(
+       continue;
+     }
+ 
+-    prefetched_proto_cache_.emplace(instance.guid(), std::move(entity.proto));
++    prefetched_proto_cache_.emplace(
++        instance.guid(), CachedProtoEntity{.type = instance.type(),
++                                           .proto = std::move(entity.proto)});
+     if (!entity_metadata_manager ||
+         !entity_metadata_manager->IsSuppressed(instance)) {
+       const auto& payload =
+@@ -904,9 +907,9 @@ void AutofillAiPersonalContextAccessManagerImpl::OnEntitySuppressionsChanged() {
+   std::vector<EntityInstance> unsuppressed_entities;
+   const PersonalContextEntityMetadataManager* entity_metadata_manager =
+       entity_metadata_observation_.GetSource();
+-  for (const auto& [id, proto] : prefetched_proto_cache_) {
++  for (const auto& [id, cached_entity] : prefetched_proto_cache_) {
+     std::optional<EntityInstance> converted =
+-        ConvertProtoToEntityInstance(proto, /*mask_spii=*/true);
++        ConvertProtoToEntityInstance(cached_entity.proto, /*mask_spii=*/true);
+     if (!converted) {
+       continue;
+     }
+diff --git a/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.h b/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.h
+index cac7931..2bc4d80 100644
+--- a/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.h
++++ b/components/autofill/core/browser/network/autofill_ai/autofill_ai_personal_context_access_manager_impl.h
+@@ -115,6 +115,11 @@ class AutofillAiPersonalContextAccessManagerImpl
+     personal_context::proto::Entity proto;
+   };
+ 
++  struct CachedProtoEntity {
++    EntityType type;
++    personal_context::proto::Entity proto;
++  };
++
+   struct RequestState {
+     RequestStatus status = RequestStatus::kNotStarted;
+     base::TimeTicks last_update_time;
+@@ -216,8 +221,11 @@ class AutofillAiPersonalContextAccessManagerImpl
+   const raw_ptr<PrefService> pref_service_;
+   const raw_ptr<syncer::DeviceInfoSyncService> device_info_sync_service_;
+ 
+-  // Map from EntityId to the original proto Entity received during prefetch.
+-  absl::flat_hash_map<EntityInstance::EntityId, personal_context::proto::Entity>
++  // Map from EntityId to the entity's resolved type and original proto Entity
++  // received during prefetch. Storing `EntityType` alongside the proto ensures
++  // encrypted entities (`Entity::kEncryptedEntity`) can be evicted by type
++  // without re-decrypting.
++  absl::flat_hash_map<EntityInstance::EntityId, CachedProtoEntity>
+       prefetched_proto_cache_;
+ 
+   // Cache of unmasked sensitive PII (SPII) entity instances.
+diff --git a/components/autofill/core/browser/network/autofill_ai/personal_context_conversion_util.cc b/components/autofill/core/browser/network/autofill_ai/personal_context_conversion_util.cc
+index e67b2c3..c1a4ccf 100644
+--- a/components/autofill/core/browser/network/autofill_ai/personal_context_conversion_util.cc
++++ b/components/autofill/core/browser/network/autofill_ai/personal_context_conversion_util.cc
+@@ -496,32 +496,6 @@ AutofillEntityTypeToPersonalContextEntityType(EntityType type) {
+   }
+ }
+ 
+-std::optional<EntityType> ToEntityType(
+-    personal_context::proto::Entity::EntityCase entity_case) {
+-  switch (entity_case) {
+-    case personal_context::proto::Entity::kPassport:
+-      return EntityType(EntityTypeName::kPassport);
+-    case personal_context::proto::Entity::kDriversLicense:
+-      return EntityType(EntityTypeName::kDriversLicense);
+-    case personal_context::proto::Entity::kNationalId:
+-      return EntityType(EntityTypeName::kNationalIdCard);
+-    case personal_context::proto::Entity::kFlightReservation:
+-      return EntityType(EntityTypeName::kFlightReservation);
+-    case personal_context::proto::Entity::kVehicle:
+-      return EntityType(EntityTypeName::kVehicle);
+-    case personal_context::proto::Entity::kOrder:
+-      return EntityType(EntityTypeName::kOrder);
+-    case personal_context::proto::Entity::kShipment:
+-      return EntityType(EntityTypeName::kShipment);
+-    case personal_context::proto::Entity::kKnownTravelerNumber:
+-      return EntityType(EntityTypeName::kKnownTravelerNumber);
+-    case personal_context::proto::Entity::kSensitivePiiPresence:
+-    case personal_context::proto::Entity::kEncryptedEntity:
+-    case personal_context::proto::Entity::ENTITY_NOT_SET:
+-      return std::nullopt;
+-  }
+-}
+-
+ std::optional<EntityType> ToEntityType(
+     personal_context::proto::SensitivePiiPresence::Type presence_type) {
+   switch (presence_type) {
+diff --git a/components/autofill/core/browser/network/autofill_ai/personal_context_conversion_util.h b/components/autofill/core/browser/network/autofill_ai/personal_context_conversion_util.h
+index 4b38aa5..4e248a6 100644
+--- a/components/autofill/core/browser/network/autofill_ai/personal_context_conversion_util.h
++++ b/components/autofill/core/browser/network/autofill_ai/personal_context_conversion_util.h
+@@ -22,10 +22,6 @@ GURL GetGmailSourceUrl(const personal_context::proto::GmailReference& gmail);
+ personal_context::proto::EntityType
+ AutofillEntityTypeToPersonalContextEntityType(EntityType type);
+ 
+-// Converts a Personal Context proto EntityCase to an Autofill AI EntityType.
+-std::optional<EntityType> ToEntityType(
+-    personal_context::proto::Entity::EntityCase entity_case);
+-
+ // Converts a Personal Context proto SensitivePiiPresence::Type to an Autofill
+ // AI EntityType.
+ std::optional<EntityType> ToEntityType(
