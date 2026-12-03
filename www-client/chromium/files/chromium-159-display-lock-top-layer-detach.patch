@@ -1,0 +1,470 @@
+Backported fix for restricted crbug 590200886 "Ensure DisplayLockContext
+detaches top-layer descendants on lock": DisplayLockDocumentState deferred
+ElementAddedToTopLayer()/ElementRemovedFromTopLayer() whenever slot assignment
+was dirty, and the deferred check (run from WillStartLifecycleUpdate()) only
+set the lock's "has top-layer element" flag; a display lock locked before that
+left a top-layer descendant's layout objects attached under the locked
+subtree (Blink, renderer). Top-layer checks are now deferred only when slot
+assignment can't be recalculated right then, and a deferred check that finds
+a top-layer descendant under an already-locked context detaches it.
+
+From main 74738430b0d7aab39076037ddbf5dadaf476c301 (refs/heads/main@{#1759444},
+after 159's branch point), merged to 160 as d738212d0c86
+(refs/branch-heads/8195@{#249}). 159's cherry-pick (Gerrit change 8900946) is
+pending and has unresolved conflict markers, so this is my own backport to
+159's files at 8154@{#2518}, without the tests:
+- display_lock_document_state.{h,cc}: as 160, except ShouldDeferTopLayerCheck()
+  uses 159's IsFlatTreeTraversalForbidden() || IsInSlotAssignmentRecalc() in
+  place of 160's SlotAssignmentRecalcInProgressScope::IsActive(), which 159
+  doesn't have.
+- display_lock_context.cc: as 160, keeping 159's own up-front
+  RecalcSlotAssignments() and context loop (from other changes).
+- style_engine.{h,cc}: adds UpdateStyleRecalcRootAfterDetach() as in 160;
+  160's DetachDisplayLockedFlatTreeMovedNodesIfNeeded() hunks are left out,
+  because 159 has no queue of flat-tree moved nodes (moveBefore()).
+- dom/node.cc: left out, because all its hunks feed that moved-nodes queue.
+  The variant where moveBefore()/slot reassignment puts a top-layer element
+  under an already-locked context is therefore NOT fixed here.
+- document.h, slot_assignment_recalc_forbidden_scope.h: 159 keeps the
+  slot-assignment-recalc-forbidden counter in DCHECK builds only; the fix
+  reads it, so it is kept in release builds too, as 160 does.
+- container_node.cc (ParserRemoveChild) and document.cc (Shutdown's layout
+  detach): the SlotAssignmentRecalcForbiddenScopes 160 has there, so the
+  narrower deferral still defers in those two places as 159 used to.
+Drop this patch once 159's branch has the fix (compare what lands with this).
+
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index f36114d..2315dc8 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -4998,6 +4998,23 @@ void StyleEngine::Trace(Visitor* visitor) const {
+   FontSelectorClient::Trace(visitor);
+ }
+ 
++void StyleEngine::UpdateStyleRecalcRootAfterDetach() {
++  if (GetDocument().InStyleRecalc()) {
++    return;
++  }
++  if (Node* root_node = style_recalc_root_.GetRootNode();
++      root_node && !root_node->IsDocumentNode() &&
++      !root_node->IsDirtyForStyleRecalc() &&
++      !root_node->ChildNeedsStyleRecalc()) {
++    style_recalc_root_.Clear();
++    if (Element* document_element = GetDocument().documentElement();
++        document_element && (document_element->IsDirtyForStyleRecalc() ||
++                             document_element->ChildNeedsStyleRecalc())) {
++      style_recalc_root_.Update(nullptr, &GetDocument());
++    }
++  }
++}
++
+ namespace {
+ 
+ inline bool MayHaveFlatTreeChildren(const Element& element) {
+diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
+index cf23252..911b9fd 100644
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -599,6 +599,9 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+   void FlatTreePositionChanged(Node& node) {
+     style_recalc_root_.FlatTreePositionChanged(node);
+   }
++  // Repairs `style_recalc_root_` if DetachLayoutTree() cleared dirty bits on
++  // the current recalc root while ancestors still have ChildNeedsStyleRecalc().
++  void UpdateStyleRecalcRootAfterDetach();
+   void PseudoElementRemoved(Element& originating_element) {
+     layout_tree_rebuild_root_.SubtreeModified(originating_element);
+   }
+diff --git a/third_party/blink/renderer/core/display_lock/display_lock_context.cc b/third_party/blink/renderer/core/display_lock/display_lock_context.cc
+index 0853a69..c335170 100644
+--- a/third_party/blink/renderer/core/display_lock/display_lock_context.cc
++++ b/third_party/blink/renderer/core/display_lock/display_lock_context.cc
+@@ -940,8 +940,17 @@ void DisplayLockContext::WillStartLifecycleUpdate(const LocalFrameView& view) {
+   }
+ 
+   if (has_pending_subtree_checks_ || has_pending_top_layer_check_) {
+-    DetermineIfSubtreeHasTopLayerElement();
+     has_pending_top_layer_check_ = false;
++    DetermineIfSubtreeHasTopLayerElement();
++    // If a top-layer check or detachment was deferred while a
++    // content-visibility: hidden lock was locked, detach any descendant
++    // top-layer layout objects now. Note that DetachLayoutTree() only detaches
++    // layout objects without removing popovers/dialogs from the top layer, so
++    // SubtreeHasTopLayerElement() intentionally stays true so Unlock() will
++    // reattach them later.
++    if (IsLocked() && !has_pending_clear_has_top_layer_) {
++      DetachDescendantTopLayerElements();
++    }
+     update_registration = true;
+   }
+ 
+@@ -1170,8 +1179,7 @@ void DisplayLockContext::DetermineIfSubtreeHasTopLayerElement() {
+   if (!ConnectedToView())
+     return;
+ 
+-  if (document_->IsFlatTreeTraversalForbidden() ||
+-      document_->IsInSlotAssignmentRecalc()) {
++  if (document_->GetDisplayLockDocumentState().ShouldDeferTopLayerCheck()) {
+     ScheduleTopLayerCheck();
+     return;
+   }
+@@ -1190,8 +1198,6 @@ void DisplayLockContext::DetermineIfSubtreeHasTopLayerElement() {
+     return;
+   }
+ 
+-  ClearHasTopLayerElement();
+-
+   // Iterate up the ancestor chain from each top layer element.
+   // Note that this walk is searching for just the |element_| associated with
+   // this lock. The walk in DisplayLockDocumentState walks from top layer
+@@ -1206,6 +1212,10 @@ void DisplayLockContext::DetermineIfSubtreeHasTopLayerElement() {
+       }
+     } while ((ancestor = FlatTreeTraversal::ParentElement(*ancestor)));
+   }
++
++  // If we didn't return above, then we didn't find a top layer element in our
++  // subtree, so clear the flag.
++  ClearHasTopLayerElement();
+ }
+ 
+ void DisplayLockContext::DetermineIfDescendantIsViewTransitionElement() {
+@@ -1227,6 +1237,9 @@ void DisplayLockContext::SetDescendantIsViewTransitionElement() {
+ }
+ 
+ void DisplayLockContext::ClearHasTopLayerElement() {
++  if (!SubtreeHasTopLayerElement() || has_pending_clear_has_top_layer_) {
++    return;
++  }
+   // Note that this is asynchronous because it can happen during a layout detach
+   // which is a bad time to relock a content-visibility auto element (since it
+   // causes us to potentially access layout objects which are in a state of
+@@ -1253,9 +1266,17 @@ void DisplayLockContext::DetachDescendantTopLayerElements() {
+     return;
+   }
+ 
++  if (document_->GetDisplayLockDocumentState().ShouldDeferTopLayerCheck()) {
++    ScheduleTopLayerCheck();
++    return;
++  }
++
++  auto detaching_scope = document_->GetDisplayLockDocumentState()
++                             .ScopedDetachingTopLayerElements();
++  StyleEngine& style_engine = document_->GetStyleEngine();
+   std::optional<StyleEngine::DetachLayoutTreeScope> detach_scope;
+-  if (!document_->InStyleRecalc()) {
+-    detach_scope.emplace(document_->GetStyleEngine());
++  if (!document_->InStyleRecalc() && !style_engine.InDetachLayoutTree()) {
++    detach_scope.emplace(style_engine);
+   }
+ 
+   // Detach all top layer elements contained by the element inducing this
+@@ -1283,6 +1304,7 @@ void DisplayLockContext::DetachDescendantTopLayerElements() {
+     while ((ancestor = FlatTreeTraversal::ParentElement(*ancestor))) {
+       if (ancestor == element_) {
+         top_layer_element->DetachLayoutTree();
++        style_engine.UpdateStyleRecalcRootAfterDetach();
+         break;
+       }
+     }
+diff --git a/third_party/blink/renderer/core/display_lock/display_lock_document_state.cc b/third_party/blink/renderer/core/display_lock/display_lock_document_state.cc
+index 84a88e7..7ffe29e 100644
+--- a/third_party/blink/renderer/core/display_lock/display_lock_document_state.cc
++++ b/third_party/blink/renderer/core/display_lock/display_lock_document_state.cc
+@@ -12,7 +12,6 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
+-#include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
+ #include "third_party/blink/renderer/core/intersection_observer/intersection_observer.h"
+@@ -201,11 +200,15 @@ bool DisplayLockDocumentState::ActivatableDisplayLocksForced(
+                  : non_auto_display_locks_forced_ > 0;
+ }
+ 
++bool DisplayLockDocumentState::ShouldDeferTopLayerCheck() const {
++  return document_->IsFlatTreeTraversalForbidden() ||
++         document_->IsInSlotAssignmentRecalc() ||
++         (document_->IsSlotAssignmentRecalcForbidden() &&
++          document_->IsSlotAssignmentDirty());
++}
++
+ void DisplayLockDocumentState::ElementAddedToTopLayer(Element* element) {
+-  // If flat tree traversal is forbidden, then we need to schedule an event to
+-  // do this work later.
+-  if (document_->IsFlatTreeTraversalForbidden() ||
+-      document_->GetSlotAssignmentEngine().HasPendingSlotAssignmentRecalc()) {
++  if (ShouldDeferTopLayerCheck()) {
+     for (auto context : display_lock_contexts_) {
+       // If making every DisplayLockContext check whether its in the top layer
+       // is too slow, then we could actually repeat
+@@ -224,17 +227,29 @@ void DisplayLockDocumentState::ElementAddedToTopLayer(Element* element) {
+   }
+ 
+   if (MarkAncestorContextsHaveTopLayerElement(element)) {
++    auto detaching_scope = ScopedDetachingTopLayerElements();
+     StyleEngine& style_engine = document_->GetStyleEngine();
+-    StyleEngine::DetachLayoutTreeScope detach_scope(style_engine);
++    std::optional<StyleEngine::DetachLayoutTreeScope> detach_scope;
++    if (!document_->InStyleRecalc() && !style_engine.InDetachLayoutTree()) {
++      detach_scope.emplace(style_engine);
++    }
+     element->DetachLayoutTree();
++    style_engine.UpdateStyleRecalcRootAfterDetach();
+   }
+ }
+ 
+ void DisplayLockDocumentState::ElementRemovedFromTopLayer(Element*) {
+-  // If flat tree traversal is forbidden, then we need to schedule an event to
+-  // do this work later.
+-  if (document_->IsFlatTreeTraversalForbidden() ||
+-      document_->GetSlotAssignmentEngine().HasPendingSlotAssignmentRecalc()) {
++  if (detaching_top_layer_elements_) {
++    return;
++  }
++  UpdateTopLayerElementAncestorLocks();
++}
++
++void DisplayLockDocumentState::UpdateTopLayerElementAncestorLocks() {
++  if (display_lock_contexts_.empty()) {
++    return;
++  }
++  if (ShouldDeferTopLayerCheck()) {
+     for (auto context : display_lock_contexts_) {
+       // If making every DisplayLockContext check whether its in the top layer
+       // is too slow, then we could actually repeat
+@@ -244,25 +259,71 @@ void DisplayLockDocumentState::ElementRemovedFromTopLayer(Element*) {
+     return;
+   }
+ 
+-  for (auto context : display_lock_contexts_)
+-    context->ClearHasTopLayerElement();
+-  // We don't use the given element here, but rather all elements that are still
+-  // in the top layer.
+-  for (auto element : document_->TopLayerElements())
+-    MarkAncestorContextsHaveTopLayerElement(element.Get());
++  HeapHashSet<Member<DisplayLockContext>> contexts_with_top_layer;
++  HeapVector<Member<Element>> elements_to_detach;
++  // Make a copy since FlatTreeTraversal in
++  // MarkAncestorContextsHaveTopLayerElement() can trigger a pending slot
++  // assignment recalc that mutates Document::TopLayerElements().
++  HeapVector<Member<Element>> top_layer_elements =
++      document_->TopLayerElements();
++  for (auto& element : top_layer_elements) {
++    if (!element->IsInTopLayer()) {
++      continue;
++    }
++    if (auto* context = element->GetDisplayLockContext()) {
++      contexts_with_top_layer.insert(context);
++      context->NotifyHasTopLayerElement();
++    }
++    if (MarkAncestorContextsHaveTopLayerElement(element.Get(),
++                                                &contexts_with_top_layer) &&
++        (element->GetLayoutObject() || element->GetComputedStyle())) {
++      elements_to_detach.push_back(element.Get());
++    }
++  }
++
++  for (auto context : display_lock_contexts_) {
++    if (!contexts_with_top_layer.Contains(context)) {
++      context->ClearHasTopLayerElement();
++    }
++  }
++
++  if (!elements_to_detach.empty()) {
++    auto detaching_scope = ScopedDetachingTopLayerElements();
++    StyleEngine& style_engine = document_->GetStyleEngine();
++    std::optional<StyleEngine::DetachLayoutTreeScope> detach_scope;
++    if (!document_->InStyleRecalc() && !style_engine.InDetachLayoutTree()) {
++      detach_scope.emplace(style_engine);
++    }
++    for (auto& element : elements_to_detach) {
++      if (element->IsInTopLayer() &&
++          (element->GetLayoutObject() || element->GetComputedStyle())) {
++        element->DetachLayoutTree();
++        style_engine.UpdateStyleRecalcRootAfterDetach();
++      }
++    }
++  }
+ }
+ 
+ bool DisplayLockDocumentState::MarkAncestorContextsHaveTopLayerElement(
+-    Element* element) {
+-  if (display_lock_contexts_.empty())
++    Element* element,
++    HeapHashSet<Member<DisplayLockContext>>* contexts_with_top_layer) {
++  if (display_lock_contexts_.empty()) {
+     return false;
++  }
+ 
+   bool had_locked_ancestor = false;
+   auto* ancestor = element;
+   while ((ancestor = FlatTreeTraversal::ParentElement(*ancestor))) {
+     if (auto* context = ancestor->GetDisplayLockContext()) {
++      if (contexts_with_top_layer) {
++        contexts_with_top_layer->insert(context);
++      }
+       context->NotifyHasTopLayerElement();
+-      had_locked_ancestor |= context->IsLocked();
++      // Keep rendering the ::backdrop for a content-visibility:hidden element.
++      if (!element->IsBackdropPseudoElement() ||
++          element->parentElement() != ancestor) {
++        had_locked_ancestor |= context->IsLocked();
++      }
+     }
+   }
+   return had_locked_ancestor;
+diff --git a/third_party/blink/renderer/core/display_lock/display_lock_document_state.h b/third_party/blink/renderer/core/display_lock/display_lock_document_state.h
+index b8970ef..b16d566 100644
+--- a/third_party/blink/renderer/core/display_lock/display_lock_document_state.h
++++ b/third_party/blink/renderer/core/display_lock/display_lock_document_state.h
+@@ -7,6 +7,7 @@
+ 
+ #include <utility>
+ 
++#include "base/auto_reset.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+@@ -64,9 +65,23 @@ class CORE_EXPORT DisplayLockDocumentState final
+   // (if not `is_auto`), are forced.
+   bool ActivatableDisplayLocksForced(bool is_auto) const;
+ 
+-  // Notifications for elements entering/exiting top layer.
++  // Notifications for elements entering/exiting top layer, or updating
++  // top-layer ancestor locks after flat-tree moves.
+   void ElementAddedToTopLayer(Element*);
+   void ElementRemovedFromTopLayer(Element*);
++  void UpdateTopLayerElementAncestorLocks();
++
++  // Returns true if flat-tree traversal for top-layer display-lock updates
++  // must be deferred because slot assignment recalc is already in progress or
++  // forbidden while dirty.
++  bool ShouldDeferTopLayerCheck() const;
++
++  // Suppresses re-entrant ElementRemovedFromTopLayer() handling while
++  // detaching top-layer layout trees (which clears ::backdrop pseudos before
++  // clearing computed style on the originating element).
++  base::AutoReset<bool> ScopedDetachingTopLayerElements() {
++    return base::AutoReset<bool>(&detaching_top_layer_elements_, true);
++  }
+ 
+   class CORE_EXPORT ScopedForceActivatableDisplayLocks {
+     STACK_ALLOCATED();
+@@ -222,10 +237,15 @@ class CORE_EXPORT DisplayLockDocumentState final
+ 
+   void ScheduleAnimation();
+ 
+-  // Mark element's ancestor contexts as having a top layer element. If at least
+-  // one of the contexts skips its descendants, this return true. Otherwise, it
+-  // returns false.
+-  bool MarkAncestorContextsHaveTopLayerElement(Element*);
++  // Mark element's ancestor contexts as having a top layer element. If
++  // `contexts_with_top_layer` is non-null, inserts each marked ancestor
++  // context into it. If at least one of the contexts skips its descendants
++  // (excluding a locked element's own ::backdrop), this returns true.
++  // Otherwise, it returns false.
++  bool MarkAncestorContextsHaveTopLayerElement(
++      Element*,
++      HeapHashSet<Member<DisplayLockContext>>* contexts_with_top_layer =
++          nullptr);
+ 
+   Member<Document> document_;
+ 
+@@ -247,6 +267,7 @@ class CORE_EXPORT DisplayLockDocumentState final
+   int auto_display_locks_forced_ = 0;
+ 
+   bool printing_ = false;
++  bool detaching_top_layer_elements_ = false;
+ 
+   base::TimeTicks last_lock_update_timestamp_ = base::TimeTicks();
+ 
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index 20e0f49..c576ab4 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -1114,6 +1114,7 @@ void ContainerNode::ParserRemoveChild(Node& old_child) {
+   Node* prev = old_child.previousSibling();
+   Node* next = old_child.nextSibling();
+   {
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
+     StyleEngine::DOMRemovalScope style_scope(engine);
+     RemoveBetween(prev, next, old_child);
+     NotifyNodeRemoved(old_child);
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 4be41b3..ead4cee 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -3518,7 +3518,10 @@ void Document::Shutdown() {
+     }
+   }
+ 
+-  DetachLayoutTree();
++  {
++    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*this);
++    DetachLayoutTree();
++  }
+   layout_view_ = nullptr;
+   DCHECK(!View()->IsAttached());
+ 
+diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
+index 08b69e5..da75719 100644
+--- a/third_party/blink/renderer/core/dom/document.h
++++ b/third_party/blink/renderer/core/dom/document.h
+@@ -1983,14 +1983,12 @@ class CORE_EXPORT Document : public ContainerNode,
+ 
+   bool IsSlotAssignmentDirty() const;
+ 
+-#if DCHECK_IS_ON()
+   unsigned& SlotAssignmentRecalcForbiddenRecursionDepth() {
+     return slot_assignment_recalc_forbidden_recursion_depth_;
+   }
+-  bool IsSlotAssignmentRecalcForbidden() {
++  bool IsSlotAssignmentRecalcForbidden() const {
+     return slot_assignment_recalc_forbidden_recursion_depth_ > 0;
+   }
+-#endif
+ 
+ #if EXPENSIVE_DCHECKS_ARE_ON()
+   void AssertLayoutTreeUpdatedAfterLayout();
+@@ -3191,9 +3189,7 @@ class CORE_EXPORT Document : public ContainerNode,
+   std::unique_ptr<ukm::UkmRecorder> ukm_recorder_;
+   const int64_t ukm_source_id_;
+ 
+-#if DCHECK_IS_ON()
+   unsigned slot_assignment_recalc_forbidden_recursion_depth_ = 0;
+-#endif
+   unsigned slot_assignment_recalc_depth_ = 0;
+   unsigned flat_tree_traversal_forbidden_recursion_depth_ = 0;
+ 
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h b/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h
+index 3eaf280..15f493f 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h
++++ b/third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h
+@@ -10,7 +10,6 @@
+ 
+ namespace blink {
+ 
+-#if DCHECK_IS_ON()
+ class SlotAssignmentRecalcForbiddenScope {
+   STACK_ALLOCATED();
+ 
+@@ -29,18 +28,6 @@ class SlotAssignmentRecalcForbiddenScope {
+  private:
+   unsigned& count_;
+ };
+-#else
+-class SlotAssignmentRecalcForbiddenScope {
+-  STACK_ALLOCATED();
+-
+- public:
+-  explicit SlotAssignmentRecalcForbiddenScope(Document&) {}
+-  SlotAssignmentRecalcForbiddenScope(
+-      const SlotAssignmentRecalcForbiddenScope&) = delete;
+-  SlotAssignmentRecalcForbiddenScope& operator=(
+-      const SlotAssignmentRecalcForbiddenScope&) = delete;
+-};
+-#endif
+ 
+ }  // namespace blink
+ 
