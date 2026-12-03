@@ -45,9 +45,10 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261104"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="8f644ae974c69af28134dd8b3b4ca4cf20bfe602"
-# 159.0.8154.45 is a tag without a tarball: built from the 159.0.8154.28 tarball plus
-# files/chromium-159.0.8154.28-to-159.0.8154.45.patch (see its header).
-CHROMIUM_TARBALL_PV="159.0.8154.28"
+# 159.0.8154.74, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
+# of 159.0.8154.33 (the newest 159 tarball) plus files/chromium-159.0.8154.33-to-159.0.8154.74.patch
+# (see its header).
+CHROMIUM_TARBALL_PV="159.0.8154.33"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
@@ -191,13 +192,13 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.45 tag, up to #2481 (see its header), and
+# The 159 branch's changes after the 159.0.8154.74 tag, up to #2481 (see its header), and
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted
 # bounds and clip-path linear() easing (crbug 568408119), native paint worklet keyframe
 # resolution on dirty layout trees (crbug 587057770) and timing functions with extreme and
 # non-finite values (crbug 587542721).
 CHROMIUM_FIXES=(
-	chromium-159.0.8154.45-branch-fixes.patch
+	chromium-159.0.8154.74-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
 	chromium-159-npw-dirty-layout-tree.patch
 	chromium-159-linear-timing-extreme-values.patch
