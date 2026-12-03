@@ -200,8 +200,9 @@ KEYWORDS="~amd64 ~arm64"
 # destruction (b:590930512), BytesConsumer state changes during two-phase reads (crbug
 # 574804521), ResponseBodyLoader's re-entrant state changes (crbugs 589555669, 589824263; merged
 # to 160) and buffer handling (crbug 590363717; on main only), TableConstraintSpaceData's
-# use-after-free (crbugs 591012095 and others; merged to 160), and the line breaker's
-# unconsumed leading floats (crbug 591026415; merged to 160).
+# use-after-free (crbugs 591012095 and others; merged to 160), the line breaker's
+# unconsumed leading floats (crbug 591026415; merged to 160), and V8 Maglev's root-constant
+# checks of constant inputs (crbug 590772715; in V8's 16.0 branch).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.75-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -213,6 +214,7 @@ CHROMIUM_FIXES=(
 	chromium-159-response-body-loader-buffer-hardening.patch
 	chromium-159-table-constraint-space-uaf.patch
 	chromium-159-line-breaker-leading-floats.patch
+	chromium-159-v8-maglev-root-constant-fold.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
