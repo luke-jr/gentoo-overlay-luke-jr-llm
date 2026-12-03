@@ -1,10 +1,10 @@
 Chromium 159.0.8154.75 + the later changes of its release branch, up to
-49473e6908d260fa97e6f9867736f223d2d862a4 (refs/branch-heads/8154@{#2492}), for the
+c1c692ce598a073d2b91a76265669185f33fcf67 (refs/branch-heads/8154@{#2494}), for the
 159.0.8154.75 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.75.patch). The newest change it carries is
-8154@{#2492}.
+8154@{#2494}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.75..49473e6908d2 (no
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.75..c1c692ce598a (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.75
 tree's files): left out are files not in the release tarball,
@@ -20,9 +20,11 @@ Commits contributing to it (oldest first):
   9ebddc060413 [M159] [line-break] Clear cached lines on unconsumed leading floats (8154@{#2489})
   b8d049e36715 [M159] Defer BytesConsumer state-change notifications during two-phase reads (8154@{#2490})
   49473e6908d2 [M159] [Blink] Avoid ParserSetAttributes after custom element constructor (8154@{#2492})
+  0a4f40a99b1c [M159] [RouteMatching] Invalidate previous :navigation-source on state replace (8154@{#2493})
+  c1c692ce598a [M159] Destroy WebDataRequest callbacks on originating sequence (8154@{#2494})
 
 Checked: applies to the 159.0.8154.75 tree; every patched file is byte-identical to its
-version at 49473e6908d2.
+version at c1c692ce598a.
 
 Apply with git apply.
 
@@ -441,6 +443,66 @@ index ca4c4ced..3c5ed208 100644
        (!current_offline_page ||
         current_offline_page->offline_id !=
             last_n_latest_saved_snapshot_info_->request_id)) {
+diff --git a/components/webdata/common/web_data_request_manager.cc b/components/webdata/common/web_data_request_manager.cc
+index c0aa49c..4ecc3236 100644
+--- a/components/webdata/common/web_data_request_manager.cc
++++ b/components/webdata/common/web_data_request_manager.cc
+@@ -4,8 +4,10 @@
+ 
+ #include "components/webdata/common/web_data_request_manager.h"
+ 
++#include <memory>
+ #include <utility>
+ 
++#include "base/debug/leak_annotations.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+ #include "base/memory/ptr_util.h"
+@@ -23,6 +25,16 @@
+   if (manager) {
+     manager->CancelRequest(handle_);
+   }
++  if (consumer_ && task_runner_ &&
++      !task_runner_->RunsTasksInCurrentSequence()) {
++    auto consumer_to_delete =
++        std::make_unique<WebDataServiceRequestCallback>(std::move(consumer_));
++    // If `task_runner_` has already stopped running tasks during shutdown,
++    // `DeleteSoon()` intentionally leaks `consumer_to_delete` rather than
++    // destroying sequence-affine state on the wrong sequence.
++    ANNOTATE_LEAKING_OBJECT_PTR(consumer_to_delete.get());
++    task_runner_->DeleteSoon(FROM_HERE, std::move(consumer_to_delete));
++  }
+ }
+ 
+ WebDataServiceBase::Handle WebDataRequest::GetHandle() const {
+diff --git a/components/webdata/common/web_data_request_manager.h b/components/webdata/common/web_data_request_manager.h
+index 000cae3..99286b794 100644
+--- a/components/webdata/common/web_data_request_manager.h
++++ b/components/webdata/common/web_data_request_manager.h
+@@ -78,7 +78,8 @@
+   // not this request is active (non-nullptr => active).
+   std::atomic<WebDataRequestManager*> atomic_manager_;
+ 
+-  // The originator of the service request.
++  // The originator of the service request. Invoked and destroyed on
++  // `task_runner_` if non-null.
+   WebDataServiceRequestCallback consumer_;
+ 
+   // Identifier for this request.
+diff --git a/components/webdata/common/web_database_service.h b/components/webdata/common/web_database_service.h
+index 76f2c02..2d5d8fd 100644
+--- a/components/webdata/common/web_database_service.h
++++ b/components/webdata/common/web_database_service.h
+@@ -108,7 +108,8 @@
+       ReadTask task,
+       WebDataServiceConsumer* consumer);
+ 
+-  // Schedule a read task on the DB sequence.
++  // Schedule a read task on the DB sequence. `consumer` is invoked and
++  // destroyed on the calling sequence.
+   WebDataServiceBase::Handle ScheduleDBTaskWithResult(
+       const base::Location& from_here,
+       ReadTask task,
 diff --git a/third_party/blink/renderer/core/css/style_image_cache.cc b/third_party/blink/renderer/core/css/style_image_cache.cc
 index 6e9e035..2da05297 100644
 --- a/third_party/blink/renderer/core/css/style_image_cache.cc
@@ -1059,6 +1121,29 @@ index 3afcc4a8..d2f82c2 100644
    const auto& section =
        table_data.sections[constraint_space.TableSectionIndex()];
    const wtf_size_t start_row_index = section.start_row_index;
+diff --git a/third_party/blink/renderer/core/route_matching/navigation_state.cc b/third_party/blink/renderer/core/route_matching/navigation_state.cc
+index ee34f5f..1a2dab0 100644
+--- a/third_party/blink/renderer/core/route_matching/navigation_state.cc
++++ b/third_party/blink/renderer/core/route_matching/navigation_state.cc
+@@ -29,10 +29,17 @@
+                                          const KURL& old_url,
+                                          const KURL& new_url,
+                                          Element* source_element) {
++  Element* previous_source = nullptr;
++  if (NavigationState* previous_state = Get(&document)) {
++    previous_source = previous_state->GetSourceElement();
++  }
+   auto* navigation_state = MakeGarbageCollected<NavigationState>(
+       document, old_url, new_url, source_element);
+   Supplement<Document>::ProvideTo<NavigationState>(document, navigation_state);
+-  if (source_element) {
++  if (previous_source && previous_source != source_element) {
++    previous_source->PseudoStateChanged(CSSSelector::kPseudoNavigationSource);
++  }
++  if (source_element && source_element != previous_source) {
+     source_element->PseudoStateChanged(CSSSelector::kPseudoNavigationSource);
+   }
+   return navigation_state;
 diff --git a/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.cc b/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.cc
 index de53db9c..1036318 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.cc
