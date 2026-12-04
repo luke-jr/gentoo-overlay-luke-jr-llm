@@ -1,10 +1,10 @@
 Chromium 159.0.8154.76 + the later changes of its release branch, up to
-8ab9fe26f55b10f07ba4fb1bc3b320aa597ed99b (refs/branch-heads/8154@{#2534}), for the
+5e1b241dd5854f820b4c46d983f8ff3699c0fa6b (refs/branch-heads/8154@{#2539}), for the
 159.0.8154.76 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.76.patch). The newest change it carries is
-8154@{#2534}.
+8154@{#2539}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.76..8ab9fe26f55b and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.76..5e1b241dd585 and the
 dependencies whose DEPS revision changed: Dawn cc691e14606b..3af55eba700f (under
 third_party/dawn/), V8 126ac874c41f..28b50a19c6c0 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.76
@@ -26,13 +26,16 @@ Commits contributing to it (oldest first):
   063729c5c1eb [M159] Gather closures before invoking HintsManager callbacks (8154@{#2532})
   bed66dbbe162 [M159] Don't blur form controls synchronously on <fieldset> changes (8154@{#2533})
   8ab9fe26f55b Roll commits from side projects in M159 (Dawn cc691e14606b..3af55eba700f, 8154@{#2534})
+  4d8d56f33a05 [M159] Handle CanvasResourceDispatcher destruction in BeginFrame() (8154@{#2537})
+  2928081d78e2 [M159] [ruby] Propagate ruby annotations by box ancestry (8154@{#2538})
+  5e1b241dd585 [M159] Skip pseudo-elements in OffsetMappingUnit::AssociatedNode() (8154@{#2539})
 Dependency commits of those rolls that touch kept files:
   3af55eba700f [M159] Enable depth cube-array sample-compare workaround on 64-bit Qualcomm (Dawn: src/dawn/native/vulkan/PhysicalDeviceVk.cpp)
   6ffb8471c1bb Merged: PPC/s390: [osr] Recheck the deoptimization mark in the OSR builtin (V8: src/builtins/ppc/builtins-ppc.cc, src/builtins/s390/builtins-s390.cc)
   28b50a19c6c0 Version 15.9.128.57 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.76 tree; every patched file is byte-identical to its
-version at 8ab9fe26f55b (or Dawn's 3af55eba700f) (or V8's 28b50a19c6c0).
+version at 5e1b241dd585 (or Dawn's 3af55eba700f) (or V8's 28b50a19c6c0).
 
 Apply with git apply.
 
@@ -1213,6 +1216,171 @@ index 3802abc..f80fd8f 100644
      focused_element->blur();
    }
  }
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_box_state.cc b/third_party/blink/renderer/core/layout/inline/inline_box_state.cc
+index fef2160..26cca059 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_box_state.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_box_state.cc
+@@ -14,6 +14,7 @@
+ #include "third_party/blink/renderer/core/layout/inline/line_info.h"
+ #include "third_party/blink/renderer/core/layout/inline/line_utils.h"
+ #include "third_party/blink/renderer/core/layout/inline/used_font.h"
++#include "third_party/blink/renderer/core/layout/layout_object.h"
+ #include "third_party/blink/renderer/core/layout/layout_result.h"
+ #include "third_party/blink/renderer/core/layout/layout_text_combine.h"
+ #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
+@@ -28,6 +29,38 @@
+ 
+ namespace blink {
+ 
++namespace {
++
++// TODO(crbug.com/591950863): For performance, it is ideal to propagate the
++// annotation (<rt>) LayoutObject directly from LineBreaker to LogicalRubyColumn
++// so that ancestry checks are O(1) per column without scanning annotation_items
++// or walking up deeper descendants in IsDescendantOf(). We scan here to keep
++// the fix localized for mergeability.
++const LayoutObject* FindAnnotationLayoutObject(LogicalRubyColumn& column) {
++  if (column.annotation_items) {
++    for (const LogicalLineItem& child : *column.annotation_items) {
++      if (const LayoutObject* layout_object = child.GetLayoutObject()) {
++        return layout_object;
++      }
++      if (child.out_of_flow_positioned_box) {
++        return child.out_of_flow_positioned_box;
++      }
++      if (child.unpositioned_float) {
++        return child.unpositioned_float;
++      }
++    }
++  }
++  for (const auto& sub_column : column.RubyColumnList()) {
++    if (const LayoutObject* layout_object =
++            FindAnnotationLayoutObject(*sub_column)) {
++      return layout_object;
++    }
++  }
++  return nullptr;
++}
++
++}  // namespace
++
+ void LogicalRubyColumn::Trace(Visitor* visitor) const {
+   visitor->Trace(annotation_items);
+   visitor->Trace(state_stack);
+@@ -606,6 +639,15 @@
+     }
+     if (box->fragment_start <= logical_column->start_index &&
+         logical_column->EndIndex() <= fragment_end) {
++      if (RuntimeEnabledFeatures::
++              RubyAnnotationPropagationByAncestryEnabled()) {
++        const LayoutObject* annotation_object =
++            FindAnnotationLayoutObject(*logical_column);
++        if (!annotation_object ||
++            !annotation_object->IsDescendantOf(box->item->GetLayoutObject())) {
++          continue;
++        }
++      }
+       if (!box_data.ruby_column_list) {
+         box_data.ruby_column_list =
+             MakeGarbageCollected<GCedHeapVector<Member<LogicalRubyColumn>>>();
+@@ -616,8 +658,11 @@
+ 
+   DCHECK((*line_box)[box->fragment_start].IsPlaceholder());
+   DCHECK_GT(fragment_end, box->fragment_start);
+-  if (fragment_end > box->fragment_start + 1)
++  if (fragment_end > box->fragment_start + 1 ||
++      (RuntimeEnabledFeatures::RubyAnnotationPropagationByAncestryEnabled() &&
++       box_data.ruby_column_list)) {
+     return;
++  }
+ 
+   // Do not defer creating a box fragment if this is an empty inline box.
+   // An empty box fragment is still flat that we do not have to defer.
+@@ -1125,19 +1170,46 @@
+     // but don't add children to it and keep them in the flat list.
+   }
+   if (ruby_column_list) {
+-    for (auto& logical_column : *ruby_column_list) {
+-      auto& annotation_items = *logical_column->annotation_items;
+-      if (annotation_items.WasPropagated()) {
+-        continue;
+-      }
+-      for (unsigned i = 0; i < annotation_items.size(); ++i) {
+-        LogicalLineItem& child = annotation_items[i];
+-        if (child.children_count) {
+-          i += child.children_count - 1;
++    if (RuntimeEnabledFeatures::RubyAnnotationPropagationByAncestryEnabled()) {
++      auto propagate_ruby_column =
++          [&](auto& self, LogicalRubyColumn& logical_column) -> void {
++        if (!logical_column.annotation_items) {
++          return;
+         }
+-        handle_box_child(child);
++        auto& annotation_items = *logical_column.annotation_items;
++        if (annotation_items.WasPropagated()) {
++          return;
++        }
++        for (wtf_size_t i = 0; i < annotation_items.size(); ++i) {
++          LogicalLineItem& child = annotation_items[i];
++          if (child.children_count) {
++            i += child.children_count - 1;
++          }
++          handle_box_child(child);
++        }
++        annotation_items.SetPropagated();
++        for (auto& sub_column : logical_column.RubyColumnList()) {
++          self(self, *sub_column);
++        }
++      };
++      for (auto& logical_column : *ruby_column_list) {
++        propagate_ruby_column(propagate_ruby_column, *logical_column);
+       }
+-      annotation_items.SetPropagated();
++    } else {
++      for (auto& logical_column : *ruby_column_list) {
++        auto& annotation_items = *logical_column->annotation_items;
++        if (annotation_items.WasPropagated()) {
++          continue;
++        }
++        for (wtf_size_t i = 0; i < annotation_items.size(); ++i) {
++          LogicalLineItem& child = annotation_items[i];
++          if (child.children_count) {
++            i += child.children_count - 1;
++          }
++          handle_box_child(child);
++        }
++        annotation_items.SetPropagated();
++      }
+     }
+     ruby_column_list.Clear();
+   }
+diff --git a/third_party/blink/renderer/core/layout/inline/offset_mapping.cc b/third_party/blink/renderer/core/layout/inline/offset_mapping.cc
+index 8974bde1..724785d 100644
+--- a/third_party/blink/renderer/core/layout/inline/offset_mapping.cc
++++ b/third_party/blink/renderer/core/layout/inline/offset_mapping.cc
+@@ -16,6 +16,7 @@
+ #include "third_party/blink/renderer/core/layout/block_node.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_node.h"
+ #include "third_party/blink/renderer/core/layout/layout_text_fragment.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/text/character.h"
+ 
+ namespace blink {
+@@ -120,9 +121,12 @@
+ 
+ const Node* OffsetMappingUnit::AssociatedNode() const {
+   if (const auto* text_fragment =
+-          DynamicTo<LayoutTextFragment>(layout_object_.Get()))
++          DynamicTo<LayoutTextFragment>(layout_object_.Get())) {
+     return text_fragment->AssociatedTextNode();
+-  return layout_object_->GetNode();
++  }
++  return RuntimeEnabledFeatures::OffsetMappingSkipPseudoElementEnabled()
++             ? layout_object_->NonPseudoNode()
++             : layout_object_->GetNode();
+ }
+ 
+ const Node& OffsetMappingUnit::GetOwner() const {
 diff --git a/third_party/blink/renderer/core/paint/paint_property_tree_builder.h b/third_party/blink/renderer/core/paint/paint_property_tree_builder.h
 index b97571f..5e7328c 100644
 --- a/third_party/blink/renderer/core/paint/paint_property_tree_builder.h
@@ -1269,8 +1437,84 @@ index c7eb7d8..c9a60e8a0 100644
    auto encoder_or_error = CreateMediaVideoEncoder(
        *active_config_, gpu_factories, is_platform_encoder);
    if (!encoder_or_error.has_value()) {
+diff --git a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc
+index 3133509..06912e3 100644
+--- a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc
++++ b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc
+@@ -267,7 +267,18 @@
+   // We usually never get to BeginFrame if we are on RAF mode. But it could
+   // still happen that begin frame gets requested and we don't have a frame
+   // anymore, so we shouldn't let the compositor wait.
+-  if (Client() && Client()->BeginFrame()) {
++  bool submitted_frame = false;
++  if (CanvasResourceDispatcherClient* client = Client()) {
++    base::WeakPtr<CanvasResourceDispatcher> weak_this =
++        weak_ptr_factory_.GetWeakPtr();
++    submitted_frame = client->BeginFrame();
++    if (!weak_this) {
++      // `BeginFrame()` may synchronously destroy `this` (e.g., on context
++      // loss).
++      return;
++    }
++  }
++  if (submitted_frame) {
+     last_begin_frame_time_ = begin_frame_args.frame_time;
+   } else {
+     sink_->DidNotProduceFrame(current_begin_frame_ack_);
+@@ -286,9 +297,15 @@
+ 
+   // Since this is a synthetic OBF, create a manual ack to go with it.
+   current_begin_frame_ack_ = viz::BeginFrameAck::CreateManualAckWithDamage();
++  base::WeakPtr<CanvasResourceDispatcher> weak_this =
++      weak_ptr_factory_.GetWeakPtr();
+   // It doesn't matter if this succeeds or fails, because viz didn't ask for a
+   // frame from us.
+   Client()->BeginFrame();
++  if (!weak_this) {
++    // `BeginFrame()` may synchronously destroy `this` (e.g., on context loss).
++    return;
++  }
+   current_begin_frame_ack_.frame_id.sequence_number =
+       viz::BeginFrameArgs::kInvalidFrameNumber;
+ }
+diff --git a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h
+index e1644c9..a390370 100644
+--- a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h
++++ b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h
+@@ -7,6 +7,7 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/read_only_shared_memory_region.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+ #include "cc/paint/paint_flags.h"
+@@ -33,11 +34,13 @@
+ 
+ class CanvasResourceDispatcherClient : public GarbageCollectedMixin {
+  public:
++  // Implementations may synchronously destroy the calling
++  // `CanvasResourceDispatcher` (e.g., on context loss).
+   virtual bool BeginFrame() = 0;
+   virtual void SetParentVisibility(bool visible) {}
+ };
+ 
+-class PLATFORM_EXPORT CanvasResourceDispatcher
++class PLATFORM_EXPORT CanvasResourceDispatcher final
+     : public viz::mojom::blink::CompositorFrameSinkClient {
+  public:
+   static constexpr unsigned kMaxPendingCompositorFrames = 2;
+@@ -142,6 +145,8 @@
+   WeakPersistent<CanvasResourceDispatcherClient> client_;
+ 
+   TaskRunnerTimer<CanvasResourceDispatcher> fake_frame_timer_;
++
++  base::WeakPtrFactory<CanvasResourceDispatcher> weak_ptr_factory_{this};
+ };
+ 
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 89847016..0f6f003f 100644
+index 89847016..03e1d6d 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -904,6 +904,11 @@
@@ -1285,6 +1529,30 @@ index 89847016..0f6f003f 100644
      // When enabled, enforces new interoperable semantics for 3D transforms.
      // See crbug.com/1008483.
      {
+@@ -4843,6 +4848,11 @@
+       status: "stable",
+     },
+     {
++      // https://crbug.com/591079666
++      name: "OffsetMappingSkipPseudoElement",
++      status: "stable",
++    },
++    {
+       // Kill switch for a fix to offset-path transform invalidation for
+       // https://crbug.com/463409688.
+       name: "OffsetPathTransformUpdateFix",
+@@ -5816,6 +5826,11 @@
+       status: "stable",
+     },
+     {
++      // https://crbug.com/591950863
++      name: "RubyAnnotationPropagationByAncestry",
++      status: "stable",
++    },
++    {
+       // https://crbug.com/591253706
+       name: "RubyDeferFloats",
+       status: "stable",
 diff --git a/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 index ca5c728..5929f24 100644
 --- a/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
