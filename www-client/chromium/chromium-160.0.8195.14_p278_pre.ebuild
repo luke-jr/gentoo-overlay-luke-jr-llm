@@ -203,8 +203,9 @@ SLOT="beta/fixes"
 # main), the parser's attributes on custom elements (crbug 590071829; merged to 159),
 # FileChooser's re-entrant Mojo disconnect (crbug 589865723; merged to 159), ScrollableArea
 # disposal registering for animation from a pre-finalizer (crbug 589800514; merged to 159),
-# WebCodecs encoders deleted from their own callbacks (crbug 590253993; merged to 159) and the NTP
-# logo cache following links (crbug 582744956; merged to 159).
+# WebCodecs encoders deleted from their own callbacks (crbug 590253993; merged to 159), the NTP
+# logo cache following links (crbug 582744956; merged to 159) and HintsManager callbacks
+# re-entering its callback map (crbug 590513447; merged to 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.14-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -213,6 +214,7 @@ CHROMIUM_FIXES=(
 	chromium-160-scrollable-area-dispose-animation.patch
 	chromium-160-webcodecs-encoder-delete-soon.patch
 	chromium-160-logo-cache-no-links.patch
+	chromium-160-hints-manager-gather-closures.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
