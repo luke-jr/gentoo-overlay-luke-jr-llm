@@ -1,9 +1,9 @@
 Chromium 160.0.8195.14 + the later changes of its release branch, up to
-0ce9df2b75432f35fb7ea72ccb7ea5ff3532be8e (refs/branch-heads/8195@{#287}), for the
+105156f9589d4c8457f6f4b028472e16bf30d056 (refs/branch-heads/8195@{#290}), for the
 160.0.8195.14 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
-chromium-160.0.8195.11-to-160.0.8195.14.patch). The newest change it carries is 8195@{#287}.
+chromium-160.0.8195.11-to-160.0.8195.14.patch). The newest change it carries is 8195@{#290}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.14..0ce9df2b7543 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.14..105156f9589d and the
 dependency whose DEPS revision changed: V8 0be26830ec8b..06c3cb0cb2e6 (under v8/), as served
 by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against
 the 160.0.8195.14 tree's files): left out are files not in the release tarball,
@@ -33,12 +33,14 @@ Commits contributing to it (oldest first):
   f4e855cf9a7e [M160] Remove unused Lens Overlay timing metrics (8195@{#284})
   e23cf27cb5b0 [M160] Bound worker pending error event IDs to avoid sentinel keys (8195@{#286})
   0ce9df2b7543 [M160] Revert CHECK back to DCHECK in PresentationReceiverWindowController (8195@{#287})
+  8be4b0af7abe [M160] Handle CanvasResourceDispatcher destruction in BeginFrame() (8195@{#289})
+  105156f9589d [M160] Revert CHECK to DCHECK in BrowserProcessImpl::CreateProfileManager (8195@{#290})
 Dependency commits of those rolls that touch kept files:
   f00566a9c4d7 Merged: PPC/s390: [osr] Recheck the deoptimization mark in the OSR builtin (V8: src/builtins/ppc/builtins-ppc.cc, src/builtins/s390/builtins-s390.cc)
   06c3cb0cb2e6 Version 16.0.141.7 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.14 tree; every patched file is byte-identical to its
-version at 0ce9df2b7543 (or V8's 06c3cb0cb2e6).
+version at 105156f9589d (or V8's 06c3cb0cb2e6).
 
 Apply with git apply.
 
@@ -84,6 +86,22 @@ index ae2765d..bdaeed0a 100644
      <message name="IDS_OMNIBOX_EVERYWHERE_SCREENSHOT_DISCLOSURE_TITLE" desc="Title of the screenshot sharing disclosure dialog in Omnibox Everywhere.">
        How screenshot sharing works
      </message>
+diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
+index 8776a0a..6e70684 100644
+--- a/chrome/browser/browser_process_impl.cc
++++ b/chrome/browser/browser_process_impl.cc
+@@ -1552,8 +1552,9 @@
+ void BrowserProcessImpl::OnKeepAliveRestartStateChanged(bool can_restart) {}
+ 
+ void BrowserProcessImpl::CreateProfileManager() {
+-  CHECK(!created_profile_manager_ && !profile_manager_,
+-        base::NotFatalUntil::M162);
++  // TODO(crbug.com/592176425): CHECK-exclusion: Convert to a CHECK once we are
++  // confident it won't be triggered.
++  DCHECK(!created_profile_manager_ && !profile_manager_);
+   created_profile_manager_ = true;
+ 
+   base::FilePath user_data_dir;
 diff --git a/chrome/browser/contextual_tasks/contextual_tasks_permission_controller.cc b/chrome/browser/contextual_tasks/contextual_tasks_permission_controller.cc
 index 750923e..23f15310 100644
 --- a/chrome/browser/contextual_tasks/contextual_tasks_permission_controller.cc
@@ -3817,6 +3835,82 @@ index 4d2c7e69..b792eae3 100644
                         SanitizeScriptErrors) override;
    void ReportConsoleMessage(mojom::ConsoleMessageSource,
                              mojom::ConsoleMessageLevel,
+diff --git a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc
+index 00dede6..bb04626 100644
+--- a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc
++++ b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.cc
+@@ -267,7 +267,18 @@
+   // We usually never get to BeginFrame if we are on RAF mode. But it could
+   // still happen that begin frame gets requested and we don't have a frame
+   // anymore, so we shouldn't let the compositor wait.
+-  if (Client() && Client()->BeginFrame()) {
++  bool submitted_frame = false;
++  if (CanvasResourceDispatcherClient* client = Client()) {
++    base::WeakPtr<CanvasResourceDispatcher> weak_this =
++        weak_ptr_factory_.GetWeakPtr();
++    submitted_frame = client->BeginFrame();
++    if (!weak_this) {
++      // `BeginFrame()` may synchronously destroy `this` (e.g., on context
++      // loss).
++      return;
++    }
++  }
++  if (submitted_frame) {
+     last_begin_frame_time_ = begin_frame_args.frame_time;
+   } else {
+     sink_->DidNotProduceFrame(current_begin_frame_ack_);
+@@ -286,9 +297,15 @@
+ 
+   // Since this is a synthetic OBF, create a manual ack to go with it.
+   current_begin_frame_ack_ = viz::BeginFrameAck::CreateManualAckWithDamage();
++  base::WeakPtr<CanvasResourceDispatcher> weak_this =
++      weak_ptr_factory_.GetWeakPtr();
+   // It doesn't matter if this succeeds or fails, because viz didn't ask for a
+   // frame from us.
+   Client()->BeginFrame();
++  if (!weak_this) {
++    // `BeginFrame()` may synchronously destroy `this` (e.g., on context loss).
++    return;
++  }
+   current_begin_frame_ack_.frame_id.sequence_number =
+       viz::BeginFrameArgs::kInvalidFrameNumber;
+ }
+diff --git a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h
+index 9791908..6cdeb2b 100644
+--- a/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h
++++ b/third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h
+@@ -7,6 +7,7 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/read_only_shared_memory_region.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+ #include "cc/paint/paint_flags.h"
+@@ -33,11 +34,13 @@
+ 
+ class CanvasResourceDispatcherClient : public GarbageCollectedMixin {
+  public:
++  // Implementations may synchronously destroy the calling
++  // `CanvasResourceDispatcher` (e.g., on context loss).
+   virtual bool BeginFrame() = 0;
+   virtual void SetParentVisibility(bool visible) {}
+ };
+ 
+-class PLATFORM_EXPORT CanvasResourceDispatcher
++class PLATFORM_EXPORT CanvasResourceDispatcher final
+     : public viz::mojom::blink::CompositorFrameSinkClient {
+  public:
+   static constexpr unsigned kMaxPendingCompositorFrames = 2;
+@@ -142,6 +145,8 @@
+   WeakPersistent<CanvasResourceDispatcherClient> client_;
+ 
+   TaskRunnerTimer<CanvasResourceDispatcher> fake_frame_timer_;
++
++  base::WeakPtrFactory<CanvasResourceDispatcher> weak_ptr_factory_{this};
+ };
+ 
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 index c2da894..7809a19a 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
