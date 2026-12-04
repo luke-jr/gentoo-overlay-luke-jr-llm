@@ -203,8 +203,9 @@ KEYWORDS="~amd64 ~arm64"
 # crbug 590962346; in V8's 16.0 branch), Autofill AI's cached encrypted SPII outliving its TTL
 # (crbug 548257908; merged to 160), cc's impl-only animation events re-entering keyframe model
 # iteration (crbug 513791322; merged to 160; with its prerequisite, the paint worklet stale value
-# fix, crbug 581870108), and display locks keeping a top-layer descendant's layout objects (crbug
-# 590200886; merged to 160; backported, without 160's moveBefore() part).
+# fix, crbug 581870108), display locks keeping a top-layer descendant's layout objects (crbug
+# 590200886; merged to 160; backported, without 160's moveBefore() part), and worker error event
+# IDs wrapping into hash table sentinel keys (crbug 590795360; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.76-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -219,6 +220,7 @@ CHROMIUM_FIXES=(
 	chromium-159-npw-stale-inactive-effect-value.patch
 	chromium-159-cc-impl-only-event-reentrancy.patch
 	chromium-159-display-lock-top-layer-detach.patch
+	chromium-159-worker-error-event-id-bounds.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
