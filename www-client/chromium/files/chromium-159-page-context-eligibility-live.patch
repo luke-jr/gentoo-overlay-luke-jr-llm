@@ -1,0 +1,216 @@
+Carried fix for restricted crbug 590094780 "[Tabs] Keep background page
+eligibility live": PageContextEligibilityHelper dropped its observer when a
+tab was deactivated (or a background tab had a result) and kept serving the
+cached status, so a background tab that changed its <meta> tags or subframes,
+or was discarded, was still reported with its old eligibility for page context
+(AI features reading tab contents). The observer now lives as long as the tab;
+discarding or deleting the tab resets it and reports kUnknown.
+
+From main b879786f82da3168c64a72ad1a353a1a71632fcd
+(refs/heads/main@{#1760994}, after 159's branch point), merged to 160 as
+d50df6361f8a (refs/branch-heads/8195@{#518}); no 159 cherry-pick. Without its
+tests. Adapted: 159 lacks 160's GetLastKnownPageContextEligibility() feature
+(last_known_eligibility_), so those three lines are left out of the moved
+NotifyEligibilityChanged(), which stays private as in 159. Applies to 159's
+files at 8154@{#2592}. Drop this patch once 159's branch has the fix.
+
+diff --git a/chrome/browser/ui/tabs/page_context_eligibility_helper.cc b/chrome/browser/ui/tabs/page_context_eligibility_helper.cc
+index afbc898..3734d5d 100644
+--- a/chrome/browser/ui/tabs/page_context_eligibility_helper.cc
++++ b/chrome/browser/ui/tabs/page_context_eligibility_helper.cc
+@@ -10,6 +10,7 @@
+ #include "components/optimization_guide/content/browser/page_context_eligibility_observer.h"
+ #include "components/signin/public/identity_manager/identity_manager.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
+ 
+ namespace tabs {
+ 
+@@ -19,15 +20,9 @@ PageContextEligibilityHelper::PageContextEligibilityHelper(
+     tabs::TabInterface& tab)
+     : tabs::ContentsObservingTabFeature(tab),
+       scoped_unowned_user_data_(tab.GetUnownedUserDataHost(), *this) {
+-  tab_subscriptions_.push_back(tab.RegisterDidActivate(
+-      base::BindRepeating(&PageContextEligibilityHelper::OnTabActivated,
+-                          weak_ptr_factory_.GetWeakPtr())));
+-  tab_subscriptions_.push_back(tab.RegisterWillDeactivate(
+-      base::BindRepeating(&PageContextEligibilityHelper::OnTabDeactivated,
+-                          weak_ptr_factory_.GetWeakPtr())));
+-  tab_subscriptions_.push_back(tab.RegisterWillDetach(
++  will_detach_subscription_ = tab.RegisterWillDetach(
+       base::BindRepeating(&PageContextEligibilityHelper::OnWillDetach,
+-                          weak_ptr_factory_.GetWeakPtr())));
++                          weak_ptr_factory_.GetWeakPtr()));
+   CreateObserver(tab.GetContents());
+ }
+ 
+@@ -55,89 +50,35 @@ PageContextEligibilityHelper::RegisterEligibilityChangeCallback(
+ 
+ void PageContextEligibilityHelper::PrimaryPageChanged(content::Page& page) {
+   if (!observer_) {
+-    NotifyEligibilityChanged(
+-        optimization_guide::PageContextEligibilityStatus::kUnknown);
+     CreateObserver(web_contents());
+-  } else if (observer_->IsPageContextEligible() ==
+-             optimization_guide::PageContextEligibilityStatus::kUnknown) {
+-    NotifyEligibilityChanged(
+-        optimization_guide::PageContextEligibilityStatus::kUnknown);
+   }
+ }
+ 
++void PageContextEligibilityHelper::WasDiscarded() {
++  ResetObserverAndNotifyUnknown();
++}
++
+ void PageContextEligibilityHelper::OnDiscardContents(
+     tabs::TabInterface* tab,
+     content::WebContents* old_contents,
+     content::WebContents* new_contents) {
+   tabs::ContentsObservingTabFeature::OnDiscardContents(tab, old_contents,
+                                                        new_contents);
+-  if (tab->IsActivated()) {
+-    ResetObserverAndNotifyUnknown();
+-    CreateObserver(new_contents);
+-  } else {
+-    observer_.reset();
+-  }
+-}
+-
+-void PageContextEligibilityHelper::OnTabActivated(tabs::TabInterface* tab) {
+-  if (!observer_) {
+-    CreateObserver(tab->GetContents());
+-  }
+-}
+-
+-void PageContextEligibilityHelper::OnTabDeactivated(tabs::TabInterface* tab) {
+-  if (last_eligibility_ !=
+-      optimization_guide::PageContextEligibilityStatus::kUnknown) {
+-    observer_.reset();
+-  }
++  ResetObserverAndNotifyUnknown();
+ }
+ 
+ void PageContextEligibilityHelper::OnWillDetach(
+     tabs::TabInterface* tab,
+     tabs::TabInterface::DetachReason reason) {
+   if (reason == tabs::TabInterface::DetachReason::kDelete) {
+-    if (last_eligibility_ ==
+-        optimization_guide::PageContextEligibilityStatus::kNotEligible) {
+-      observer_.reset();
+-    } else {
+-      ResetObserverAndNotifyUnknown();
+-    }
++    Observe(nullptr);
++    ResetObserverAndNotifyUnknown();
+   }
+ }
+ 
+-void PageContextEligibilityHelper::ResetObserverAndNotifyUnknown() {
+-  observer_.reset();
+-  NotifyEligibilityChanged(
+-      optimization_guide::PageContextEligibilityStatus::kUnknown);
+-}
+-
+ void PageContextEligibilityHelper::OnEligibilityChanged(
+     optimization_guide::PageContextEligibilityStatus status) {
+   NotifyEligibilityChanged(status);
+-  if (!tab().IsActivated() &&
+-      status != optimization_guide::PageContextEligibilityStatus::kUnknown) {
+-    observer_.reset();
+-  }
+-}
+-
+-void PageContextEligibilityHelper::CreateObserver(
+-    content::WebContents* contents) {
+-  if (!contents) {
+-    return;
+-  }
+-  observer_ = optimization_guide::PageContextEligibilityObserver::Create(
+-      contents, GetAccountEmail(),
+-      base::BindRepeating(&PageContextEligibilityHelper::OnEligibilityChanged,
+-                          weak_ptr_factory_.GetWeakPtr()));
+-}
+-
+-void PageContextEligibilityHelper::NotifyEligibilityChanged(
+-    optimization_guide::PageContextEligibilityStatus status) {
+-  if (last_eligibility_ == status) {
+-    return;
+-  }
+-  last_eligibility_ = status;
+-  callbacks_.Notify(status);
+ }
+ 
+ std::string PageContextEligibilityHelper::GetAccountEmail() {
+@@ -153,4 +94,30 @@ std::string PageContextEligibilityHelper::GetAccountEmail() {
+       .email;
+ }
+ 
++void PageContextEligibilityHelper::CreateObserver(
++    content::WebContents* contents) {
++  if (!contents || contents->WasDiscarded()) {
++    return;
++  }
++  observer_ = optimization_guide::PageContextEligibilityObserver::Create(
++      contents, GetAccountEmail(),
++      base::BindRepeating(&PageContextEligibilityHelper::OnEligibilityChanged,
++                          weak_ptr_factory_.GetWeakPtr()));
++}
++
++void PageContextEligibilityHelper::ResetObserverAndNotifyUnknown() {
++  observer_.reset();
++  NotifyEligibilityChanged(
++      optimization_guide::PageContextEligibilityStatus::kUnknown);
++}
++
++void PageContextEligibilityHelper::NotifyEligibilityChanged(
++    optimization_guide::PageContextEligibilityStatus status) {
++  if (last_eligibility_ == status) {
++    return;
++  }
++  last_eligibility_ = status;
++  callbacks_.Notify(status);
++}
++
+ }  // namespace tabs
+diff --git a/chrome/browser/ui/tabs/page_context_eligibility_helper.h b/chrome/browser/ui/tabs/page_context_eligibility_helper.h
+index 3c94029..e150a94 100644
+--- a/chrome/browser/ui/tabs/page_context_eligibility_helper.h
++++ b/chrome/browser/ui/tabs/page_context_eligibility_helper.h
+@@ -20,11 +20,6 @@ class Page;
+ class WebContents;
+ }  // namespace content
+ 
+-namespace optimization_guide {
+-class PageContextEligibilityObserver;
+-class PageContextEligibility;
+-}  // namespace optimization_guide
+-
+ namespace tabs {
+ class TabInterface;
+ 
+@@ -60,6 +55,7 @@ class PageContextEligibilityHelper : public tabs::ContentsObservingTabFeature {
+  protected:
+   // content::WebContentsObserver:
+   void PrimaryPageChanged(content::Page& page) override;
++  void WasDiscarded() override;
+ 
+   // tabs::ContentsObservingTabFeature:
+   void OnDiscardContents(tabs::TabInterface* tab,
+@@ -67,8 +63,6 @@ class PageContextEligibilityHelper : public tabs::ContentsObservingTabFeature {
+                          content::WebContents* new_contents) override;
+ 
+  private:
+-  void OnTabActivated(tabs::TabInterface* tab);
+-  void OnTabDeactivated(tabs::TabInterface* tab);
+   void OnWillDetach(tabs::TabInterface* tab,
+                     tabs::TabInterface::DetachReason reason);
+   void OnEligibilityChanged(
+@@ -84,7 +78,7 @@ class PageContextEligibilityHelper : public tabs::ContentsObservingTabFeature {
+       optimization_guide::PageContextEligibilityStatus)>
+       callbacks_;
+ 
+-  std::vector<base::CallbackListSubscription> tab_subscriptions_;
++  base::CallbackListSubscription will_detach_subscription_;
+ 
+   std::unique_ptr<optimization_guide::PageContextEligibilityObserver> observer_;
+ 
