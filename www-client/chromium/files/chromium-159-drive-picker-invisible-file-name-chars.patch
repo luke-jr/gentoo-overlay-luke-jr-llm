@@ -1,0 +1,154 @@
+Carried fix for restricted crbug 587115071 "Strip invisible characters from
+Drive file names": the glic/AI Mode Drive picker passed the Drive file name
+through unchanged, so a shared file's name could carry zero-width, BiDi
+control, tag or other invisible characters, shown to the user and sent to the
+model as text the user cannot see (spoofing / hidden prompt text). The
+browser-side DrivePickerSanitizer and the untrusted WebUI sanitizer now strip
+controls (Cc), format characters (Cf), line/paragraph separators (Zl, Zp) and
+default-ignorable code points, and reject names that are invalid UTF-8 or
+whitespace only.
+
+From main 72ed8237d59edfad3d798e33ca5dfa8a7f6f79e7 (refs/heads/main@{#1762412},
+after 159's branch point), merged to 160 as e4e8a5a1ae36
+(refs/branch-heads/8195@{#477}); no 159 cherry-pick yet. Without its tests;
+the include block of drive_picker_sanitizer.cc adapted (159's file lacks
+<cmath>), otherwise unchanged. Applies to 159's files at 8154@{#2589}. Drop
+this patch once 159's branch has the fix.
+
+diff --git a/chrome/browser/resources/drive_picker_host/untrusted/sanitizer.ts b/chrome/browser/resources/drive_picker_host/untrusted/sanitizer.ts
+index d45de89..fcfc45f 100644
+--- a/chrome/browser/resources/drive_picker_host/untrusted/sanitizer.ts
++++ b/chrome/browser/resources/drive_picker_host/untrusted/sanitizer.ts
+@@ -92,6 +92,20 @@ export class DrivePickerSanitizer {
+       throw new Error(String(SanitizationError.INVALID_FILE_METADATA));
+     }
+ 
++    // LINT.IfChange(SanitizeDriveFileName)
++    // Strip invisible/non-printing Unicode categories: controls (Cc), format
++    // characters (Cf), line/paragraph breaks (Zl, Zp), and default-ignorable
++    // code points (UAX #44; covers zero-width chars, BiDi controls, tags, and
++    // variation selectors). Uses standard ICU-backed property escapes matching
++    // `IsInvisibleCodePoint` and `u_isUWhiteSpace` in
++    // `chrome/browser/ui/views/drive_picker_host/drive_picker_sanitizer.cc`.
++    const sanitizedName = name.replace(
++        /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu, '');
++    if (!/[^\p{White_Space}]/u.test(sanitizedName)) {
++      throw new Error(String(SanitizationError.INVALID_FILE_METADATA));
++    }
++    // LINT.ThenChange(//chrome/browser/ui/views/drive_picker_host/drive_picker_sanitizer.cc:SanitizeDriveFileName)
++
+     if (typeof type !== 'string' || !allowedTypes.has(type)) {
+       throw new Error(String(SanitizationError.UNSUPPORTED_FILE_TYPE));
+     }
+@@ -111,7 +125,7 @@ export class DrivePickerSanitizer {
+     return {
+       id,
+       mimeType: mimeType,
+-      name,
++      name: sanitizedName,
+       type,
+       sizeBytes: sizeBytesBigInt,
+       resourceKey: this.isValidId(resourceKey) ? resourceKey : null,
+diff --git a/chrome/browser/ui/views/drive_picker_host/BUILD.gn b/chrome/browser/ui/views/drive_picker_host/BUILD.gn
+index 806ee23..b71360c 100644
+--- a/chrome/browser/ui/views/drive_picker_host/BUILD.gn
++++ b/chrome/browser/ui/views/drive_picker_host/BUILD.gn
+@@ -43,6 +43,7 @@ source_set("drive_picker_host") {
+     "//content/public/browser",
+     "//net",
+     "//skia",
++    "//third_party/icu",
+     "//ui/base",
+     "//ui/base/metadata",
+     "//ui/compositor",
+diff --git a/chrome/browser/ui/views/drive_picker_host/drive_picker_sanitizer.cc b/chrome/browser/ui/views/drive_picker_host/drive_picker_sanitizer.cc
+index 0c35790..03bfabc 100644
+--- a/chrome/browser/ui/views/drive_picker_host/drive_picker_sanitizer.cc
++++ b/chrome/browser/ui/views/drive_picker_host/drive_picker_sanitizer.cc
+@@ -4,12 +4,67 @@
+ 
+ #include "chrome/browser/ui/views/drive_picker_host/drive_picker_sanitizer.h"
+ 
++#include <stddef.h>
++
++#include <optional>
++#include <string>
+ #include <string_view>
++#include <utility>
+ 
+ #include "base/containers/fixed_flat_set.h"
+ #include "base/logging.h"
+ #include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversion_utils.h"
++#include "base/third_party/icu/icu_utf.h"
+ #include "net/base/mime_util.h"
++#include "third_party/icu/source/common/unicode/uchar.h"
++
++namespace {
++
++// LINT.IfChange(SanitizeDriveFileName)
++// Returns whether `code_point` is invisible or non-printing. By Unicode UAX #44
++// (DerivedCoreProperties), `Default_Ignorable_Code_Point` and `Cf` cover all
++// zero-width/format characters (zero-width joiners/spaces, BiDi controls,
++// Unicode tags, variation selectors, fillers; cf. `base/strings/escape.cc`),
++// while `Cc`, `Zl`, and `Zp` cover C0/C1 controls and line/paragraph breaks.
++// Intentionally preserves visible spacing (`Zs`) and combining marks (`Mn`).
++// Keep in sync with `DrivePickerSanitizer` in
++// `chrome/browser/resources/drive_picker_host/untrusted/sanitizer.ts` (a
++// browser-only rejection triggers `ReportBadMessage()` in AI Mode).
++bool IsInvisibleCodePoint(base_icu::UChar32 code_point) {
++  return (U_GET_GC_MASK(code_point) &
++          (U_GC_CC_MASK | U_GC_CF_MASK | U_GC_ZL_MASK | U_GC_ZP_MASK)) ||
++         u_hasBinaryProperty(code_point, UCHAR_DEFAULT_IGNORABLE_CODE_POINT);
++}
++
++// Returns `name` with invisible code points removed, or `std::nullopt` if
++// `name` is not valid UTF-8 or has no non-whitespace characters left. The name
++// is shown to the user and sent to the model, so it must not carry text the
++// user cannot see.
++std::optional<std::string> SanitizeFileName(std::string_view name) {
++  std::string result;
++  result.reserve(name.size());
++  bool has_non_whitespace = false;
++  for (size_t i = 0; i < name.size(); ++i) {
++    base_icu::UChar32 code_point;
++    if (!base::ReadUnicodeCharacter(name, &i, &code_point)) {
++      return std::nullopt;
++    }
++    if (!IsInvisibleCodePoint(code_point)) {
++      if (!u_isUWhiteSpace(code_point)) {
++        has_non_whitespace = true;
++      }
++      base::WriteUnicodeCharacter(code_point, &result);
++    }
++  }
++  if (!has_non_whitespace) {
++    return std::nullopt;
++  }
++  return result;
++}
++// LINT.ThenChange(//chrome/browser/resources/drive_picker_host/untrusted/sanitizer.ts:SanitizeDriveFileName)
++
++}  // namespace
+ 
+ SanitizedDriveFileData::SanitizedDriveFileData() = default;
+ SanitizedDriveFileData::SanitizedDriveFileData(const SanitizedDriveFileData&) =
+@@ -30,7 +85,8 @@ std::optional<SanitizedDriveFileData> DrivePickerSanitizer::Sanitize(
+   }
+ 
+   // Validate Metadata: Essential fields must be non-empty and well-formed.
+-  if (file->name.empty() || file->mime_type.empty() ||
++  std::optional<std::string> file_name = SanitizeFileName(file->name);
++  if (!file_name || file->mime_type.empty() ||
+       !net::ParseMimeTypeWithoutParameter(file->mime_type, nullptr, nullptr)) {
+     DLOG(WARNING) << "Missing or invalid essential metadata for file: "
+                   << file->id;
+@@ -47,7 +103,7 @@ std::optional<SanitizedDriveFileData> DrivePickerSanitizer::Sanitize(
+   SanitizedDriveFileData sanitized;
+   sanitized.drive_id = file->id;
+   sanitized.mime_type = file->mime_type;
+-  sanitized.file_name = file->name;
++  sanitized.file_name = std::move(*file_name);
+   sanitized.size_bytes = file->size_bytes;
+ 
+   // Validate Resource Key: Match ID validation if present.
