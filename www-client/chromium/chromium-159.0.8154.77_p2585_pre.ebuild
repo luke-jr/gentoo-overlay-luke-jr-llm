@@ -213,8 +213,9 @@ KEYWORDS="~amd64 ~arm64"
 # merged to 160), WebContentsModalDialogManager re-entered while iterating its dialogs (crbug
 # 590077499; merged to 160), the composebox query controller's destructor allowing observer
 # re-entrancy (b:590930512; merged to 160), WebUI searchbox handlers destroyed by navigating their
-# own tab (b:580286718 and related; merged to 160), and the new tab page's application locale
-# reads (crbug 407832571; merged to 160).
+# own tab (b:580286718 and related; merged to 160), the new tab page's application locale reads
+# (crbug 407832571; merged to 160), and XRFrameProvider's frame timer outliving the provider
+# (crbug 586643181; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.77-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -238,6 +239,7 @@ CHROMIUM_FIXES=(
 	chromium-159-composebox-controller-dtor-notify.patch
 	chromium-159-searchbox-post-own-tab-navigations.patch
 	chromium-159-ntp-application-locale-storage.patch
+	chromium-159-xr-frame-provider-heap-timer.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
