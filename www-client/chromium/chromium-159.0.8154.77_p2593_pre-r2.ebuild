@@ -221,8 +221,9 @@ KEYWORDS="~amd64 ~arm64"
 # 160), popup adoption across profiles (crbug 578985321; merged to 160), background tabs' stale
 # page context eligibility (crbug 590094780; merged to 160), the tab picker's recent tab label
 # (crbug 591951430; merged to 160), the queued OpenUrlAsync() navigations owned by the tab (merged
-# to 160), and InputStateModel's duplicated notify and rebuild calls (crbugs 591866023 and
-# 587465818; merged to 160).
+# to 160), InputStateModel's duplicated notify and rebuild calls (crbugs 591866023 and 587465818;
+# merged to 160), and contextual tasks' tab context lost on title mismatches (crbug 586546098;
+# merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.77-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -255,6 +256,7 @@ CHROMIUM_FIXES=(
 	chromium-159-tab-picker-no-recent-tab-label.patch
 	chromium-159-searchbox-open-url-async-owned-by-tab.patch
 	chromium-159-input-state-model-dedupe-notify.patch
+	chromium-159-contextual-tab-context-title-mismatch.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
