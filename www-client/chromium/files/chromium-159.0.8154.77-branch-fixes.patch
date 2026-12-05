@@ -1,10 +1,10 @@
 Chromium 159.0.8154.77 + the later changes of its release branch, up to
-4f2bb3082a528eb121c820c62e3a8332ebcec1e9 (refs/branch-heads/8154@{#2589}), for the
+82c41291a2a2cc082bf6b506bbc94b16e3771d26 (refs/branch-heads/8154@{#2591}), for the
 159.0.8154.77 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.77.patch). The newest change it carries is
-8154@{#2585}.
+8154@{#2591}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.77..4f2bb3082a52 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.77..82c41291a2a2 and the
 dependency whose DEPS revision changed: V8 d6ee70e07803..2e3ba7cdbf81 (under v8/), as served
 by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against
 the 159.0.8154.77 tree's files): left out are files not in the release tarball,
@@ -20,12 +20,13 @@ Commits contributing to it (oldest first):
   e96067958595 [Cronet] Fix gn2bp libcxx_headers include glob and exclude_srcs (8154@{#2583})
   7cb256bd64f1 [M159] [Download Bubble] Don't copy rows without a valid file (8154@{#2584})
   bc01f0db95fe [M159] [media] Enforce sequence affinity in MediaEngagementPreloadedList (8154@{#2585})
+  82c41291a2a2 [M159] [FSA] Check the sensitive-entry blocklist in DeserializeHandle() (8154@{#2591})
 Dependency commits of those rolls that touch kept files:
   eb933d2d9fff [M159] [wasm] Fix 32-bit stack check address wraparound (V8: src/codegen/arm/macro-assembler-arm.cc, src/codegen/arm/macro-assembler-arm.h, src/codegen/ia32/macro-assembler-ia32.cc, src/codegen/ia32/macro-assembler-ia32.h, src/compiler/backend/arm/code-generator-arm.cc, src/compiler/backend/ia32/code-generator-ia32.cc, src/execution/isolate.cc, src/wasm/baseline/arm/liftoff-assembler-arm-inl.h, src/wasm/baseline/ia32/liftoff-assembler-ia32-inl.h)
   2e3ba7cdbf81 Version 15.9.128.59 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.77 tree; every patched file is byte-identical to its
-version at 4f2bb3082a52 (or V8's 2e3ba7cdbf81).
+version at 82c41291a2a2 (or V8's 2e3ba7cdbf81).
 
 Apply with git apply.
 
@@ -544,6 +545,211 @@ index 3231a23d..5a95037 100644
          self.path = ""
  
  
+diff --git a/content/browser/file_system_access/features.cc b/content/browser/file_system_access/features.cc
+index d660953..b54d923 100644
+--- a/content/browser/file_system_access/features.cc
++++ b/content/browser/file_system_access/features.cc
+@@ -18,6 +18,12 @@
+ BASE_FEATURE(kFileSystemAccessAsBlobBlocklistCheck,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
++// When enabled, `DeserializeHandle()` runs the sensitive-entry blocklist check
++// on the stored permission root and target path before minting a transfer
++// token. Kill switch for crbug.com/584014474.
++BASE_FEATURE(kFileSystemAccessDeserializeBlocklistCheck,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // TODO(crbug.com/40896420): Remove this flag eventually.
+ // TODO(b/354661640): Temporarily disable this flag while investigating CrOS
+ // file saving issue.
+diff --git a/content/browser/file_system_access/features.h b/content/browser/file_system_access/features.h
+index a466972..f35382e 100644
+--- a/content/browser/file_system_access/features.h
++++ b/content/browser/file_system_access/features.h
+@@ -17,6 +17,7 @@
+ 
+ // Alphabetical:
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kFileSystemAccessAsBlobBlocklistCheck);
++CONTENT_EXPORT BASE_DECLARE_FEATURE(kFileSystemAccessDeserializeBlocklistCheck);
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(
+     kFileSystemAccessDirectoryIterationBlocklistCheck);
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kFileSystemAccessObserverQuotaLimit);
+diff --git a/content/browser/file_system_access/file_system_access_manager_impl.cc b/content/browser/file_system_access/file_system_access_manager_impl.cc
+index e499bc7..19fcc11 100644
+--- a/content/browser/file_system_access/file_system_access_manager_impl.cc
++++ b/content/browser/file_system_access/file_system_access_manager_impl.cc
+@@ -9,10 +9,14 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <utility>
++#include <vector>
+ 
++#include "base/barrier_callback.h"
+ #include "base/check_op.h"
+ #include "base/command_line.h"
+ #include "base/compiler_specific.h"
++#include "base/feature_list.h"
+ #include "base/files/file.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+@@ -65,6 +69,7 @@
+ #include "storage/browser/file_system/file_system_url.h"
+ #include "storage/browser/quota/quota_manager_proxy.h"
+ #include "storage/common/file_system/file_system_types.h"
++#include "storage/common/file_system/file_system_util.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/features_generated.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+@@ -1258,6 +1263,43 @@
+   return true;
+ }
+ 
++bool HasSafeRelativePathComponents(FileSystemAccessManagerImpl& manager,
++                                   storage::FileSystemType type,
++                                   const base::FilePath& root_path,
++                                   const base::FilePath& relative_path) {
++#if BUILDFLAG(IS_ANDROID)
++  // Android SAF `relative_path` stores opaque `DocumentsProvider` URI segments
++  // (e.g. `document/doc%3Abar`) rather than OS filenames.
++  if (root_path.IsContentUri()) {
++    return true;
++  }
++#endif
++  for (const auto& component : relative_path.GetComponents()) {
++    if (!manager.IsSafePathComponent(
++            type, storage::FilePathToString(base::FilePath(component)))) {
++      return false;
++    }
++  }
++  return true;
++}
++
++PathInfo GetPathInfoForSensitiveEntryCheck(const storage::FileSystemURL& url) {
++  return url.type() == storage::kFileSystemTypeLocal
++             ? PathInfo(url.path())
++             : PathInfo(PathType::kExternal, url.virtual_path());
++}
++
++void OnSensitiveEntryAccessConfirmed(
++    base::OnceClosure on_allowed,
++    const std::vector<SensitiveEntryResult>& results) {
++  for (SensitiveEntryResult result : results) {
++    if (result != SensitiveEntryResult::kAllowed) {
++      return;
++    }
++  }
++  std::move(on_allowed).Run();
++}
++
+ std::string SerializeURLImpl(const storage::FileSystemURL& url,
+                              const url::Origin& origin,
+                              FileSystemAccessPermissionContext::HandleType type,
+@@ -1504,22 +1546,54 @@
+         return;
+       }
+ 
++      if (!HasSafeRelativePathComponents(*this, child.type(), root.path(),
++                                         relative_path)) {
++        // Drop `token`, and directly return.
++        return;
++      }
++
+       const bool is_directory =
+           data.handle_type() == FileSystemAccessHandleData::kDirectory;
+-
++      const HandleType target_handle_type =
++          is_directory ? HandleType::kDirectory : HandleType::kFile;
+       // Permissions are scoped to `root_path`, rather than the individual
+       // handle. So if `relative_path` is not empty, this creates a
+       // SharedHandleState for a directory even if the handle represents a
+       // file.
+-      SharedHandleState handle_state = GetSharedHandleStateForNonSandboxedPath(
+-          path_info, storage_key,
++      const HandleType permission_handle_type =
+           (is_directory || !relative_path.empty()) ? HandleType::kDirectory
+-                                                   : HandleType::kFile,
+-          FileSystemAccessPermissionContext::AccessTrigger::kLoadFromStorage);
+-      CreateTransferTokenImpl(
+-          child, storage_key, path_info.display_name, handle_state,
+-          is_directory ? HandleType::kDirectory : HandleType::kFile,
+-          std::move(token));
++                                                   : HandleType::kFile;
++
++      base::OnceClosure finish_deserialize = base::BindOnce(
++          &FileSystemAccessManagerImpl::FinishDeserializeNonSandboxedHandle,
++          weak_factory_.GetWeakPtr(), storage_key, std::move(path_info), child,
++          permission_handle_type, target_handle_type, std::move(token));
++
++      if (!permission_context_ ||
++          !base::FeatureList::IsEnabled(
++              features::kFileSystemAccessDeserializeBlocklistCheck)) {
++        std::move(finish_deserialize).Run();
++        break;
++      }
++
++      // Always check `root`; also check `child` when `relative_path` is
++      // non-empty.
++      const bool has_child = !relative_path.empty();
++      auto barrier = base::BarrierCallback<SensitiveEntryResult>(
++          has_child ? 2 : 1, base::BindOnce(&OnSensitiveEntryAccessConfirmed,
++                                            std::move(finish_deserialize)));
++      permission_context_->ConfirmSensitiveEntryAccess(
++          storage_key.origin(), GetPathInfoForSensitiveEntryCheck(root),
++          permission_handle_type,
++          FileSystemAccessPermissionContext::AccessTrigger::kProgrammaticRead,
++          GlobalRenderFrameHostId(), barrier);
++      if (has_child) {
++        permission_context_->ConfirmSensitiveEntryAccess(
++            storage_key.origin(), GetPathInfoForSensitiveEntryCheck(child),
++            target_handle_type,
++            FileSystemAccessPermissionContext::AccessTrigger::kProgrammaticRead,
++            GlobalRenderFrameHostId(), std::move(barrier));
++      }
+       break;
+     }
+     case FileSystemAccessHandleData::DATA_NOT_SET:
+@@ -1528,6 +1602,22 @@
+   }
+ }
+ 
++void FileSystemAccessManagerImpl::FinishDeserializeNonSandboxedHandle(
++    const blink::StorageKey& storage_key,
++    const PathInfo& permission_path_info,
++    const storage::FileSystemURL& target_url,
++    HandleType permission_handle_type,
++    HandleType target_handle_type,
++    mojo::PendingReceiver<blink::mojom::FileSystemAccessTransferToken> token) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  SharedHandleState handle_state = GetSharedHandleStateForNonSandboxedPath(
++      permission_path_info, storage_key, permission_handle_type,
++      FileSystemAccessPermissionContext::AccessTrigger::kLoadFromStorage);
++  CreateTransferTokenImpl(target_url, storage_key,
++                          permission_path_info.display_name, handle_state,
++                          target_handle_type, std::move(token));
++}
++
+ void FileSystemAccessManagerImpl::Clone(
+     mojo::PendingReceiver<storage::mojom::FileSystemAccessContext> receiver) {
+   BindInternalsReceiver(std::move(receiver));
+diff --git a/content/browser/file_system_access/file_system_access_manager_impl.h b/content/browser/file_system_access/file_system_access_manager_impl.h
+index 2735184..6590a0c 100644
+--- a/content/browser/file_system_access/file_system_access_manager_impl.h
++++ b/content/browser/file_system_access/file_system_access_manager_impl.h
+@@ -618,6 +618,13 @@
+       mojo::PendingReceiver<blink::mojom::FileSystemAccessTransferToken> token,
+       const std::string& display_name,
+       const storage::FileSystemURL& url);
++  void FinishDeserializeNonSandboxedHandle(
++      const blink::StorageKey& storage_key,
++      const PathInfo& permission_path_info,
++      const storage::FileSystemURL& target_url,
++      FileSystemAccessPermissionContext::HandleType permission_handle_type,
++      FileSystemAccessPermissionContext::HandleType target_handle_type,
++      mojo::PendingReceiver<blink::mojom::FileSystemAccessTransferToken> token);
+ 
+   // FileSystemAccessFileModificationHosts may reserve too much capacity
+   // from the quota system. This function determines the file's actual size
 diff --git a/extensions/renderer/guest_view/mime_handler_view/post_message_support.cc b/extensions/renderer/guest_view/mime_handler_view/post_message_support.cc
 index 2e68317..5671222 100644
 --- a/extensions/renderer/guest_view/mime_handler_view/post_message_support.cc
