@@ -218,7 +218,8 @@ KEYWORDS="~amd64 ~arm64"
 # 586643181; merged to 160), grid fragmentation skipping or restarting items (crbugs 591950869,
 # 591885441; merged to 160), the Drive picker's invisible file name characters (crbug 587115071),
 # WebUI omnibox popups attaching to their window in several places (crbug 578985321; merged to
-# 160), and popup adoption across profiles (crbug 578985321; merged to 160).
+# 160), popup adoption across profiles (crbug 578985321; merged to 160), and background tabs'
+# stale page context eligibility (crbug 590094780; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.77-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -247,6 +248,7 @@ CHROMIUM_FIXES=(
 	chromium-159-drive-picker-invisible-file-name-chars.patch
 	chromium-159-omnibox-popup-attach-to-window.patch
 	chromium-159-omnibox-popup-adopt-same-profile.patch
+	chromium-159-page-context-eligibility-live.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
