@@ -45,8 +45,8 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261104"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="8f644ae974c69af28134dd8b3b4ca4cf20bfe602"
-# 159.0.8154.76, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
-# of 159.0.8154.58 (the newest 159 tarball) plus files/chromium-159.0.8154.58-to-159.0.8154.76.patch
+# 159.0.8154.77, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
+# of 159.0.8154.58 (the newest 159 tarball) plus files/chromium-159.0.8154.58-to-159.0.8154.77.patch
 # (see its header).
 CHROMIUM_TARBALL_PV="159.0.8154.58"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.76 tag, up to #2540 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.77 tag, up to #2585 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -205,10 +205,20 @@ KEYWORDS="~amd64 ~arm64"
 # iteration (crbug 513791322; merged to 160; with its prerequisite, the paint worklet stale value
 # fix, crbug 581870108), display locks keeping a top-layer descendant's layout objects (crbug
 # 590200886; merged to 160; backported, without 160's moveBefore() part), worker error event IDs
-# wrapping into hash table sentinel keys (crbug 590795360; merged to 160), and File System Access
-# grant revocation reading erased grant map entries (crbug 589895021; merged to 160).
+# wrapping into hash table sentinel keys (crbug 590795360; merged to 160), File System Access
+# grant revocation reading erased grant map entries (crbug 589895021; merged to 160), the Safe
+# Browsing interstitial's controller used after OpenInChrome() (crbug 585390410; merged to 160),
+# the SSL interstitial's controller used after OpenInChrome() (crbug 585390410; merged to 160),
+# WebUI searchbox handlers accepting tab IDs from other profiles (crbugs 566858934, 579564006;
+# merged to 160), WebContentsModalDialogManager re-entered while iterating its dialogs (crbug
+# 590077499; merged to 160), the composebox query controller's destructor allowing observer
+# re-entrancy (b:590930512; merged to 160), WebUI searchbox handlers destroyed by navigating their
+# own tab (b:580286718 and related; merged to 160), the new tab page's application locale reads
+# (crbug 407832571; merged to 160), XRFrameProvider's frame timer outliving the provider (crbug
+# 586643181; merged to 160), and grid fragmentation skipping or restarting items (crbugs
+# 591950869, 591885441; merged to 160).
 CHROMIUM_FIXES=(
-	chromium-159.0.8154.76-branch-fixes.patch
+	chromium-159.0.8154.77-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
 	chromium-159-npw-dirty-layout-tree.patch
 	chromium-159-linear-timing-extreme-values.patch
@@ -223,6 +233,15 @@ CHROMIUM_FIXES=(
 	chromium-159-display-lock-top-layer-detach.patch
 	chromium-159-worker-error-event-id-bounds.patch
 	chromium-159-fsa-revoke-grants-by-path.patch
+	chromium-159-safe-browsing-open-in-chrome-lifetime.patch
+	chromium-159-ssl-interstitial-open-in-chrome-lifetime.patch
+	chromium-159-searchbox-tab-ids-same-profile.patch
+	chromium-159-web-modal-dialog-reconcile.patch
+	chromium-159-composebox-controller-dtor-notify.patch
+	chromium-159-searchbox-post-own-tab-navigations.patch
+	chromium-159-ntp-application-locale-storage.patch
+	chromium-159-xr-frame-provider-heap-timer.patch
+	chromium-159-grid-fragmentation-item-tracking.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
