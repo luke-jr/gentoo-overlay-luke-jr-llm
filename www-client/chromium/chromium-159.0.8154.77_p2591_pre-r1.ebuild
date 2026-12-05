@@ -216,8 +216,11 @@ KEYWORDS="~amd64 ~arm64"
 # own tab (b:580286718 and related; merged to 160), the new tab page's application locale reads
 # (crbug 407832571; merged to 160), XRFrameProvider's frame timer outliving the provider (crbug
 # 586643181; merged to 160), grid fragmentation skipping or restarting items (crbugs 591950869,
-# 591885441; merged to 160), and the Drive picker's invisible file name characters (crbug
-# 587115071).
+# 591885441; merged to 160), the Drive picker's invisible file name characters (crbug 587115071),
+# WebUI omnibox popups attaching to their window in several places (crbug 578985321; merged to
+# 160), popup adoption across profiles (crbug 578985321; merged to 160), background tabs' stale
+# page context eligibility (crbug 590094780; merged to 160), and the tab picker's recent tab label
+# (crbug 591951430; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.77-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -244,6 +247,10 @@ CHROMIUM_FIXES=(
 	chromium-159-xr-frame-provider-heap-timer.patch
 	chromium-159-grid-fragmentation-item-tracking.patch
 	chromium-159-drive-picker-invisible-file-name-chars.patch
+	chromium-159-omnibox-popup-attach-to-window.patch
+	chromium-159-omnibox-popup-adopt-same-profile.patch
+	chromium-159-page-context-eligibility-live.patch
+	chromium-159-tab-picker-no-recent-tab-label.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
