@@ -208,8 +208,9 @@ KEYWORDS="~amd64 ~arm64"
 # wrapping into hash table sentinel keys (crbug 590795360; merged to 160), File System Access
 # grant revocation reading erased grant map entries (crbug 589895021; merged to 160), the Safe
 # Browsing interstitial's controller used after OpenInChrome() (crbug 585390410; merged to 160),
-# and the SSL interstitial's controller used after OpenInChrome() (crbug 585390410; merged to
-# 160).
+# the SSL interstitial's controller used after OpenInChrome() (crbug 585390410; merged to 160),
+# and WebUI searchbox handlers accepting tab IDs from other profiles (crbugs 566858934, 579564006;
+# merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.77-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -228,6 +229,7 @@ CHROMIUM_FIXES=(
 	chromium-159-fsa-revoke-grants-by-path.patch
 	chromium-159-safe-browsing-open-in-chrome-lifetime.patch
 	chromium-159-ssl-interstitial-open-in-chrome-lifetime.patch
+	chromium-159-searchbox-tab-ids-same-profile.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.

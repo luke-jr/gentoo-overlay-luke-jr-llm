@@ -1,0 +1,289 @@
+Carried fix for restricted crbugs 566858934 and 579564006 "[searchbox] Reject
+tab IDs from other profiles in tab context handlers": tab handles are global
+across profiles, and several WebUI handlers resolved a renderer-supplied
+tab_id without checking the profile, letting a regular-profile composebox read
+the preview, favicon, URL and page content of an Incognito tab. The
+ContextualSearchboxHandler, ContextualTasks composebox/extension handlers and
+DesktopQueryContextualizerDelegate now require the tab's profile to match, and
+the composebox handler rejects unknown tab IDs for delayed uploads.
+
+From main 4fd1c12d2b334a4b136e4153ce0f7aa8edb4f00c (refs/heads/main@{#1760162},
+after 159's branch point), merged to 160 as 67300bf47fcb
+(refs/branch-heads/8195@{#411}); 159 has no cherry-pick (Google hasn't proposed one); this is 160's merge, which applies to 159. Without its tests; applies to 159's files at
+8154@{#2589} cleanly. Drop this patch once 159's branch has the fix.
+
+diff --git a/chrome/browser/contextual_search/contextual_search_cue_target.cc b/chrome/browser/contextual_search/contextual_search_cue_target.cc
+index 1340fa5..7aff68b 100644
+--- a/chrome/browser/contextual_search/contextual_search_cue_target.cc
++++ b/chrome/browser/contextual_search/contextual_search_cue_target.cc
+@@ -275,17 +275,17 @@
+         []() -> std::optional<lens::ImageEncodingOptions> {
+           return std::nullopt;
+         });
+-    query_contextualizer_delegate_ =
+-        std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
+-            std::move(get_session_callback),
+-            std::move(get_viewport_options_callback),
+-            contextual_tasks::ContextualTasksContextServiceFactory::
+-                GetForProfile(profile),
+-            base::BindRepeating(
+-                [](tabs::TabInterface* tab) -> BrowserWindowInterface* {
+-                  return tab->GetBrowserWindowInterface();
+-                },
+-                base::Unretained(&tab_.get())));
++    query_contextualizer_delegate_ = std::make_unique<
++        contextual_tasks::DesktopQueryContextualizerDelegate>(
++        profile, std::move(get_session_callback),
++        std::move(get_viewport_options_callback),
++        contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
++            profile),
++        base::BindRepeating(
++            [](tabs::TabInterface* tab) -> BrowserWindowInterface* {
++              return tab->GetBrowserWindowInterface();
++            },
++            base::Unretained(&tab_.get())));
+     query_contextualizer_ =
+         std::make_unique<contextual_tasks::QueryContextualizer>(
+             contextual_tasks::ContextualTasksServiceFactory::GetForProfile(
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler.cc b/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler.cc
+index 1f197bb..becb552 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler.cc
+@@ -248,6 +248,7 @@
+               profile)),
+       desktop_delegate_(std::make_unique<
+                         contextual_tasks::DesktopQueryContextualizerDelegate>(
++          profile,
+           base::BindRepeating(
+               &ContextualTasksComposeboxHandler::GetContextualSessionHandle,
+               base::Unretained(this)),
+@@ -1200,6 +1201,11 @@
+ 
+   const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+   tabs::TabInterface* const tab = handle.Get();
++  if (!tab || tab->GetProfile() != profile_) {
++    std::move(callback).Run(base::unexpected(
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
++    return;
++  }
+ 
+   // The delay_upload flag is used to indicate that the tab was auto-added
+   // via the composebox. In the contextual-tasks case, added tabs should be
+@@ -1210,9 +1216,7 @@
+   if (delay_upload) {
+     // Because the superclass method is not called if delay_upload is true,
+     // RecordTabAddedMetric() needs to be called here explicitly.
+-    if (tab) {
+-      RecordTabAddedMetric(tab, /*is_tab_suggestion_chip=*/true);
+-    }
++    RecordTabAddedMetric(tab, /*is_tab_suggestion_chip=*/true);
+ 
+     // Create a new token for the tab and add it to the `delayed_tabs_` map.
+     // Do not use session handle's CreateContextToken() since the tab context
+@@ -1226,10 +1230,8 @@
+ 
+   // The tab was explicitly added by the user. Hence remove the URL from the
+   // blocklist.
+-  if (tab) {
+-    web_ui_interface_->GetAutoSuggestionManager()->OnTabContextAdded(
+-        tab->GetContents()->GetLastCommittedURL(), tab->IsActivated());
+-  }
++  web_ui_interface_->GetAutoSuggestionManager()->OnTabContextAdded(
++      tab->GetContents()->GetLastCommittedURL(), tab->IsActivated());
+ 
+   auto* contextual_session_handle = GetContextualSessionHandle();
+   if (!contextual_session_handle) {
+@@ -1238,14 +1240,12 @@
+     return;
+   }
+ 
+-  if (tab) {
+-    // Associate the tab with the task as soon as it is attached as context.
+-    auto task_id = web_ui_interface_->GetTaskId();
+-    if (task_id.has_value() && contextual_tasks_service_) {
+-      contextual_tasks_service_->AssociateTabWithTask(
+-          task_id.value(),
+-          sessions::SessionTabHelper::IdForTab(tab->GetContents()));
+-    }
++  // Associate the tab with the task as soon as it is attached as context.
++  auto task_id = web_ui_interface_->GetTaskId();
++  if (task_id.has_value() && contextual_tasks_service_) {
++    contextual_tasks_service_->AssociateTabWithTask(
++        task_id.value(),
++        sessions::SessionTabHelper::IdForTab(tab->GetContents()));
+   }
+   auto token = contextual_session_handle->CreateContextToken();
+ 
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+index e7f948d..50226c3 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+@@ -596,12 +596,17 @@
+   }
+ 
+   tabs::TabInterface* const tab = tabs::TabHandle(tab_id).Get();
+-  content::WebContents* const tab_contents = tab ? tab->GetContents() : nullptr;
++  if (!tab || tab->GetProfile() != profile) {
++    std::move(callback).Run(base::unexpected(
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
++    return;
++  }
++  content::WebContents* const tab_contents = tab->GetContents();
+   SessionID session_id =
+       tab_contents ? sessions::SessionTabHelper::IdForTab(tab_contents)
+                    : SessionID::InvalidValue();
+   if (session_id.is_valid()) {
+-    if (!delay_upload && tab && tab_contents) {
++    if (!delay_upload && tab_contents) {
+       user_data->OnManualTabContextAdded(tab_contents->GetLastCommittedURL(),
+                                          session_id);
+     }
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+index cd7434a..2a2cab4 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+@@ -521,6 +521,7 @@
+       // by `this`, so `base::Unretained` is safe.
+       query_contextualizer_delegate_(std::make_unique<
+                                      DesktopQueryContextualizerDelegate>(
++          Profile::FromBrowserContext(contents->GetBrowserContext()),
+           base::BindRepeating(&ContextualTasksWebContentsUserData::
+                                   GetOrCreateContextualSessionHandle,
+                               base::Unretained(this)),
+diff --git a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc
+index eb05cdb..6d04b2fc 100644
+--- a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc
++++ b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc
+@@ -22,11 +22,13 @@
+ namespace contextual_tasks {
+ 
+ DesktopQueryContextualizerDelegate::DesktopQueryContextualizerDelegate(
++    Profile* profile,
+     GetSessionHandleCallback get_session_callback,
+     GetViewportEncodingOptionsCallback get_viewport_options_callback,
+     ContextualTasksContextService* service,
+     GetBrowserWindowInterfaceCallback get_browser_window_interface_callback)
+-    : get_session_callback_(std::move(get_session_callback)),
++    : profile_(profile),
++      get_session_callback_(std::move(get_session_callback)),
+       get_viewport_options_callback_(std::move(get_viewport_options_callback)),
+       service_(service),
+       get_browser_window_interface_callback_(
+@@ -159,8 +161,10 @@
+ 
+ tabs::TabInterface* DesktopQueryContextualizerDelegate::GetTab(
+     QueryContextualizer::TabId id) {
+-  tabs::TabHandle handle = tabs::TabHandle(id);
+-  return handle.Get();
++  // Tab handles are global across profiles, so only return tabs from the
++  // profile this delegate serves.
++  tabs::TabInterface* tab = tabs::TabHandle(id).Get();
++  return tab && profile_ && tab->GetProfile() == profile_ ? tab : nullptr;
+ }
+ 
+ }  // namespace contextual_tasks
+diff --git a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h
+index bd828ed..62eb3292 100644
+--- a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h
++++ b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h
+@@ -15,6 +15,7 @@
+ }  // namespace contextual_search
+ 
+ class BrowserWindowInterface;
++class Profile;
+ 
+ namespace tabs {
+ class TabInterface;
+@@ -39,7 +40,10 @@
+   using GetBrowserWindowInterfaceCallback =
+       base::RepeatingCallback<BrowserWindowInterface*()>;
+ 
++  // `profile` must outlive this object. Only tabs that belong to `profile` are
++  // visible to the contextualizer; if `profile` is null, no tabs are returned.
+   DesktopQueryContextualizerDelegate(
++      Profile* profile,
+       GetSessionHandleCallback get_session_callback,
+       GetViewportEncodingOptionsCallback get_viewport_options_callback,
+       ContextualTasksContextService* service,
+@@ -67,6 +71,7 @@
+  private:
+   tabs::TabInterface* GetTab(QueryContextualizer::TabId id);
+ 
++  raw_ptr<Profile> profile_;
+   GetSessionHandleCallback get_session_callback_;
+   GetViewportEncodingOptionsCallback get_viewport_options_callback_;
+   raw_ptr<ContextualTasksContextService> service_;
+diff --git a/chrome/browser/ui/lens/lens_query_flow_router.cc b/chrome/browser/ui/lens/lens_query_flow_router.cc
+index 4f764bc..17e7835 100644
+--- a/chrome/browser/ui/lens/lens_query_flow_router.cc
++++ b/chrome/browser/ui/lens/lens_query_flow_router.cc
+@@ -175,6 +175,7 @@
+     : lens_search_controller_(lens_search_controller) {
+   contextualizer_delegate_ =
+       std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
++          profile(),
+           base::BindRepeating(&LensQueryFlowRouter::GetOrCreateSessionHandle,
+                               base::Unretained(this)),
+           base::BindRepeating(&LensQueryFlowRouter::GetViewportEncodingOptions,
+diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.cc b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+index 761a8dd..7746589 100644
+--- a/chrome/browser/ui/omnibox/omnibox_edit_model.cc
++++ b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+@@ -3362,7 +3362,7 @@
+ 
+   query_contextualizer_delegate_ =
+       std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
+-          std::move(get_session_callback),
++          profile, std::move(get_session_callback),
+           std::move(get_viewport_options_callback),
+           contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
+               profile),
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+index f8858f1b..f2e9662 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+@@ -473,7 +473,7 @@
+ 
+   const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+   tabs::TabInterface* const tab = handle.Get();
+-  if (!tab) {
++  if (!tab || tab->GetProfile() != profile_) {
+     std::move(callback).Run(std::nullopt);
+     return;
+   }
+@@ -515,6 +515,13 @@
+ void ContextualSearchboxHandler::WaitForTabFaviconLoad(
+     int32_t tab_id,
+     WaitForTabFaviconLoadCallback callback) {
++  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
++  tabs::TabInterface* const tab = handle.Get();
++  if (!tab || tab->GetProfile() != profile_) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++
+   tab_favicon_helper_->WaitForTabFaviconLoad(tab_id, std::move(callback));
+ }
+ 
+@@ -652,6 +659,7 @@
+   // cancelling any pending callbacks.
+   desktop_delegate_ =
+       std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
++          profile,
+           base::BindRepeating(
+               &ContextualSearchboxHandler::GetContextualSessionHandle,
+               base::Unretained(this)),
+@@ -1334,7 +1342,12 @@
+   // ContextualSessionHandle.
+   const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+   tabs::TabInterface* const tab = handle.Get();
+-  if (!tab) {
++  if (!tab || tab->GetProfile() != profile_) {
++    if (contextual_search::
++            ContextualSearchSessionHandle* contextual_session_handle =
++                GetContextualSessionHandle()) {
++      contextual_session_handle->RemoveUploadedContextToken(context_token);
++    }
+     std::move(callback).Run(base::unexpected(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+     return;
