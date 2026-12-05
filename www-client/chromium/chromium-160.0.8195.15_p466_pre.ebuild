@@ -43,8 +43,8 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 160.0.8195.14, the 160 branch's newest tag, has no tarball: built from Google's lite tarball
-# of 160.0.8195.11 (the newest 160 tarball) plus files/chromium-160.0.8195.11-to-160.0.8195.14.patch
+# 160.0.8195.15, the 160 branch's newest tag, has no tarball: built from Google's lite tarball
+# of 160.0.8195.11 (the newest 160 tarball) plus files/chromium-160.0.8195.11-to-160.0.8195.15.patch
 # (see its header).
 CHROMIUM_TARBALL_PV="160.0.8195.11"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
@@ -198,22 +198,16 @@ LICENSE+=" rar? ( unRAR )"
 # (accepted only explicitly, with **) until 160 is the Early Stable.
 SLOT="beta/fixes"
 
-# The 160 branch's changes after the 160.0.8195.14 tag, up to #290 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.15 tag, up to #466 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), the parser's attributes on custom elements (crbug 590071829; merged to 159),
-# FileChooser's re-entrant Mojo disconnect (crbug 589865723; merged to 159), ScrollableArea
-# disposal registering for animation from a pre-finalizer (crbug 589800514; merged to 159),
-# WebCodecs encoders deleted from their own callbacks (crbug 590253993; merged to 159), the NTP
-# logo cache following links (crbug 582744956; merged to 159) and HintsManager callbacks
-# re-entering its callback map (crbug 590513447; merged to 159).
+# FileChooser's re-entrant Mojo disconnect (crbug 589865723; merged to 159) and HintsManager
+# callbacks re-entering its callback map (crbug 590513447; merged to 159).
 CHROMIUM_FIXES=(
-	chromium-160.0.8195.14-branch-fixes.patch
+	chromium-160.0.8195.15-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-custom-element-parser-attributes.patch
 	chromium-160-file-chooser-reentrant-disconnect.patch
-	chromium-160-scrollable-area-dispose-animation.patch
-	chromium-160-webcodecs-encoder-delete-soon.patch
-	chromium-160-logo-cache-no-links.patch
 	chromium-160-hints-manager-gather-closures.patch
 )
 
