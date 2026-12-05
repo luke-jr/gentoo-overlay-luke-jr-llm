@@ -210,8 +210,9 @@ KEYWORDS="~amd64 ~arm64"
 # Browsing interstitial's controller used after OpenInChrome() (crbug 585390410; merged to 160),
 # the SSL interstitial's controller used after OpenInChrome() (crbug 585390410; merged to 160),
 # WebUI searchbox handlers accepting tab IDs from other profiles (crbugs 566858934, 579564006;
-# merged to 160), and WebContentsModalDialogManager re-entered while iterating its dialogs (crbug
-# 590077499; merged to 160).
+# merged to 160), WebContentsModalDialogManager re-entered while iterating its dialogs (crbug
+# 590077499; merged to 160), and the composebox query controller's destructor allowing observer
+# re-entrancy (b:590930512; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.77-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -232,6 +233,7 @@ CHROMIUM_FIXES=(
 	chromium-159-ssl-interstitial-open-in-chrome-lifetime.patch
 	chromium-159-searchbox-tab-ids-same-profile.patch
 	chromium-159-web-modal-dialog-reconcile.patch
+	chromium-159-composebox-controller-dtor-notify.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
