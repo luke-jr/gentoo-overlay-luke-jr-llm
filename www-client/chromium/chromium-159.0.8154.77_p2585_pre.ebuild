@@ -205,8 +205,9 @@ KEYWORDS="~amd64 ~arm64"
 # iteration (crbug 513791322; merged to 160; with its prerequisite, the paint worklet stale value
 # fix, crbug 581870108), display locks keeping a top-layer descendant's layout objects (crbug
 # 590200886; merged to 160; backported, without 160's moveBefore() part), worker error event IDs
-# wrapping into hash table sentinel keys (crbug 590795360; merged to 160), and File System Access
-# grant revocation reading erased grant map entries (crbug 589895021; merged to 160).
+# wrapping into hash table sentinel keys (crbug 590795360; merged to 160), File System Access
+# grant revocation reading erased grant map entries (crbug 589895021; merged to 160), and the Safe
+# Browsing interstitial's controller used after OpenInChrome() (crbug 585390410; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.77-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -223,6 +224,7 @@ CHROMIUM_FIXES=(
 	chromium-159-display-lock-top-layer-detach.patch
 	chromium-159-worker-error-event-id-bounds.patch
 	chromium-159-fsa-revoke-grants-by-path.patch
+	chromium-159-safe-browsing-open-in-chrome-lifetime.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
