@@ -45,8 +45,8 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261104"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="8f644ae974c69af28134dd8b3b4ca4cf20bfe602"
-# 159.0.8154.75, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
-# of 159.0.8154.58 (the newest 159 tarball) plus files/chromium-159.0.8154.58-to-159.0.8154.75.patch
+# 159.0.8154.76, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
+# of 159.0.8154.58 (the newest 159 tarball) plus files/chromium-159.0.8154.58-to-159.0.8154.76.patch
 # (see its header).
 CHROMIUM_TARBALL_PV="159.0.8154.58"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.75 tag, up to #2518 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.76 tag, up to #2540 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -203,11 +203,12 @@ KEYWORDS="~amd64 ~arm64"
 # crbug 590962346; in V8's 16.0 branch), Autofill AI's cached encrypted SPII outliving its TTL
 # (crbug 548257908; merged to 160), cc's impl-only animation events re-entering keyframe model
 # iteration (crbug 513791322; merged to 160; with its prerequisite, the paint worklet stale value
-# fix, crbug 581870108), the composebox and searchbox handlers' use after their destruction when
-# opening a query (crbug 580286718; merged to 160), and PasswordProtectionRequest's reference to
-# the page's MIME type (crbug 583104622; merged to 160).
+# fix, crbug 581870108), display locks keeping a top-layer descendant's layout objects (crbug
+# 590200886; merged to 160; backported, without 160's moveBefore() part), worker error event IDs
+# wrapping into hash table sentinel keys (crbug 590795360; merged to 160), and File System Access
+# grant revocation reading erased grant map entries (crbug 589895021; merged to 160).
 CHROMIUM_FIXES=(
-	chromium-159.0.8154.75-branch-fixes.patch
+	chromium-159.0.8154.76-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
 	chromium-159-npw-dirty-layout-tree.patch
 	chromium-159-linear-timing-extreme-values.patch
@@ -219,8 +220,9 @@ CHROMIUM_FIXES=(
 	chromium-159-autofill-ai-encrypted-spii-eviction.patch
 	chromium-159-npw-stale-inactive-effect-value.patch
 	chromium-159-cc-impl-only-event-reentrancy.patch
-	chromium-159-composebox-handler-query-open-uaf.patch
-	chromium-159-password-protection-mime-type-by-value.patch
+	chromium-159-display-lock-top-layer-detach.patch
+	chromium-159-worker-error-event-id-bounds.patch
+	chromium-159-fsa-revoke-grants-by-path.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
