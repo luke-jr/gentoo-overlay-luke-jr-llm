@@ -1,0 +1,237 @@
+Chromium 160.0.8195.16 + the later changes of its release branch, up to
+c9ef745b0ae90b0e0485c7b338765f306b0e3e6d (refs/branch-heads/8195@{#630}), for the
+160.0.8195.16 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.11-to-160.0.8195.16.patch). The newest change it carries is 8195@{#628}.
+
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.16..c9ef745b0ae9 (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.16
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 160.0.8195.16 tag are not tags yet),
+the DEPS files and the stamp files stay at 160.0.8195.16.
+
+Commits contributing to it (oldest first):
+  573404e97f07 [CT] Automatic update from google3 (8195@{#625})
+  bfcc6ab56ba3 [M160] CacheStorage: invalidate blobs on in-place side data writes (8195@{#628})
+
+Checked: applies to the 160.0.8195.16 tree; every patched file is byte-identical to its
+version at c9ef745b0ae9.
+
+Apply with git apply.
+
+diff --git a/components/certificate_transparency/data/log_list.json b/components/certificate_transparency/data/log_list.json
+index 2ee3095..65bf92a 100644
+--- a/components/certificate_transparency/data/log_list.json
++++ b/components/certificate_transparency/data/log_list.json
+@@ -1,6 +1,6 @@
+ {
+-  "version": "99.2",
+-  "log_list_timestamp": "2026-12-05T13:37:55Z",
++  "version": "99.3",
++  "log_list_timestamp": "2026-12-06T13:44:17Z",
+   "operators": [
+     {
+       "name": "Google",
+diff --git a/content/browser/cache_storage/cache_storage_cache.cc b/content/browser/cache_storage/cache_storage_cache.cc
+index 825eeef..c882452 100644
+--- a/content/browser/cache_storage/cache_storage_cache.cc
++++ b/content/browser/cache_storage/cache_storage_cache.cc
+@@ -1760,6 +1760,9 @@
+                      std::move(entry), buf_len, std::move(headers), trace_id));
+ 
+   CHECK(scheduler_->IsRunningExclusiveOperation(), base::NotFatalUntil::M158);
++  // The side data is overwritten in place, so blobs from earlier matches must
++  // stop reading it.
++  cache_entry_handler_->InvalidateSideDataForEntry(temp_entry_ptr);
+   int rv = temp_entry_ptr->WriteData(
+       INDEX_SIDE_DATA, 0 /* offset */, buffer.get(), buf_len,
+       std::move(split_callback.first), true /* truncate */);
+@@ -1952,6 +1955,8 @@
+               perfetto::Flow::Global(put_context->trace_id));
+ 
+   int rv = result.net_error();
++  // Read before `ReleaseEntry()`, which resets it.
++  const bool reopened_existing_entry = result.opened();
+ 
+   // Moving the entry into a ScopedWritableEntry which will doom the entry
+   // before closing unless we tell it that writing has successfully completed
+@@ -1966,6 +1971,24 @@
+     return;
+   }
+ 
++  // `OpenOrCreateEntry()` reopened an entry that `DeleteImpl()` didn't find.
++  // Doom it (`ScopedWritableEntry` dooms on reset) and create a new entry, so
++  // blobs from earlier matches keep reading the old entry.
++  if (reopened_existing_entry) {
++    put_context->cache_entry.reset();
++    const std::string key = NormalizeCacheUrl(put_context->request->url).spec();
++    auto split_callback = base::SplitOnceCallback(
++        base::BindOnce(&CacheStorageCache::PutDidCreateEntry,
++                       weak_ptr_factory_.GetWeakPtr(), std::move(put_context)));
++    CHECK(scheduler_->IsRunningExclusiveOperation(), base::NotFatalUntil::M158);
++    disk_cache::EntryResult create_result = backend_->CreateEntry(
++        key, net::MEDIUM, std::move(split_callback.first));
++    if (create_result.net_error() != net::ERR_IO_PENDING) {
++      std::move(split_callback.second).Run(std::move(create_result));
++    }
++    return;
++  }
++
+   proto::CacheMetadata metadata;
+   metadata.set_entry_time(base::Time::Now().ToInternalValue());
+   proto::CacheRequest* request_metadata = metadata.mutable_request();
+@@ -2127,35 +2150,12 @@
+ 
+   ScopedWritableEntry entry(put_context->cache_entry.release());
+ 
+-  // If there isn't blob data for this index, then we may need to clear any
+-  // pre-existing data.  This can happen under rare circumstances if a stale
+-  // file is present and accepted by OpenOrCreateEntry().
++  // `Put()` always writes to a newly created entry (see `PutDidCreateEntry()`),
++  // so a stream without data is already empty.
+   if (!blob && !side_data_blob && !side_data_buffer) {
+-    disk_cache::Entry* temp_entry_ptr = entry.get();
+-
+-    auto clear_callback =
+-        base::BindOnce(&CacheStorageCache::PutWriteBlobToCacheComplete,
+-                       weak_ptr_factory_.GetWeakPtr(), std::move(put_context),
+-                       disk_cache_body_index, std::move(entry));
+-
+-    // If there is no pre-existing data, then proceed to the next
+-    // step immediately.
+-    if (temp_entry_ptr->GetDataSize(disk_cache_body_index) == 0) {
+-      std::move(clear_callback).Run(net::OK);
+-      return;
+-    }
+-
+-    auto split_callback = base::SplitOnceCallback(std::move(clear_callback));
+-
+-    // There is pre-existing data and we need to truncate it.
+-    int rv = temp_entry_ptr->WriteData(
+-        disk_cache_body_index, /* offset = */ 0, /* buf = */ nullptr,
+-        /* buf_len = */ 0, std::move(split_callback.first),
+-        /* truncate = */ true);
+-
+-    if (rv != net::ERR_IO_PENDING)
+-      std::move(split_callback.second).Run(rv);
+-
++    CHECK_EQ(entry->GetDataSize(disk_cache_body_index), 0);
++    PutWriteBlobToCacheComplete(std::move(put_context), disk_cache_body_index,
++                                std::move(entry), net::OK);
+     return;
+   }
+ 
+diff --git a/content/browser/cache_storage/cache_storage_cache_entry_handler.cc b/content/browser/cache_storage/cache_storage_cache_entry_handler.cc
+index cce1d22..87dc9c6 100644
+--- a/content/browser/cache_storage/cache_storage_cache_entry_handler.cc
++++ b/content/browser/cache_storage/cache_storage_cache_entry_handler.cc
+@@ -15,6 +15,7 @@
+ #include "content/browser/cache_storage/cache_storage_manager.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
++#include "net/base/net_errors.h"
+ #include "net/filter/source_stream.h"
+ #include "net/filter/source_stream_type.h"
+ #include "services/network/public/cpp/source_stream_to_data_pipe.h"
+@@ -212,8 +213,18 @@
+     base::OnceCallback<void(int)> callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if (!disk_cache_entry_)
++  if (!disk_cache_entry_) {
+     return net::ERR_CACHE_READ_FAILURE;
++  }
++
++  // Side data that was overwritten in place can't be read consistently. It is
++  // enough to check this before each read: a read that was issued before the
++  // overwrite still returns old bytes, because the disk cache runs the
++  // operations on an entry in order.
++  if (disk_cache_index == CacheStorageCache::INDEX_SIDE_DATA &&
++      side_data_invalidated_) {
++    return net::ERR_CACHE_READ_FAILURE;
++  }
+ 
+   return disk_cache_entry_->ReadData(disk_cache_index, offset, dst_buffer.get(),
+                                      bytes_to_read, std::move(callback));
+@@ -233,6 +244,10 @@
+       return disk_cache_entry_->GetDataSize(
+           CacheStorageCache::INDEX_RESPONSE_BODY);
+     case CacheStorageCache::INDEX_SIDE_DATA:
++      // Report overwritten side data as empty, consistent with `Read()`.
++      if (side_data_invalidated_) {
++        return 0;
++      }
+       return disk_cache_entry_->GetDataSize(CacheStorageCache::INDEX_SIDE_DATA);
+   }
+   NOTREACHED();
+@@ -245,6 +260,11 @@
+   disk_cache_entry_ = nullptr;
+ }
+ 
++void CacheStorageCacheEntryHandler::DiskCacheBlobEntry::InvalidateSideData() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  side_data_invalidated_ = true;
++}
++
+ disk_cache::ScopedEntryPtr&
+ CacheStorageCacheEntryHandler::DiskCacheBlobEntry::disk_cache_entry() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+@@ -367,6 +387,20 @@
+   }
+ }
+ 
++// All open handles of a live disk cache entry point to the same
++// `disk_cache::Entry`, while an entry that was doomed (e.g. replaced by `Put`
++// or removed by `Delete`) is a different object. So matching by pointer only
++// affects blobs that read `entry` itself.
++void CacheStorageCacheEntryHandler::InvalidateSideDataForEntry(
++    const disk_cache::Entry* entry) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  for (DiskCacheBlobEntry* blob_entry : blob_entries_) {
++    if (blob_entry->disk_cache_entry().get() == entry) {
++      blob_entry->InvalidateSideData();
++    }
++  }
++}
++
+ void CacheStorageCacheEntryHandler::EraseDiskCacheBlobEntry(
+     DiskCacheBlobEntry* blob_entry) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+diff --git a/content/browser/cache_storage/cache_storage_cache_entry_handler.h b/content/browser/cache_storage/cache_storage_cache_entry_handler.h
+index 70306d5f..6b19911d 100644
+--- a/content/browser/cache_storage/cache_storage_cache_entry_handler.h
++++ b/content/browser/cache_storage/cache_storage_cache_entry_handler.h
+@@ -96,6 +96,10 @@
+ 
+     void Invalidate();
+ 
++    // Makes `INDEX_SIDE_DATA` report a size of 0 and fail later reads, because
++    // the side data was overwritten in place. The response body is unaffected.
++    void InvalidateSideData();
++
+     disk_cache::ScopedEntryPtr& disk_cache_entry();
+ 
+    private:
+@@ -105,6 +109,9 @@
+     base::WeakPtr<CacheStorageCacheEntryHandler> entry_handler_;
+     std::optional<CacheStorageCacheHandle> cache_handle_;
+     disk_cache::ScopedEntryPtr disk_cache_entry_;
++    // Whether `INDEX_SIDE_DATA` was overwritten in place after this entry was
++    // created, so it can no longer be read consistently.
++    bool side_data_invalidated_ = false;
+ 
+     SEQUENCE_CHECKER(sequence_checker_);
+   };
+@@ -134,6 +141,10 @@
+       scoped_refptr<BlobStorageContextWrapper> blob_storage_context);
+ 
+   void InvalidateDiskCacheBlobEntrys();
++  // Called before the side data of `entry` is overwritten in place. Blobs
++  // created from `entry` by earlier matches stop reading side data, so they
++  // can't observe a mix of old and new bytes.
++  void InvalidateSideDataForEntry(const disk_cache::Entry* entry);
+   void EraseDiskCacheBlobEntry(DiskCacheBlobEntry* blob_entry);
+ 
+  protected:
