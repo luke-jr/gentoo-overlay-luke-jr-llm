@@ -224,8 +224,10 @@ KEYWORDS="~amd64 ~arm64"
 # title mismatches (crbug 586546098; merged to 160), TurboFan's ReduceJSToObject() widening the
 # receiver type (crbug 592586831; in V8's 16.0 branch), workers torn down while frozen inside a V8
 # interrupt (crbug 575891843; merged to 160), its follow-up terminating the frozen script right
-# away (crbug 592893701; merged to 160), and ruby annotations laid out twice after a dropped break
-# token on line overflow (crbug 591937782; merged to 160).
+# away (crbug 592893701; merged to 160), ruby annotations laid out twice after a dropped break
+# token on line overflow (crbug 591937782; merged to 160), and the new tab page's customize
+# buttons handler used after opening or closing the side panel destroyed it (crbug 589895018;
+# merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -261,6 +263,7 @@ CHROMIUM_FIXES=(
 	chromium-159-worker-frozen-interrupt-teardown.patch
 	chromium-159-worker-frozen-interrupt-terminate.patch
 	chromium-159-ruby-overflow-break-token.patch
+	chromium-159-customize-buttons-side-panel-destruction.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
