@@ -1,10 +1,10 @@
 Chromium 159.0.8154.79 + the later changes of its release branch, up to
-f8c885270c0e1a1ada9e743b79520f655bf2687d (refs/branch-heads/8154@{#2614}), for the
+a6632d93780d7d63d47f20ac90b27252a909e63f (refs/branch-heads/8154@{#2615}), for the
 159.0.8154.79 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.79.patch). The newest change it carries is
-8154@{#2614}.
+8154@{#2615}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..f8c885270c0e and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..a6632d93780d and the
 dependency whose DEPS revision changed: V8 2e3ba7cdbf81..d4050b93db87 (under v8/), as served
 by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against
 the 159.0.8154.79 tree's files): left out are files not in the release tarball,
@@ -22,6 +22,7 @@ Commits contributing to it (oldest first):
   794f25996ac0 [M159] Persist SafeUrlPattern fields in WebAppDatabase (8154@{#2610})
   d5ff281f77e4 [M159] Guard SharedWorkerServiceImpl::ConnectToWorker across AllowSharedWorker() (8154@{#2612})
   f8c885270c0e Roll commits from side projects in M159 (V8 a21fb4b9fc19..d4050b93db87, 8154@{#2614})
+  a6632d93780d [M159] Cancel prerender on unexpected or overlapping main-frame navigation (8154@{#2615})
 Dependency commits of those rolls that touch kept files:
   ce695f89a8a8 [M159] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
   a21fb4b9fc19 Version 15.9.128.60 (V8: include/v8-version.h)
@@ -30,7 +31,7 @@ Dependency commits of those rolls that touch kept files:
   d4050b93db87 Version 15.9.128.61 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.79 tree; every patched file is byte-identical to its
-version at f8c885270c0e (or V8's d4050b93db87).
+version at a6632d93780d (or V8's d4050b93db87).
 
 Apply with git apply.
 
@@ -255,6 +256,345 @@ index a41dd82..46cb61d3 100644
 +      url_pattern.options.ignore_case);
    return url_pattern_proto;
  }
+ 
+diff --git a/content/browser/devtools/protocol/preload_handler.cc b/content/browser/devtools/protocol/preload_handler.cc
+index fcdaea54..afd354be 100644
+--- a/content/browser/devtools/protocol/preload_handler.cc
++++ b/content/browser/devtools/protocol/preload_handler.cc
+@@ -200,6 +200,8 @@
+     case PrerenderFinalStatus::kPrefetchFailedCrossOriginSubframe:
+       return Preload::PrerenderFinalStatusEnum::
+           PrefetchFailedCrossOriginSubframe;
++    case PrerenderFinalStatus::kUnexpectedMainFrameNavigation:
++      return Preload::PrerenderFinalStatusEnum::UnexpectedMainFrameNavigation;
+   }
+ }
+ 
+diff --git a/content/browser/preloading/prerender/prerender_final_status.h b/content/browser/preloading/prerender/prerender_final_status.h
+index f66e64d8..d0ba248c 100644
+--- a/content/browser/preloading/prerender/prerender_final_status.h
++++ b/content/browser/preloading/prerender/prerender_final_status.h
+@@ -183,8 +183,10 @@
+   kFormSubmitWhenPrerendering = 89,
+   kCrossDocumentRestart = 90,
+   kPrefetchFailedCrossOriginSubframe = 91,
++  // Cancelled when an overlapping or unexpected main-frame navigation occurs.
++  kUnexpectedMainFrameNavigation = 92,
+ 
+-  kMaxValue = kPrefetchFailedCrossOriginSubframe,
++  kMaxValue = kUnexpectedMainFrameNavigation,
+ };
+ // LINT.ThenChange(
+ //     //third_party/blink/public/devtools_protocol/domains/Preload.pdl,
+diff --git a/content/browser/preloading/prerender/prerender_handle_impl.cc b/content/browser/preloading/prerender/prerender_handle_impl.cc
+index cdbb5585..e92cb2253 100644
+--- a/content/browser/preloading/prerender/prerender_handle_impl.cc
++++ b/content/browser/preloading/prerender/prerender_handle_impl.cc
+@@ -127,6 +127,7 @@
+       return false;
+ 
+     case PrerenderFinalStatus::kPrerenderFailedDuringPrefetch:
++    case PrerenderFinalStatus::kUnexpectedMainFrameNavigation:
+       return true;
+ 
+     // Prerendering is intentionally canceled by the Delete Browsing Data
+diff --git a/content/browser/preloading/prerender/prerender_host.cc b/content/browser/preloading/prerender/prerender_host.cc
+index a581a52..bf974d5d 100644
+--- a/content/browser/preloading/prerender/prerender_host.cc
++++ b/content/browser/preloading/prerender/prerender_host.cc
+@@ -589,6 +589,9 @@
+ bool PrerenderHost::StartPrerendering() {
+   TRACE_EVENT("navigation", "PrerenderHost::StartPrerendering");
+ 
++  CHECK(!has_started_prerendering_);
++  has_started_prerendering_ = true;
++
+   // Since prerender started we mark it as eligible and set it to running.
+   SetTriggeringOutcome(PreloadingTriggeringOutcome::kRunning);
+ 
+@@ -643,7 +646,7 @@
+   // can fail during navigation start, for example, due to prerendering a
+   // non-supported URL scheme that is filtered out in
+   // PrerenderNavigationThrottle.
+-  if (final_status_.has_value()) {
++  if (IsFailed()) {
+     return false;
+   }
+ 
+@@ -655,6 +658,9 @@
+   if (initial_navigation_id_.has_value()) {
+     CHECK_EQ(*initial_navigation_id_,
+              created_navigation_handle->GetNavigationId());
++    CHECK(expected_main_frame_navigation_id_.has_value());
++    CHECK_EQ(*expected_main_frame_navigation_id_,
++             created_navigation_handle->GetNavigationId());
+     CHECK(begin_params_);
+     CHECK(common_params_);
+   } else if (navigation_request->state() ==
+@@ -667,6 +673,9 @@
+     // afterwards.
+     CHECK(!begin_params_);
+     CHECK(!common_params_);
++    CHECK(!expected_main_frame_navigation_id_.has_value());
++    expected_main_frame_navigation_id_ =
++        created_navigation_handle->GetNavigationId();
+   } else {
+     // Prerender navigation failed before reaching the throttle for some reason.
+     // For example, `ContentBrowserClient::ShouldOverrideUrlLoading()` may block
+@@ -681,6 +690,11 @@
+ 
+ void PrerenderHost::DidStartNavigation(NavigationHandle* navigation_handle) {
+   auto* navigation_request = NavigationRequest::From(navigation_handle);
++  if (prerender_host_id_ != navigation_request->GetPrerenderHostId() ||
++      IsFailed()) {
++    return;
++  }
++
+   if (!navigation_request->IsInPrerenderedMainFrame()) {
+     UpdateDevtoolsAttemptForSubFrame(navigation_request->GetFrameTreeNodeId(),
+                                      navigation_handle->GetURL(),
+@@ -688,16 +702,36 @@
+     return;
+   }
+ 
+-  // Do nothing for the initial navigation.
+-  if (IsInitialNavigation(*navigation_request)) {
++  is_ready_for_activation_ = false;
++
++  // When `kPrerender2ReuseHost` transfers a live FrameTree from a reusable
++  // host (e.g., DSE prewarm) into a new speculation-rule PrerenderHost that is
++  // queued in `pending_prerenders_`, the previous document can initiate a
++  // main-frame navigation before `StartPrerendering()` is invoked. Cancel the
++  // host so the prior document cannot hijack `initial_navigation_id_` or mark
++  // the host ready for activation.
++  if (!has_started_prerendering_) {
++    Cancel(PrerenderFinalStatus::kUnexpectedMainFrameNavigation);
+     return;
+   }
+ 
+-  // Reset `is_ready_for_activation_` since it can be set to true more than once
+-  // and CHECK will fail when the main frame navigation happens in a
+-  // prerendered page and PrerenderHost::DidFinishNavigation is called multiple
+-  // times.
+-  is_ready_for_activation_ = false;
++  const int64_t navigation_id = navigation_request->GetNavigationId();
++  if (!expected_main_frame_navigation_id_.has_value()) {
++    expected_main_frame_navigation_id_ = navigation_id;
++    return;
++  }
++
++  if (*expected_main_frame_navigation_id_ == navigation_id) {
++    // The initial navigation on a reused host already recorded its ID while
++    // waiting in WAITING_FOR_RENDERER_RESPONSE for BeforeUnload.
++    return;
++  }
++
++  // Another cross-document main-frame navigation started before the expected
++  // navigation finished (e.g., queued behind a pending commit). Cancel
++  // prerendering rather than tracking overlapping main-frame navigations.
++  expected_main_frame_navigation_id_.reset();
++  Cancel(PrerenderFinalStatus::kUnexpectedMainFrameNavigation);
+ }
+ 
+ void PrerenderHost::ReadyToCommitNavigation(
+@@ -774,7 +808,8 @@
+   // PrerenderHostRegistry finds the PrerenderHost by the FrameTreeNodeId, this
+   // will cause the DidFinishNavigation callback of the previous PrerenderHost
+   // to be sent to the new PrerenderHost.
+-  if (prerender_host_id_ != navigation_request->GetPrerenderHostId()) {
++  if (prerender_host_id_ != navigation_request->GetPrerenderHostId() ||
++      IsFailed()) {
+     return;
+   }
+ 
+@@ -791,6 +826,12 @@
+ 
+   const bool is_prerender_main_frame =
+       navigation_request->GetFrameTreeNodeId() == frame_tree_node_id_;
++  const bool is_expected_main_frame_navigation =
++      is_prerender_main_frame && expected_main_frame_navigation_id_ ==
++                                     navigation_request->GetNavigationId();
++  if (is_expected_main_frame_navigation) {
++    expected_main_frame_navigation_id_.reset();
++  }
+ 
+   // Cancel prerendering on navigation request failure.
+   //
+@@ -808,6 +849,15 @@
+     status = PrerenderFinalStatus::kNavigationRequestNetworkError;
+   } else if (is_prerender_main_frame && !navigation_request->HasCommitted()) {
+     status = PrerenderFinalStatus::kNavigationNotCommitted;
++  } else if (is_prerender_main_frame &&
++             (!is_expected_main_frame_navigation ||
++              GetFrameTree()->root()->HasPendingCrossDocumentNavigation())) {
++    // Defense-in-depth: cancel prerendering instead of marking the host ready
++    // for activation (which would either leave `is_ready_for_activation_` true
++    // while another cross-document navigation is still pending commit, or hit
++    // `CHECK(!is_ready_for_activation_)` if an untracked/duplicate
++    // `DidFinishNavigation` callback arrives).
++    status = PrerenderFinalStatus::kUnexpectedMainFrameNavigation;
+   }
+   if (status.has_value()) {
+     Cancel(*status);
+@@ -817,18 +867,17 @@
+   // The prerendered contents are considered ready for activation when the
+   // main frame navigation reaches DidFinishNavigation and the prerender host
+   // has not been canceled yet.
+-  if (!final_status_) {
+-    if (is_prerender_main_frame) {
+-      CHECK(!is_ready_for_activation_);
+-      is_ready_for_activation_ = true;
++  CHECK(!IsFailed());
++  if (is_prerender_main_frame) {
++    CHECK(!is_ready_for_activation_);
++    is_ready_for_activation_ = true;
+ 
+-      // Prerender is ready to activate. Set the status to kReady.
+-      SetTriggeringOutcome(PreloadingTriggeringOutcome::kReady);
+-    } else if (navigation_request->HasCommitted()) {
+-      UpdateDevtoolsAttemptForSubFrame(navigation_request->GetFrameTreeNodeId(),
+-                                       navigation_handle->GetURL(),
+-                                       PreloadingTriggeringOutcome::kReady);
+-    }
++    // Prerender is ready to activate. Set the status to kReady.
++    SetTriggeringOutcome(PreloadingTriggeringOutcome::kReady);
++  } else if (navigation_request->HasCommitted()) {
++    UpdateDevtoolsAttemptForSubFrame(navigation_request->GetFrameTreeNodeId(),
++                                     navigation_handle->GetURL(),
++                                     PreloadingTriggeringOutcome::kReady);
+   }
+ }
+ 
+@@ -1669,6 +1718,7 @@
+     case PrerenderFinalStatus::kBrowsingDataRemoved:
+     case PrerenderFinalStatus::kFormSubmitWhenPrerendering:
+     case PrerenderFinalStatus::kCrossDocumentRestart:
++    case PrerenderFinalStatus::kUnexpectedMainFrameNavigation:
+       if (attempt_) {
+         attempt_->SetFailureReason(
+             ToPreloadingFailureReason(reason.final_status()));
+diff --git a/content/browser/preloading/prerender/prerender_host.h b/content/browser/preloading/prerender/prerender_host.h
+index 9f6dad0..1c5aa1cb 100644
+--- a/content/browser/preloading/prerender/prerender_host.h
++++ b/content/browser/preloading/prerender/prerender_host.h
+@@ -5,6 +5,7 @@
+ #ifndef CONTENT_BROWSER_PRELOADING_PRERENDER_PRERENDER_HOST_H_
+ #define CONTENT_BROWSER_PRELOADING_PRERENDER_PRERENDER_HOST_H_
+ 
++#include <cstdint>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -211,14 +212,16 @@
+   // Returns false if prerendering hasn't been started.
+   bool StartPrerendering();
+ 
+-  // Called from PrerenderHostRegistry::DidStartNavigation(). It may reset
+-  // `is_ready_for_activation_` flag when the main frame navigation happens in
+-  // a prerendered page.
++  // Called from PrerenderHostRegistry::DidStartNavigation(). Tracks the
++  // expected cross-document main-frame navigation and resets
++  // `is_ready_for_activation_`, or cancels prerendering if main-frame
++  // navigations overlap.
+   void DidStartNavigation(NavigationHandle* navigation_handle);
+ 
+   // Called from PrerenderHostRegistry::DidFinishNavigation(). If the navigation
+-  // request is for the main frame and doesn't have an error, then the host will
+-  // be ready for activation.
++  // request matches the expected main-frame navigation and commits without
++  // error, then the host will be ready for activation; otherwise unexpected
++  // main-frame navigations cancel prerendering.
+   void DidFinishNavigation(NavigationHandle* navigation_handle);
+ 
+   // Called from PrerenderHostRegistry::ReadyToCommitNavigation().
+@@ -361,6 +364,13 @@
+ 
+   bool is_ready_for_activation() const { return is_ready_for_activation_; }
+ 
++  // Returns true if prerendering has failed or been cancelled and is awaiting
++  // asynchronous destruction.
++  bool IsFailed() const {
++    return final_status_.has_value() &&
++           *final_status_ != PrerenderFinalStatus::kActivated;
++  }
++
+   PreloadingTriggerType trigger_type() const {
+     return attributes_.trigger_type;
+   }
+@@ -632,6 +642,17 @@
+   // Holds the navigation ID for the main frame initial navigation.
+   std::optional<int64_t> initial_navigation_id_;
+ 
++  // Holds the navigation ID for the currently expected in-flight
++  // cross-document main-frame navigation, or std::nullopt when no
++  // cross-document main-frame navigation is in progress.
++  std::optional<int64_t> expected_main_frame_navigation_id_;
++
++  // True once `StartPrerendering()` has been invoked on this host. Any
++  // main-frame navigation starting before `StartPrerendering()` (e.g., from the
++  // prior document on a reused host while queued in `pending_prerenders_`) is
++  // unexpected and cancels the host.
++  bool has_started_prerendering_ = false;
++
+   // WebContents where this prerenderer is embedded. Keeping a reference is safe
+   // as WebContentsImpl owns PrerenderHostRegistry, which in turn owns
+   // PrerenderHost.
+diff --git a/content/browser/preloading/prerender/prerender_host_registry.cc b/content/browser/preloading/prerender/prerender_host_registry.cc
+index 29eaa30..84c6a279 100644
+--- a/content/browser/preloading/prerender/prerender_host_registry.cc
++++ b/content/browser/preloading/prerender/prerender_host_registry.cc
+@@ -333,6 +333,7 @@
+     case PrerenderFinalStatus::kPrerenderHostReused:
+     case PrerenderFinalStatus::kFormSubmitWhenPrerendering:
+     case PrerenderFinalStatus::kPrefetchFailedCrossOriginSubframe:
++    case PrerenderFinalStatus::kUnexpectedMainFrameNavigation:
+       NOTREACHED();
+   }
+ 
+diff --git a/content/browser/preloading/prerender/prerender_navigation_throttle.cc b/content/browser/preloading/prerender/prerender_navigation_throttle.cc
+index 562995aa..f6120c69f 100644
+--- a/content/browser/preloading/prerender/prerender_navigation_throttle.cc
++++ b/content/browser/preloading/prerender/prerender_navigation_throttle.cc
+@@ -98,14 +98,17 @@
+               .GetWeakPtr()) {
+   CHECK(prerender_host_);
+ 
++  // If the host has already failed/cancelled (e.g., due to an overlapping
++  // main-frame navigation in DidStartNavigation), do not update its initial
++  // navigation state; Will*Request() will cancel the navigation.
++  if (prerender_host_->IsFailed()) {
++    return;
++  }
++
+   // This throttle is responsible for setting the initial navigation id on the
+   // PrerenderHost, since the PrerenderHost obtains the NavigationRequest,
+   // which has the ID, only after the navigation throttles run.
+-  if (prerender_host_->GetInitialNavigationId().has_value()) {
+-    // If the host already has an initial navigation id, this throttle
+-    // will later cancel the navigation in Will*Request(). Just do nothing
+-    // until then.
+-  } else {
++  if (!prerender_host_->GetInitialNavigationId().has_value()) {
+     prerender_host_->SetInitialNavigation(
+         NavigationRequest::From(&registry.GetNavigationHandle()));
+   }
+@@ -113,7 +116,7 @@
+ 
+ NavigationThrottle::ThrottleCheckResult
+ PrerenderNavigationThrottle::WillStartOrRedirectRequest(bool is_redirection) {
+-  if (!prerender_host_) {
++  if (!prerender_host_ || prerender_host_->IsFailed()) {
+     return CANCEL;
+   }
+ 
+@@ -249,7 +252,7 @@
+ 
+ NavigationThrottle::ThrottleCheckResult
+ PrerenderNavigationThrottle::WillProcessResponse() {
+-  if (!prerender_host_) {
++  if (!prerender_host_ || prerender_host_->IsFailed()) {
+     return CANCEL;
+   }
  
 diff --git a/content/browser/service_worker/service_worker_client_utils.cc b/content/browser/service_worker/service_worker_client_utils.cc
 index b98bb3c..4bcbf43 100644
@@ -499,6 +839,18 @@ index 05ac8bbe..3c9a873 100644
        mojo::PendingRemote<blink::mojom::SharedWorkerClient> client,
        const std::string& error_message);
  
+diff --git a/third_party/blink/public/devtools_protocol/domains/Preload.pdl b/third_party/blink/public/devtools_protocol/domains/Preload.pdl
+index 6ebbad4..bcd5a4d 100644
+--- a/third_party/blink/public/devtools_protocol/domains/Preload.pdl
++++ b/third_party/blink/public/devtools_protocol/domains/Preload.pdl
+@@ -193,6 +193,7 @@
+       FormSubmitWhenPrerendering
+       CrossDocumentRestart
+       PrefetchFailedCrossOriginSubframe
++      UnexpectedMainFrameNavigation
+ 
+   # Fired when a preload enabled state is updated.
+   event preloadEnabledStateUpdated
 diff --git a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
 index b49336b0..0c79e8c 100644
 --- a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
