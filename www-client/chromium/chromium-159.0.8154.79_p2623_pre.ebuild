@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.79 tag, up to #2620 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.79 tag, up to #2623 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -222,11 +222,9 @@ KEYWORDS="~amd64 ~arm64"
 # navigations owned by the tab (merged to 160), InputStateModel's duplicated notify and rebuild
 # calls (crbugs 591866023 and 587465818; merged to 160), contextual tasks' tab context lost on
 # title mismatches (crbug 586546098; merged to 160), TurboFan's ReduceJSToObject() widening the
-# receiver type (crbug 592586831; in V8's 16.0 branch), workers torn down while frozen inside a V8
-# interrupt (crbug 575891843; merged to 160), its follow-up terminating the frozen script right
-# away (crbug 592893701; merged to 160), view transitions kept by the old document after
-# SkipTransition() moved their element to another document (crbug 591887568; merged to 160), and
-# ORB stripping the headers of blocked responses in place, shared with cached signed exchanges
+# receiver type (crbug 592586831; in V8's 16.0 branch), view transitions kept by the old document
+# after SkipTransition() moved their element to another document (crbug 591887568; merged to 160),
+# and ORB stripping the headers of blocked responses in place, shared with cached signed exchanges
 # (crbug 584002294; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
@@ -260,8 +258,6 @@ CHROMIUM_FIXES=(
 	chromium-159-input-state-model-dedupe-notify.patch
 	chromium-159-contextual-tab-context-title-mismatch.patch
 	chromium-159-v8-js-to-object-type-guard.patch
-	chromium-159-worker-frozen-interrupt-teardown.patch
-	chromium-159-worker-frozen-interrupt-terminate.patch
 	chromium-159-view-transition-owning-document-after-skip.patch
 	chromium-159-orb-blocked-headers-no-in-place-mutation.patch
 )
