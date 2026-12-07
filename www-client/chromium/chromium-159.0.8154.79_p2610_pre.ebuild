@@ -226,8 +226,9 @@ KEYWORDS="~amd64 ~arm64"
 # literal calls floating above generator resumption (crbug 592453632; in V8's 16.0 branch), shared
 # worker connections continuing after AllowSharedWorker() destroyed their frame or service (crbug
 # 591240684; merged to 160), workers torn down while frozen inside a V8 interrupt (crbug
-# 575891843; merged to 160), and its follow-up terminating the frozen script right away (crbug
-# 592893701; merged to 160).
+# 575891843; merged to 160), its follow-up terminating the frozen script right away (crbug
+# 592893701; merged to 160), and ruby annotations laid out twice after a dropped break token on
+# line overflow (crbug 591937782; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -264,6 +265,7 @@ CHROMIUM_FIXES=(
 	chromium-159-shared-worker-connect-after-allow.patch
 	chromium-159-worker-frozen-interrupt-teardown.patch
 	chromium-159-worker-frozen-interrupt-terminate.patch
+	chromium-159-ruby-overflow-break-token.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
