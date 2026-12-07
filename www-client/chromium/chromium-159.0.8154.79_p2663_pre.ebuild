@@ -228,8 +228,9 @@ KEYWORDS="~amd64 ~arm64"
 # after a tab context fetch (crbug 590484048; merged to 160), the PDF viewer accepting scripting
 # messages from other origins (crbug 589392173; merged to 160), the PDF plugin client updating
 # Blink's selection and text input synchronously from plugin callbacks (crbug 585383535; merged to
-# 160), and NavigationRequest destroyed during AddOrUpdateFrameEntry() (crbug 590077502; merged to
-# 160).
+# 160), NavigationRequest destroyed during AddOrUpdateFrameEntry() (crbug 590077502; merged to
+# 160), and the load event firing synchronously inside ResourceFetcher::StartLoad() (crbug
+# 590435432; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -267,6 +268,7 @@ CHROMIUM_FIXES=(
 	chromium-159-pdf-scripting-message-sender-origin.patch
 	chromium-159-pdf-plugin-client-defer-blink-updates.patch
 	chromium-159-navigation-request-frame-entry-lifetime.patch
+	chromium-159-resource-fetcher-start-load-no-sync-complete.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
