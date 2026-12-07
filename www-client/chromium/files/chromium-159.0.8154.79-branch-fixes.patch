@@ -1,13 +1,14 @@
 Chromium 159.0.8154.79 + the later changes of its release branch, up to
-88a60ed5cca18e534a41b0204e5b1e73dc7a1e77 (refs/branch-heads/8154@{#2625}), for the
+3d2f4afd96cd5e8cbd877e0c040f62f801ccc0ad (refs/branch-heads/8154@{#2631}), for the
 159.0.8154.79 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.79.patch). The newest change it carries is
-8154@{#2625}.
+8154@{#2631}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..88a60ed5cca1 and the
-dependency whose DEPS revision changed: V8 2e3ba7cdbf81..c56036f4a51d (under v8/), as served
-by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against
-the 159.0.8154.79 tree's files): left out are files not in the release tarball,
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..3d2f4afd96cd and the
+dependencies whose DEPS revision changed: ANGLE be55a7fd498a..a7c669049dfa (under
+third_party/angle/), V8 2e3ba7cdbf81..c56036f4a51d (under v8/), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.79
+tree's files): left out are files not in the release tarball,
 iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
 other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
 (the branch's "Incrementing VERSION" commits after the 159.0.8154.79 tag are not tags yet),
@@ -32,7 +33,13 @@ Commits contributing to it (oldest first):
   90d1c4a0c96c [M159] [RPS] Gate user activation requirement behind a feature flag (8154@{#2623})
   83ac236408e8 [M159] [RPS] Implement browser-side userHasAlreadyConsented (8154@{#2624})
   88a60ed5cca1 Roll commits from side projects in M159 (V8 d4050b93db87..c56036f4a51d, 8154@{#2625})
+  45d833190766 [M159] [RPS] Add JS binding and Mojo contract for saveAgentPassword (8154@{#2626})
+  00c1f8bb0534 [M159] [RPS] Implement browser-side password saving for remote actors (8154@{#2627})
+  15343d70c7bc [M159] Avoid UAF on RenderFrameHost in GetMediaDeviceIDSalt (8154@{#2629})
+  14ba77f688b4 Roll commits from side projects in M159 (ANGLE be55a7fd498a..a7c669049dfa, 8154@{#2630})
+  3d2f4afd96cd [M159] [vt] Clear ::view-transition when <html> is replaced mid-transition (8154@{#2631})
 Dependency commits of those rolls that touch kept files:
+  a7c669049dfa [M159] Vulkan: Fix VkImage acquire losing contents (ANGLE: src/libANGLE/renderer/vulkan/vk_helpers.cpp)
   ce695f89a8a8 [M159] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
   a21fb4b9fc19 Version 15.9.128.60 (V8: include/v8-version.h)
   9651a1a12a32 [M159] [snapshot][sandbox] Prevent off-thread LocalIsolate::AsIsolate calls (V8: src/execution/local-isolate.cc, src/execution/local-isolate.h)
@@ -42,15 +49,173 @@ Dependency commits of those rolls that touch kept files:
   c56036f4a51d Version 15.9.128.62 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.79 tree; every patched file is byte-identical to its
-version at 88a60ed5cca1 (or V8's c56036f4a51d).
+version at 3d2f4afd96cd (or ANGLE's a7c669049dfa) (or V8's c56036f4a51d).
 
 Apply with git apply.
 
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 5386c52..147d152e 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -5022,6 +5022,8 @@
+     ":process_singleton",
+     ":renderer_preferences_util",
+     ":resources_util",
++    "//base/test:test_support",
++    "//chrome/browser/content_settings",
+     "//chrome/browser/content_settings:content_settings_factory",
+     "//chrome/browser/devtools",
+     "//chrome/browser/lifetime",
+@@ -5040,6 +5042,7 @@
+     "//chrome/test/base:testing_browser_process",
+     "//components/enterprise/connectors/core",
+     "//components/enterprise/net/core:test_support",
++    "//components/media_device_salt",
+     "//components/performance_manager",
+     "//components/performance_manager/test_support",
+     "//components/policy/core/browser",
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 0a063d4..1289ace 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -456,6 +456,7 @@
+ #include "third_party/blink/public/common/mime_util/mime_util.h"
+ #include "third_party/blink/public/common/navigation/navigation_policy.h"
+ #include "third_party/blink/public/common/permissions/permission_utils.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "third_party/blink/public/common/switches.h"
+ #include "third_party/blink/public/mojom/navigation/navigation_params.mojom-forward.h"
+ #include "third_party/blink/public/mojom/navigation/navigation_params.mojom.h"
+@@ -8248,16 +8249,26 @@
+     const net::SiteForCookies& site_for_cookies,
+     const blink::StorageKey& storage_key,
+     base::OnceCallback<void(bool, const std::string&)> callback) {
++  base::WeakPtr<content::BrowserContext> browser_context =
++      rfh->GetBrowserContext()->GetWeakPtr();
++  const std::string ephemeral_salt = browser_context->UniqueId();
++  if (browser_context->ShutdownStarted()) {
++    // Use a per-document ephemeral salt while shutting down.
++    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/false,
++                            ephemeral_salt);
++    return;
++  }
++
+   GURL url = rfh->GetLastCommittedURL();
+   url::Origin top_frame_origin = rfh->GetMainFrame()->GetLastCommittedOrigin();
+-  content::BrowserContext* browser_context = rfh->GetBrowserContext();
++  const blink::StorageKey rfh_storage_key = rfh->GetStorageKey();
+ 
+   // Persistent MediaDevice IDs are allowed iff cookies are allowed. A browser
+   // context without cookie settings, e.g. TopChromeWebUIProfile, gets an
+   // ephemeral salt.
+   scoped_refptr<content_settings::CookieSettings> cookie_settings =
+       CookieSettingsFactory::GetForProfile(
+-          Profile::FromBrowserContext(browser_context));
++          Profile::FromBrowserContext(browser_context.get()));
+   bool allowed = cookie_settings && cookie_settings->IsFullCookieAccessAllowed(
+                                         url, site_for_cookies, top_frame_origin,
+                                         net::CookieSettingOverrides(),
+@@ -8265,16 +8276,28 @@
+   ChromeBrowsingDataModelDelegate::BrowsingDataAccessed(
+       rfh, storage_key,
+       ChromeBrowsingDataModelDelegate::StorageType::kMediaDeviceSalt, !allowed);
+-  media_device_salt::MediaDeviceSaltService* salt_service =
+-      MediaDeviceSaltServiceFactory::GetInstance()->GetForBrowserContext(
+-          browser_context);
+-  if (!allowed || !salt_service) {
+-    // Use ephemeral salt.
+-    std::move(callback).Run(allowed, browser_context->UniqueId());
++  // `rfh` (and `storage_key` if it references `rfh`) as well as
++  // `browser_context` may have been destroyed (or started shutting down)
++  // during `BrowsingDataAccessed()`.
++  if (!allowed || !browser_context || browser_context->ShutdownStarted()) {
++    // Use a per-document ephemeral salt.
++    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/false,
++                            ephemeral_salt);
+     return;
+   }
+ 
+-  salt_service->GetSalt(rfh->GetStorageKey(),
++  media_device_salt::MediaDeviceSaltService* salt_service =
++      MediaDeviceSaltServiceFactory::GetForBrowserContext(
++          browser_context.get());
++  if (!salt_service) {
++    // Use a session-scoped ephemeral salt when there is no salt service
++    // (e.g. off-the-record profiles).
++    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/true,
++                            ephemeral_salt);
++    return;
++  }
++
++  salt_service->GetSalt(rfh_storage_key,
+                         base::BindOnce(std::move(callback), allowed));
+ }
+ 
+diff --git a/chrome/browser/password_manager/remote_actor/BUILD.gn b/chrome/browser/password_manager/remote_actor/BUILD.gn
+index 89f913a7..095a0baf 100644
+--- a/chrome/browser/password_manager/remote_actor/BUILD.gn
++++ b/chrome/browser/password_manager/remote_actor/BUILD.gn
+@@ -28,16 +28,23 @@
+     "//components/password_manager/core/browser/actor_login:actor_login_service_impl",
+     "//components/password_manager/core/browser/remote_actor",
+     "//components/password_manager/core/browser/sync",
++    "//components/password_manager/core/common",
+     "//components/password_manager/core/common/remote_actor",
+     "//components/password_manager/core/common/remote_actor:features",
+     "//components/prefs",
+     "//components/signin/public/base",
++    "//components/signin/public/identity_manager",
+     "//components/sync/protocol",
++    "//components/sync/service",
+     "//content/public/browser",
+     "//google_apis",
+     "//net",
+     "//url",
+   ]
++
++  if (is_mac || is_win || is_linux || is_chromeos) {
++    deps += [ "//components/policy/core/browser" ]
++  }
+ }
+ 
+ source_set("unit_tests") {
+@@ -63,12 +70,14 @@
+     "//components/password_manager/core/browser:test_support",
+     "//components/password_manager/core/browser/actor_login:actor_login_service_impl",
+     "//components/password_manager/core/browser/remote_actor",
++    "//components/password_manager/core/common",
+     "//components/password_manager/core/common/remote_actor",
+     "//components/password_manager/core/common/remote_actor:features",
+     "//components/signin/public/identity_manager:test_support",
+     "//components/sync:test_support",
+     "//components/sync/protocol",
+     "//content/test:test_support",
++    "//google_apis",
+     "//services/network:test_support",
+     "//testing/gmock",
+     "//testing/gtest",
 diff --git a/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.cc b/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.cc
-index 5024abe..4d8b6f0d 100644
+index 5024abe..12c1791 100644
 --- a/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.cc
 +++ b/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.cc
-@@ -22,12 +22,14 @@
+@@ -5,6 +5,8 @@
+ #include "chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.h"
+ 
+ #include <optional>
++#include <string>
++#include <string_view>
+ #include <utility>
+ 
+ #include "base/check.h"
+@@ -12,6 +14,7 @@
+ #include "base/notreached.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/types/expected.h"
++#include "build/build_config.h"
+ #include "chrome/browser/glic/glic_pref_names.h"
+ #include "chrome/browser/glic/public/glic_enabling.h"
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+@@ -22,22 +25,43 @@
  #include "chrome/browser/signin/identity_manager_factory.h"
  #include "chrome/browser/sync/sync_service_factory.h"
  #include "chrome/browser/ui/passwords/remote_actor_selection_dialog_controller.h"
@@ -58,14 +223,127 @@ index 5024abe..4d8b6f0d 100644
  #include "components/keyed_service/core/service_access_type.h"
  #include "components/omnibox/browser/aim_eligibility_service.h"
  #include "components/password_manager/core/browser/password_form.h"
++#include "components/password_manager/core/browser/password_string.h"
  #include "components/password_manager/core/browser/remote_actor/remote_actor_config.h"
++#include "components/password_manager/core/browser/remote_actor/remote_actor_credential_saving_controller.h"
++#include "components/password_manager/core/browser/remote_actor/remote_actor_credential_saving_result.h"
  #include "components/password_manager/core/browser/remote_actor/remote_actor_credential_sharing_result.h"
++#include "components/password_manager/core/browser/remote_actor/remote_actor_utils.h"
++#include "components/password_manager/core/common/password_manager_pref_names.h"
  #include "components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.h"
 +#include "components/password_manager/core/common/remote_actor/remote_actor_features.h"
  #include "components/prefs/pref_service.h"
++#include "components/signin/public/base/consent_level.h"
++#include "components/signin/public/identity_manager/account_info.h"
++#include "components/signin/public/identity_manager/identity_manager.h"
++#include "components/sync/service/sync_service.h"
++#include "components/sync/service/sync_user_settings.h"
  #include "content/public/browser/child_process_security_policy.h"
  #include "content/public/browser/render_frame_host.h"
-@@ -144,6 +146,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "google_apis/gaia/gaia_id.h"
++#include "google_apis/gaia/google_service_auth_error.h"
+ #include "mojo/public/cpp/bindings/message.h"
+ #include "net/base/schemeful_site.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
++#include "url/gurl.h"
+ #include "url/origin.h"
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_CHROMEOS)
++#include "components/password_manager/core/browser/password_manager_blocklist_policy.h"
++#include "components/policy/core/browser/url_list/url_blocklist_manager.h"
++#endif
++
+ namespace password_manager {
+ 
+ namespace {
+@@ -54,6 +78,83 @@
+ 
+ constexpr size_t kMaxArgumentLength = 256;
+ 
++// Maps `RemoteActorCredentialSavingController` outcomes into the coarse-grained
++// public Mojo enum so policy, incognito, conflict, and blocklist state are not
++// exposed as an oracle to web content.
++chrome::mojom::SaveAgentPasswordResult ToMojoSaveResult(
++    RemoteActorCredentialSavingResult result,
++    Profile* profile,
++    std::string_view gaia_id) {
++  switch (result) {
++    case RemoteActorCredentialSavingResult::kSuccess:
++      return chrome::mojom::SaveAgentPasswordResult::kSuccess;
++    case RemoteActorCredentialSavingResult::kUserIdentityOrSyncStateInvalid: {
++      signin::IdentityManager* identity_manager =
++          IdentityManagerFactory::GetForProfile(profile);
++      if (!identity_manager) {
++        return chrome::mojom::SaveAgentPasswordResult::kNotSignedIn;
++      }
++      const CoreAccountInfo primary_account =
++          identity_manager->GetPrimaryAccountInfo(
++              signin::ConsentLevel::kSignin);
++      if (primary_account.gaia.empty()) {
++        return chrome::mojom::SaveAgentPasswordResult::kNotSignedIn;
++      }
++      if (primary_account.gaia != GaiaId(std::string(gaia_id))) {
++        return chrome::mojom::SaveAgentPasswordResult::kSaveFailed;
++      }
++      if (identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
++              primary_account.account_id)) {
++        return chrome::mojom::SaveAgentPasswordResult::kNotSignedIn;
++      }
++      const syncer::SyncService* sync_service =
++          SyncServiceFactory::GetForProfile(profile);
++      if (sync_service && sync_service->GetAuthError().IsPersistentError()) {
++        return chrome::mojom::SaveAgentPasswordResult::kNotSignedIn;
++      }
++      if (sync_service &&
++          (sync_service->GetUserSettings()
++               ->IsTrustedVaultKeyRequiredForPreferredDataTypes() ||
++           sync_service->GetUserSettings()
++               ->IsPassphraseRequiredForPreferredDataTypes())) {
++        return chrome::mojom::SaveAgentPasswordResult::kVaultLocked;
++      }
++      return chrome::mojom::SaveAgentPasswordResult::kSaveFailed;
++    }
++    case RemoteActorCredentialSavingResult::kOtherError:
++    case RemoteActorCredentialSavingResult::kNoSyncOrAccountStorage:
++    case RemoteActorCredentialSavingResult::kBlockedByPolicy:
++    case RemoteActorCredentialSavingResult::kSharingServiceUnavailable:
++    case RemoteActorCredentialSavingResult::kSharingFailed:
++    case RemoteActorCredentialSavingResult::kCredentialAlreadyExists:
++    case RemoteActorCredentialSavingResult::kCancelled:
++      return chrome::mojom::SaveAgentPasswordResult::kSaveFailed;
++  }
++  NOTREACHED();
++}
++
++// Checks if the enterprise `PasswordManagerBlocklist` policy disallows saving
++// credentials for `url`.
++bool IsUrlDisallowedByPasswordManagerBlocklist(Profile* profile,
++                                               const GURL& url) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_CHROMEOS)
++  CHECK(profile);
++  PrefService* prefs = profile->GetPrefs();
++  CHECK(prefs);
++  if (!prefs->HasPrefPath(prefs::kPasswordManagerBlocklist)) {
++    return false;
++  }
++  PasswordManagerBlocklistPolicy* blocklist_policy =
++      PasswordManagerBlocklistPolicyFactory::GetForBrowserContext(profile);
++  return blocklist_policy &&
++         blocklist_policy->GetURLBlocklistState(url) ==
++             policy::URLBlocklist::URLBlocklistState::URL_IN_BLOCKLIST;
++#else
++  return false;
++#endif
++}
++
+ // Checks if enterprise policy (`GeminiSparkSettings` for `kGemini`,
+ // `AIModeSettings` for `kSearch`) permits remote actor credential sharing.
+ bool IsAllowedByPolicy(Profile* profile, RemoteActorType actor_type) {
+@@ -144,6 +245,7 @@
      const std::string& gaia_id,
      const std::string& domain,
      const std::string& task_id,
@@ -73,7 +351,7 @@ index 5024abe..4d8b6f0d 100644
      RequestAgentAuthenticationCallback callback) {
    if (!ValidateRequestPreconditions(gaia_id, domain, task_id)) {
      RespondWithError(std::move(callback));
-@@ -208,6 +211,8 @@
+@@ -208,12 +310,94 @@
    controller_->SetActorParameters(actor_config_->actor_type,
                                    actor_config_->oauth_client_id,
                                    actor_config_->task_namespace_id);
@@ -82,55 +360,262 @@ index 5024abe..4d8b6f0d 100644
    controller_->Start(
        gaia_id, domain, task_id,
        base::BindOnce(&RemoteActorCredentialSharingImpl::OnShareCompleted,
-@@ -276,14 +281,18 @@
+                      weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
  }
  
- bool RemoteActorCredentialSharingImpl::HasValidUserActivation() {
++void RemoteActorCredentialSharingImpl::SaveAgentPassword(
++    chrome::mojom::SaveAgentPasswordOptionsPtr options,
++    SaveAgentPasswordCallback callback) {
++  if (!ValidateSavePreconditions(options)) {
++    RespondWithSaveResult(std::move(callback),
++                          chrome::mojom::SaveAgentPasswordResult::kSaveFailed);
++    return;
++  }
++
++  // `ValidateSavePreconditions()` guarantees this request originated from an
++  // allowlisted Gemini origin.
++  constexpr RemoteActorType kActorType = RemoteActorType::kGemini;
++
++  if (!ConsumeValidUserActivation()) {
++    RespondWithSaveResult(std::move(callback),
++                          chrome::mojom::SaveAgentPasswordResult::kSaveFailed);
++    return;
++  }
++
++  Profile* profile =
++      Profile::FromBrowserContext(render_frame_host().GetBrowserContext());
++  if (profile->IsOffTheRecord()) {
++    RespondWithSaveResult(std::move(callback),
++                          chrome::mojom::SaveAgentPasswordResult::kSaveFailed);
++    return;
++  }
++
++  if (!IsAllowedByPolicy(profile, kActorType)) {
++    RespondWithSaveResult(std::move(callback),
++                          chrome::mojom::SaveAgentPasswordResult::kSaveFailed);
++    return;
++  }
++
++  if (save_controller_) {
++    RespondWithSaveResult(std::move(callback),
++                          chrome::mojom::SaveAgentPasswordResult::kSaveFailed);
++    return;
++  }
++
++  const std::optional<url::Origin> target_origin =
++      GetOriginFromDomainOrOrigin(options->domain);
++  if (target_origin && IsUrlDisallowedByPasswordManagerBlocklist(
++                           profile, target_origin->GetURL())) {
++    RespondWithSaveResult(std::move(callback),
++                          chrome::mojom::SaveAgentPasswordResult::kSaveFailed);
++    return;
++  }
++
++  RemoteActorConfig actor_config = GetRemoteActorConfig(kActorType);
++  save_controller_ = std::make_unique<RemoteActorCredentialSavingController>(
++      IdentityManagerFactory::GetForProfile(profile),
++      SyncServiceFactory::GetForProfile(profile),
++      ProfilePasswordStoreFactory::GetForProfile(
++          profile, ServiceAccessType::EXPLICIT_ACCESS)
++          .get(),
++      AccountPasswordStoreFactory::GetForProfile(
++          profile, ServiceAccessType::EXPLICIT_ACCESS)
++          .get(),
++      RemoteActorCredentialSharingServiceFactory::GetForProfile(profile),
++      profile->GetPrefs());
++  save_controller_->SetActorParameters(actor_config.actor_type,
++                                       actor_config.oauth_client_id,
++                                       actor_config.task_namespace_id);
++
++  RemoteActorCredentialSavingController::NewCredentialParameters params;
++  params.gaia_id = options->gaia_id;
++  params.domain_or_origin = std::move(options->domain);
++  params.task_id = std::move(options->task_id).value_or(std::string());
++  params.username = std::move(options->username);
++  params.password = PasswordString(std::move(options->password));
++  params.save_to_gpm = options->save_to_gpm;
++  params.save_to_passbox = options->save_to_passbox;
++
++  save_controller_->Start(
++      std::move(params),
++      base::BindOnce(&RemoteActorCredentialSharingImpl::OnSaveCompleted,
++                     weak_ptr_factory_.GetWeakPtr(), std::move(callback),
++                     std::move(options->gaia_id)));
++}
++
+ void RemoteActorCredentialSharingImpl::ShowCredentialSelection(
+     std::vector<std::unique_ptr<PasswordForm>> credentials,
+     const url::Origin& origin,
+@@ -275,15 +459,80 @@
+   return true;
+ }
+ 
+-bool RemoteActorCredentialSharingImpl::HasValidUserActivation() {
 -  // Transient activation is always enough.
 -  if (render_frame_host().HasTransientUserActivation()) {
+-    return true;
++bool RemoteActorCredentialSharingImpl::ValidateSavePreconditions(
++    const chrome::mojom::SaveAgentPasswordOptionsPtr& options) {
++  content::RenderFrameHost& target_frame = render_frame_host();
++
++  if (!target_frame.IsInPrimaryMainFrame()) {
++    // Only kill the renderer if the caller is genuinely a subframe or nested
++    // frame; a top-level main frame can race into BFCache or pending deletion
++    // while a legitimate Mojo call is in flight.
++    if (target_frame.GetParentOrOuterDocument()) {
++      receiver_.ReportBadMessage(
++          "RemoteActorCredentialSharing: Save request from subframe");
++    }
++    return false;
+   }
+ 
+-  // Without transient activation, we'll determine whether we're in a popup
+-  // with a same-site opener created through transient activation, and consume
+-  // it to allow access to the API.
++  auto* policy = content::ChildProcessSecurityPolicy::GetInstance();
++  if (!policy->CanAccessDataForOrigin(
++          target_frame.GetProcess()->GetID().GetUnsafeValue(),
++          target_frame.GetLastCommittedOrigin())) {
++    receiver_.ReportBadMessage(
++        "RemoteActorCredentialSharing: Process cannot access origin");
++    return false;
++  }
++
++  if (GetRemoteActorTypeForOrigin(target_frame.GetLastCommittedOrigin()) !=
++      RemoteActorType::kGemini) {
++    receiver_.ReportBadMessage(
++        "RemoteActorCredentialSharing: Save request from non-Gemini origin");
++    return false;
++  }
++
++  if (!features::RemoteActorCredentialSharingSaveNewCredentialEnabled()) {
++    receiver_.ReportBadMessage(
++        "RemoteActorCredentialSharing: Save feature disabled");
++    return false;
++  }
++
++  if (!options || !AreSaveAgentPasswordArgumentsValid(
++                      options->gaia_id, options->domain, options->username,
++                      options->password, options->save_to_passbox,
++                      options->save_to_gpm, options->task_id)) {
++    receiver_.ReportBadMessage(
++        "RemoteActorCredentialSharing: Invalid save arguments");
++    return false;
++  }
++
++  return true;
++}
++
++bool RemoteActorCredentialSharingImpl::HasValidUserActivation() {
 +  // Transient activation or a one-time same-site popup activation is always
 +  // enough. Query `kRemoteActorCredentialSharingRequireUserActivation` only as
 +  // a fallback so user-activated calls do not activate the field trial
 +  // prematurely.
 +  if (render_frame_host().HasTransientUserActivation() ||
 +      ConsumePopupUserActivation()) {
-     return true;
-   }
++    return true;
++  }
 +  return !features::RemoteActorCredentialSharingRequireUserActivationEnabled();
 +}
- 
--  // Without transient activation, we'll determine whether we're in a popup
--  // with a same-site opener created through transient activation, and consume
--  // it to allow access to the API.
++
++bool RemoteActorCredentialSharingImpl::ConsumeValidUserActivation() {
++  // Consume transient activation or the one-time same-site popup fallback
++  // first, querying `kRemoteActorCredentialSharingRequireUserActivation` only
++  // as a fallback so user-activated calls do not activate the field trial
++  // prematurely.
++  if (render_frame_host().ConsumeTransientUserActivation() ||
++      ConsumePopupUserActivation()) {
++    return true;
++  }
++  return !features::RemoteActorCredentialSharingRequireUserActivationEnabled();
++}
++
 +bool RemoteActorCredentialSharingImpl::ConsumePopupUserActivation() {
    content::WebContents* web_contents =
        content::WebContents::FromRenderFrameHost(&render_frame_host());
    bool is_new_popup =
+@@ -331,10 +580,27 @@
+                           RemoteActorCredentialSharingResult::kSuccess);
+ }
+ 
++void RemoteActorCredentialSharingImpl::OnSaveCompleted(
++    SaveAgentPasswordCallback callback,
++    std::string gaia_id,
++    RemoteActorCredentialSavingResult result) {
++  save_controller_.reset();
++  Profile* profile =
++      Profile::FromBrowserContext(render_frame_host().GetBrowserContext());
++  std::move(callback).Run(ToMojoSaveResult(result, profile, gaia_id));
++}
++
+ void RemoteActorCredentialSharingImpl::RespondWithError(
+     RequestAgentAuthenticationCallback callback) {
+   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+       FROM_HERE, base::BindOnce(std::move(callback), false));
+ }
+ 
++void RemoteActorCredentialSharingImpl::RespondWithSaveResult(
++    SaveAgentPasswordCallback callback,
++    chrome::mojom::SaveAgentPasswordResult result) {
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(std::move(callback), result));
++}
++
+ }  // namespace password_manager
 diff --git a/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.h b/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.h
-index fe126d7fa..35cff662 100644
+index fe126d7fa..f15face 100644
 --- a/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.h
 +++ b/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.h
-@@ -65,6 +65,7 @@
+@@ -15,6 +15,7 @@
+ #include "chrome/common/password_manager/remote_actor_credential_sharing.mojom.h"
+ #include "components/password_manager/core/browser/password_form.h"
+ #include "components/password_manager/core/browser/remote_actor/remote_actor_config.h"
++#include "components/password_manager/core/browser/remote_actor/remote_actor_credential_saving_result.h"
+ #include "components/password_manager/core/browser/remote_actor/remote_actor_credential_sharing_controller.h"
+ #include "components/password_manager/core/browser/remote_actor/remote_actor_credential_sharing_result.h"
+ #include "content/public/browser/document_user_data.h"
+@@ -32,6 +33,7 @@
+ 
+ namespace password_manager {
+ 
++class RemoteActorCredentialSavingController;
+ class RemoteActorSelectionDialogController;
+ 
+ class RemoteActorCredentialSharingImpl
+@@ -65,7 +67,10 @@
        const std::string& gaia_id,
        const std::string& domain,
        const std::string& task_id,
 +      chrome::mojom::RequestAgentAuthenticationOptionsPtr options,
        RequestAgentAuthenticationCallback callback) override;
++  void SaveAgentPassword(chrome::mojom::SaveAgentPasswordOptionsPtr options,
++                         SaveAgentPasswordCallback callback) override;
  
   private:
-@@ -83,11 +84,17 @@
+   static DialogFactory CreateDefaultFactory();
+@@ -83,11 +88,27 @@
                                      const std::string& domain,
                                      const std::string& task_id);
  
 -  // Returns true if the request is allowed via either transient user activation
 -  // on `render_frame_host()` or a one-time fallback for a popup with a
 -  // same-site opener whose navigation was initiated by a user gesture.
++  // Validates Mojo preconditions for `SaveAgentPassword()`, reporting a Mojo
++  // bad message if a compromised renderer violates IPC invariants.
++  bool ValidateSavePreconditions(
++      const chrome::mojom::SaveAgentPasswordOptionsPtr& options);
++
 +  // Returns true if the request is allowed via transient user activation on
 +  // `render_frame_host()`, a one-time fallback for a popup with a same-site
 +  // opener whose navigation was initiated by a user gesture, or because
 +  // `kRemoteActorCredentialSharingRequireUserActivation` is disabled.
    bool HasValidUserActivation();
  
++  // Consumes transient user activation on `render_frame_host()` or the one-time
++  // same-site popup fallback, falling back to checking whether
++  // `kRemoteActorCredentialSharingRequireUserActivation` is disabled.
++  bool ConsumeValidUserActivation();
++
 +  // Returns true (and consumes the one-time fallback) if this document is a
 +  // popup with a same-site opener whose navigation was initiated by a user
 +  // gesture.
@@ -139,6 +624,33 @@ index fe126d7fa..35cff662 100644
    // RemoteActorCredentialSharingController::Delegate:
    void ShowCredentialSelection(
        std::vector<std::unique_ptr<PasswordForm>> credentials,
+@@ -103,9 +124,18 @@
+   void OnShareCompleted(RequestAgentAuthenticationCallback callback,
+                         RemoteActorCredentialSharingResult result);
+ 
++  // Callback triggered when the saving controller completes the operation.
++  void OnSaveCompleted(SaveAgentPasswordCallback callback,
++                       std::string gaia_id,
++                       RemoteActorCredentialSavingResult result);
++
+   // Asynchronously posts a failure response to the Mojo callback.
+   void RespondWithError(RequestAgentAuthenticationCallback callback);
+ 
++  // Asynchronously posts a save result to the Mojo callback.
++  void RespondWithSaveResult(SaveAgentPasswordCallback callback,
++                             chrome::mojom::SaveAgentPasswordResult result);
++
+   mojo::AssociatedReceiver<chrome::mojom::RemoteActorCredentialSharing>
+       receiver_;
+ 
+@@ -117,6 +147,7 @@
+ 
+   std::optional<RemoteActorConfig> actor_config_;
+   std::unique_ptr<RemoteActorCredentialSharingController> controller_;
++  std::unique_ptr<RemoteActorCredentialSavingController> save_controller_;
+   std::unique_ptr<RemoteActorSelectionDialogController> dialog_controller_;
+ 
+   base::WeakPtrFactory<RemoteActorCredentialSharingImpl> weak_ptr_factory_{
 diff --git a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc b/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
 index 9ee7a8b9..a76fe415 100644
 --- a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
@@ -393,13 +905,15 @@ index a41dd82..46cb61d3 100644
  }
  
 diff --git a/chrome/common/password_manager/remote_actor_credential_sharing.mojom b/chrome/common/password_manager/remote_actor_credential_sharing.mojom
-index 8f2f63d6..fe3a35f 100644
+index 8f2f63d6..76844df 100644
 --- a/chrome/common/password_manager/remote_actor_credential_sharing.mojom
 +++ b/chrome/common/password_manager/remote_actor_credential_sharing.mojom
-@@ -4,6 +4,19 @@
+@@ -4,6 +4,49 @@
  
  module chrome.mojom;
  
++import "mojo/public/mojom/base/string16.mojom";
++
 +// Optional parameters for `RequestAgentAuthentication`.
 +// All fields are untrusted hints from the renderer and are validated and gated
 +// in the browser process.
@@ -413,10 +927,38 @@ index 8f2f63d6..fe3a35f 100644
 +  bool user_has_already_consented = false;
 +};
 +
++// Parameters for `SaveAgentPassword`. All fields are untrusted inputs from
++// the renderer and are validated and gated in the browser process.
++struct SaveAgentPasswordOptions {
++  string gaia_id;
++  string domain;
++  mojo_base.mojom.String16 username;
++  mojo_base.mojom.String16 password;
++  // Whether to upload the credential to Passbox and grant actor permission
++  // scoped to `task_id`.
++  bool save_to_passbox = false;
++  // Whether to persist the credential to the user's synced Google Password
++  // Manager store.
++  bool save_to_gpm = true;
++  // Required non-empty when `save_to_passbox` is true.
++  string? task_id;
++};
++
++// Outcome of a `SaveAgentPassword` request returned to the renderer.
++// Intentionally coarse-grained so policy state, incognito state, and existing
++// vault contents (conflicts or "Never saved" entries) are not exposed as an
++// oracle to web content.
++enum SaveAgentPasswordResult {
++  kSuccess,
++  kNotSignedIn,
++  kVaultLocked,
++  kSaveFailed,
++};
++
  // Interface for sharing remote actor credentials.
  // This interface is called by the renderer process (specifically the private V8
  // JS API binding exposed on authorized origins like https://gemini.google.com)
-@@ -13,5 +26,7 @@
+@@ -13,5 +56,14 @@
    // Initiates remote actor credential sharing authentication flow.
    RequestAgentAuthentication(string gaia_id,
                               string domain,
@@ -424,13 +966,28 @@ index 8f2f63d6..fe3a35f 100644
 +                             string task_id,
 +                             RequestAgentAuthenticationOptions options)
 +      => (bool success);
++
++  // Saves a credential created by an authorized Gemini remote actor to Passbox
++  // and/or the user's synced Google Password Manager. At least one of
++  // `save_to_passbox` or `save_to_gpm` must be true. All inputs are untrusted
++  // and validated in the browser process.
++  SaveAgentPassword(SaveAgentPasswordOptions options)
++      => (SaveAgentPasswordResult result);
  };
 diff --git a/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.cc b/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.cc
-index b8036ac4..739f4a0 100644
+index b8036ac4..c23f043 100644
 --- a/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.cc
 +++ b/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.cc
-@@ -9,12 +9,15 @@
+@@ -4,20 +4,27 @@
  
+ #include "chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h"
+ 
++#include <optional>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ 
++#include "base/check.h"
  #include "base/functional/bind.h"
  #include "base/logging.h"
 +#include "chrome/common/password_manager/remote_actor_credential_sharing.mojom.h"
@@ -445,7 +1002,82 @@ index b8036ac4..739f4a0 100644
  #include "gin/function_template.h"
  #include "net/base/schemeful_site.h"
  #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
-@@ -122,23 +125,105 @@
++#include "third_party/blink/public/common/frame/user_activation_update_scope.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
+ #include "third_party/blink/public/platform/web_security_origin.h"
+@@ -25,9 +32,12 @@
+ #include "third_party/blink/public/web/web_local_frame.h"
+ #include "url/origin.h"
+ #include "v8/include/v8-context.h"
++#include "v8/include/v8-exception.h"
+ #include "v8/include/v8-function.h"
++#include "v8/include/v8-microtask-queue.h"
+ #include "v8/include/v8-object.h"
+ #include "v8/include/v8-primitive.h"
++#include "v8/include/v8-promise.h"
+ 
+ namespace {
+ 
+@@ -59,6 +69,38 @@
+       url::Origin(web_frame->Opener()->GetSecurityOrigin()));
+ }
+ 
++v8::Local<v8::Object> CreateSaveAgentPasswordResultObject(
++    v8::Isolate* isolate,
++    v8::Local<v8::Context> context,
++    chrome::mojom::SaveAgentPasswordResult result) {
++  v8::Local<v8::Object> obj = v8::Object::New(isolate);
++  bool success = false;
++  std::optional<std::string_view> failure_reason;
++  switch (result) {
++    case chrome::mojom::SaveAgentPasswordResult::kSuccess:
++      success = true;
++      break;
++    case chrome::mojom::SaveAgentPasswordResult::kNotSignedIn:
++      failure_reason = "not_signed_in";
++      break;
++    case chrome::mojom::SaveAgentPasswordResult::kVaultLocked:
++      failure_reason = "vault_locked";
++      break;
++    case chrome::mojom::SaveAgentPasswordResult::kSaveFailed:
++      failure_reason = "save_failed";
++      break;
++  }
++  std::ignore =
++      obj->CreateDataProperty(context, gin::StringToV8(isolate, "success"),
++                              v8::Boolean::New(isolate, success));
++  if (failure_reason.has_value()) {
++    std::ignore = obj->CreateDataProperty(
++        context, gin::StringToV8(isolate, "failureReason"),
++        gin::StringToV8(isolate, *failure_reason));
++  }
++  return obj;
++}
++
+ }  // namespace
+ 
+ // static
+@@ -119,26 +161,124 @@
+                                        weak_ptr_factory_.GetWeakPtr()))
+           ->GetFunction(context)
+           .ToLocalChecked());
++
++  if (password_manager::GetRemoteActorTypeForOrigin(
++          url::Origin(render_frame()->GetWebFrame()->GetSecurityOrigin())) ==
++          password_manager::RemoteActorType::kGemini &&
++      password_manager::features::
++          RemoteActorCredentialSharingSaveNewCredentialEnabled()) {
++    std::ignore = chrome->Set(
++        context, gin::StringToV8(isolate, "saveAgentPassword"),
++        gin::CreateFunctionTemplate(
++            isolate,
++            base::BindRepeating(
++                &RemoteActorCredentialSharingExtension::SaveAgentPassword,
++                weak_ptr_factory_.GetWeakPtr()))
++            ->GetFunction(context)
++            .ToLocalChecked());
++  }
  }
  
  void RemoteActorCredentialSharingExtension::RequestAgentAuthentication(
@@ -561,7 +1193,7 @@ index b8036ac4..739f4a0 100644
      base::BindOnce(
          &RemoteActorCredentialSharingExtension::RunCompletionCallback,
          weak_ptr_factory_.GetWeakPtr(), std::move(global_callback),
-@@ -148,7 +233,7 @@
+@@ -148,12 +288,199 @@
    }
  
    GetRemoteInterface().RequestAgentAuthentication(
@@ -570,11 +1202,255 @@ index b8036ac4..739f4a0 100644
        base::BindOnce(
            &RemoteActorCredentialSharingExtension::RunCompletionCallback,
            weak_ptr_factory_.GetWeakPtr(), std::move(global_callback)));
+ }
+ 
++void RemoteActorCredentialSharingExtension::SaveAgentPassword(
++    gin::Arguments* args) {
++  CHECK(password_manager::features::
++            RemoteActorCredentialSharingSaveNewCredentialEnabled());
++  v8::Isolate* isolate = args->isolate();
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  if (context.IsEmpty()) {
++    return;
++  }
++
++  v8::Local<v8::Promise::Resolver> resolver;
++  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) {
++    return;
++  }
++  args->Return(resolver->GetPromise().As<v8::Value>());
++
++  auto reject_with_type_error = [&](std::string_view message) {
++    std::ignore = resolver->Reject(
++        context, v8::Exception::TypeError(gin::StringToV8(isolate, message)));
++  };
++
++  blink::WebLocalFrame* web_frame =
++      render_frame() ? render_frame()->GetWebFrame() : nullptr;
++  if (!web_frame || context != web_frame->MainWorldScriptContext()) {
++    reject_with_type_error("Invalid execution context.");
++    return;
++  }
++  CHECK(password_manager::GetRemoteActorTypeForOrigin(
++            url::Origin(web_frame->GetSecurityOrigin())) ==
++        password_manager::RemoteActorType::kGemini);
++
++  // Validate all arguments before consuming transient or popup user activation
++  // so malformed calls reject without burning activation.
++  if (args->Length() != 1) {
++    reject_with_type_error("Invalid number of arguments.");
++    return;
++  }
++
++  v8::Local<v8::Object> options_obj;
++  if (!args->GetNext(&options_obj) || options_obj->IsArray() ||
++      options_obj->IsFunction()) {
++    reject_with_type_error("options must be an object.");
++    return;
++  }
++
++  // Extract all `options` properties under a `TryCatch` so a hostile JS getter
++  // or `Proxy` trap rejects the returned Promise cleanly instead of leaving an
++  // uncaught exception, and re-verify extension/frame/context liveness
++  // afterward in case a getter synchronously detached or navigated the frame.
++  base::WeakPtr<RemoteActorCredentialSharingExtension> weak_self =
++      weak_ptr_factory_.GetWeakPtr();
++  v8::TryCatch try_catch(isolate);
++  auto get_property = [&](std::string_view key, v8::Local<v8::Value>& out) {
++    if (!options_obj->Get(context, gin::StringToV8(isolate, key))
++             .ToLocal(&out) ||
++        try_catch.HasCaught()) {
++      if (!try_catch.CanContinue()) {
++        return false;
++      }
++      v8::Local<v8::Value> exception =
++          try_catch.HasCaught() ? try_catch.Exception()
++                                : v8::Exception::TypeError(gin::StringToV8(
++                                      isolate, "Failed to read options."));
++      try_catch.Reset();
++      std::ignore = resolver->Reject(context, exception);
++      return false;
++    }
++    return true;
++  };
++
++  v8::Local<v8::Value> gaia_id_val;
++  v8::Local<v8::Value> domain_val;
++  v8::Local<v8::Value> username_val;
++  v8::Local<v8::Value> password_val;
++  v8::Local<v8::Value> save_to_passbox_val;
++  v8::Local<v8::Value> save_to_gpm_val;
++  v8::Local<v8::Value> task_id_val;
++  if (!get_property("gaiaId", gaia_id_val) ||
++      !get_property("domain", domain_val) ||
++      !get_property("username", username_val) ||
++      !get_property("password", password_val) ||
++      !get_property("saveToPassbox", save_to_passbox_val) ||
++      !get_property("saveToGpm", save_to_gpm_val) ||
++      !get_property("taskId", task_id_val)) {
++    return;
++  }
++
++  if (!weak_self || !render_frame()) {
++    reject_with_type_error("Invalid execution context.");
++    return;
++  }
++  web_frame = render_frame()->GetWebFrame();
++  if (!web_frame || web_frame->MainWorldScriptContext() != context) {
++    reject_with_type_error("Invalid execution context.");
++    return;
++  }
++
++  std::string gaia_id;
++  std::string domain;
++  std::u16string username;
++  std::u16string password;
++  if (!gin::ConvertFromV8(isolate, gaia_id_val, &gaia_id) ||
++      !gin::ConvertFromV8(isolate, domain_val, &domain) ||
++      !gin::ConvertFromV8(isolate, username_val, &username) ||
++      !gin::ConvertFromV8(isolate, password_val, &password)) {
++    reject_with_type_error(
++        "gaiaId, domain, username, and password must be strings.");
++    return;
++  }
++
++  bool save_to_passbox = false;
++  if (!save_to_passbox_val->IsUndefined()) {
++    if (!save_to_passbox_val->IsBoolean()) {
++      reject_with_type_error("options.saveToPassbox must be a boolean.");
++      return;
++    }
++    save_to_passbox = save_to_passbox_val.As<v8::Boolean>()->Value();
++  }
++
++  bool save_to_gpm = true;
++  if (!save_to_gpm_val->IsUndefined()) {
++    if (!save_to_gpm_val->IsBoolean()) {
++      reject_with_type_error("options.saveToGpm must be a boolean.");
++      return;
++    }
++    save_to_gpm = save_to_gpm_val.As<v8::Boolean>()->Value();
++  }
++
++  if (!save_to_passbox && !save_to_gpm) {
++    reject_with_type_error(
++        "At least one of options.saveToPassbox or options.saveToGpm must be "
++        "true.");
++    return;
++  }
++
++  std::optional<std::string> task_id;
++  if (!task_id_val->IsUndefined()) {
++    std::string parsed_task_id;
++    if (!gin::ConvertFromV8(isolate, task_id_val, &parsed_task_id)) {
++      reject_with_type_error("options.taskId must be a string.");
++      return;
++    }
++    task_id = std::move(parsed_task_id);
++  }
++
++  if (!password_manager::AreSaveAgentPasswordArgumentsValid(
++          gaia_id, domain, username, password, save_to_passbox, save_to_gpm,
++          task_id)) {
++    reject_with_type_error("Invalid argument value.");
++    return;
++  }
++
++  // Require and consume a transient user gesture (scoped to this renderer so
++  // the browser-side `ConsumeTransientUserActivation()` does not race with
++  // Blink's IPC update), or a one-time fallback for a same-site opener popup.
++  // Query `kRemoteActorCredentialSharingRequireUserActivation` only when
++  // neither activation is present so user-activated calls do not activate the
++  // field trial prematurely.
++  const bool has_valid_user_activation =
++      web_frame->ConsumeTransientUserActivation(
++          blink::UserActivationUpdateScope::kCurrentRenderer) ||
++      (std::exchange(has_unconsumed_popup_activation_, false) &&
++       IsSameSiteWithOpener(web_frame)) ||
++      !password_manager::features::
++          RemoteActorCredentialSharingRequireUserActivationEnabled();
++  if (!has_valid_user_activation) {
++    std::ignore = resolver->Resolve(
++        context, CreateSaveAgentPasswordResultObject(
++                     isolate, context,
++                     chrome::mojom::SaveAgentPasswordResult::kSaveFailed));
++    return;
++  }
++
++  auto mojo_options = chrome::mojom::SaveAgentPasswordOptions::New(
++      std::move(gaia_id), std::move(domain), std::move(username),
++      std::move(password), save_to_passbox, save_to_gpm,
++      save_to_passbox ? std::move(task_id) : std::nullopt);
++  auto global_resolver =
++      std::make_unique<v8::Global<v8::Promise::Resolver>>(isolate, resolver);
++  GetRemoteInterface().SaveAgentPassword(
++      std::move(mojo_options),
++      base::BindOnce(
++          &RemoteActorCredentialSharingExtension::OnSaveAgentPasswordCompleted,
++          weak_ptr_factory_.GetWeakPtr(), std::move(global_resolver)));
++}
++
+ void RemoteActorCredentialSharingExtension::RunCompletionCallback(
+     std::unique_ptr<v8::Global<v8::Function>> callback,
+     bool success) {
+@@ -187,6 +514,45 @@
+       callback_local, v8::Undefined(isolate), std::size(argv), argv);
+ }
+ 
++void RemoteActorCredentialSharingExtension::OnSaveAgentPasswordCompleted(
++    std::unique_ptr<v8::Global<v8::Promise::Resolver>> resolver,
++    chrome::mojom::SaveAgentPasswordResult result) {
++  if (!render_frame()) {
++    return;
++  }
++  blink::WebLocalFrame* web_frame = render_frame()->GetWebFrame();
++  if (!web_frame) {
++    return;
++  }
++  v8::Isolate* isolate = web_frame->GetAgentGroupScheduler()->Isolate();
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Context> context = web_frame->MainWorldScriptContext();
++  if (context.IsEmpty()) {
++    return;
++  }
++
++  v8::Local<v8::Promise::Resolver> resolver_local =
++      v8::Local<v8::Promise::Resolver>::New(isolate, *resolver);
++  if (resolver_local.IsEmpty()) {
++    return;
++  }
++
++  // Security hardening: Verify the resolver's creation context is still the
++  // current main world script context before resolving it. This prevents
++  // context leakage (UXSS) or crashes if navigation occurred.
++  v8::Local<v8::Context> creation_context;
++  if (!resolver_local->GetCreationContext(isolate).ToLocal(&creation_context) ||
++      creation_context != context) {
++    return;
++  }
++
++  v8::Context::Scope context_scope(context);
++  v8::MicrotasksScope microtasks_scope(context,
++                                       v8::MicrotasksScope::kRunMicrotasks);
++  std::ignore = resolver_local->Resolve(
++      context, CreateSaveAgentPasswordResultObject(isolate, context, result));
++}
++
+ chrome::mojom::RemoteActorCredentialSharing&
+ RemoteActorCredentialSharingExtension::GetRemoteInterface() {
+   if (!remote_interface_.is_bound()) {
 diff --git a/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h b/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h
-index 8c275e3..fa63e5f 100644
+index 8c275e3..d7bec063 100644
 --- a/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h
 +++ b/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h
-@@ -15,6 +15,10 @@
+@@ -10,11 +10,16 @@
+ #include "content/public/renderer/render_frame_observer.h"
+ #include "mojo/public/cpp/bindings/associated_remote.h"
+ #include "v8/include/v8-forward.h"
++#include "v8/include/v8-promise.h"
+ 
+ namespace content {
  class RenderFrame;
  }  // namespace content
  
@@ -585,7 +1461,7 @@ index 8c275e3..fa63e5f 100644
  // Exposes the `chrome.requestAgentAuthentication` JavaScript API to
  // authorized main frame origins.
  class RemoteActorCredentialSharingExtension
-@@ -41,10 +45,7 @@
+@@ -41,15 +46,20 @@
    void Install(v8::Local<v8::Context> context);
  
    // Handles the Javascript call to requestAgentAuthentication.
@@ -594,9 +1470,121 @@ index 8c275e3..fa63e5f 100644
 -                                  const std::string& task_id,
 -                                  v8::Local<v8::Function> callback_function);
 +  void RequestAgentAuthentication(gin::Arguments* args);
++
++  // Handles the Javascript call to saveAgentPassword.
++  void SaveAgentPassword(gin::Arguments* args);
  
    // Runs the Javascript callback on completion.
    void RunCompletionCallback(std::unique_ptr<v8::Global<v8::Function>> callback,
+                              bool success);
+ 
++  // Resolves the Javascript Promise returned by saveAgentPassword.
++  void OnSaveAgentPasswordCompleted(
++      std::unique_ptr<v8::Global<v8::Promise::Resolver>> resolver,
++      chrome::mojom::SaveAgentPasswordResult result);
++
+   // Helper method to retrieve the remote mojo interface host.
+   chrome::mojom::RemoteActorCredentialSharing& GetRemoteInterface();
+ 
+diff --git a/components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.cc b/components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.cc
+index 307323e5..aa1f1ad 100644
+--- a/components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.cc
++++ b/components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.h"
+ 
++#include <algorithm>
+ #include <cstddef>
+ #include <optional>
+ #include <string>
+@@ -147,6 +148,10 @@
+   return FindActorTypeForOrigin(*cached_actor_by_origin, origin);
+ }
+ 
++bool IsPrintableAsciiIdentifier(std::string_view value) {
++  return std::ranges::all_of(value, &base::IsAsciiPrintable<char>);
++}
++
+ }  // namespace
+ 
+ std::string GetRemoteActorConfigJson(RemoteActorType actor_type) {
+@@ -197,4 +202,35 @@
+   return GetRemoteActorTypeForOrigin(origin).has_value();
+ }
+ 
++bool AreSaveAgentPasswordArgumentsValid(
++    std::string_view gaia_id,
++    std::string_view domain,
++    std::u16string_view username,
++    std::u16string_view password,
++    bool save_to_passbox,
++    bool save_to_gpm,
++    std::optional<std::string_view> task_id) {
++  if (!save_to_passbox && !save_to_gpm) {
++    return false;
++  }
++  if (save_to_passbox && (!task_id.has_value() || task_id->empty())) {
++    return false;
++  }
++  if (task_id.has_value() &&
++      (task_id->size() > kMaxSaveAgentPasswordIdentifierLength ||
++       !IsPrintableAsciiIdentifier(*task_id))) {
++    return false;
++  }
++  return !gaia_id.empty() &&
++         gaia_id.size() <= kMaxSaveAgentPasswordIdentifierLength &&
++         !domain.empty() &&
++         domain.size() <= kMaxSaveAgentPasswordIdentifierLength &&
++         username.size() <= kMaxSaveAgentPasswordCredentialFieldLength &&
++         !password.empty() &&
++         password.size() <= kMaxSaveAgentPasswordCredentialFieldLength &&
++         IsPrintableAsciiIdentifier(gaia_id) &&
++         IsPrintableAsciiIdentifier(domain) && !username.contains(u'\0') &&
++         !password.contains(u'\0');
++}
++
+ }  // namespace password_manager
+diff --git a/components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.h b/components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.h
+index 943c2c9..af0d039 100644
+--- a/components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.h
++++ b/components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.h
+@@ -6,8 +6,10 @@
+ #define COMPONENTS_PASSWORD_MANAGER_CORE_COMMON_REMOTE_ACTOR_REMOTE_ACTOR_CREDENTIAL_SHARING_POLICY_H_
+ 
+ #include <array>
++#include <cstddef>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ 
+ namespace url {
+ class Origin;
+@@ -46,6 +48,24 @@
+ // Returns true if remote actor credential sharing is allowed for `origin`.
+ bool IsRemoteActorCredentialSharingAllowedForOrigin(const url::Origin& origin);
+ 
++// Inclusive length limits for `SaveAgentPassword()` arguments.
++inline constexpr size_t kMaxSaveAgentPasswordIdentifierLength = 255;
++inline constexpr size_t kMaxSaveAgentPasswordCredentialFieldLength = 1024;
++
++// Validates bounds, target flags, and character restrictions (printable ASCII
++// for `gaia_id`/`domain`/`task_id`; no embedded NUL for `username`/`password`)
++// for `SaveAgentPassword()` arguments. Shared between the renderer JS binding
++// (which rejects with a `TypeError`) and the browser Mojo receiver (which
++// reports a bad message) so both layers enforce identical limits.
++bool AreSaveAgentPasswordArgumentsValid(
++    std::string_view gaia_id,
++    std::string_view domain,
++    std::u16string_view username,
++    std::u16string_view password,
++    bool save_to_passbox,
++    bool save_to_gpm,
++    std::optional<std::string_view> task_id);
++
+ }  // namespace password_manager
+ 
+ #endif  // COMPONENTS_PASSWORD_MANAGER_CORE_COMMON_REMOTE_ACTOR_REMOTE_ACTOR_CREDENTIAL_SHARING_POLICY_H_
 diff --git a/components/password_manager/core/common/remote_actor/remote_actor_features.cc b/components/password_manager/core/common/remote_actor/remote_actor_features.cc
 index 8c9ae15..d96f1c5 100644
 --- a/components/password_manager/core/common/remote_actor/remote_actor_features.cc
@@ -666,6 +1654,34 @@ index fcdaea54..afd354be 100644
    }
  }
  
+diff --git a/content/browser/media/media_devices_util.cc b/content/browser/media/media_devices_util.cc
+index f087f32..8576650 100644
+--- a/content/browser/media/media_devices_util.cc
++++ b/content/browser/media/media_devices_util.cc
+@@ -31,6 +31,7 @@
+ #include "media/base/media_switches.h"
+ #include "media/capture/video/video_capture_device_descriptor.h"
+ #include "net/cookies/site_for_cookies.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "url/origin.h"
+ 
+ namespace content {
+@@ -152,9 +153,14 @@
+   WebContents* web_contents = WebContents::FromRenderFrameHost(frame_host);
+   bool is_background = web_contents && web_contents->IsNeverComposited();
+   std::string frame_salt = frame_host->GetMediaDeviceIDSaltBase();
++  // Copy the storage key instead of passing `frame_host->GetStorageKey()`
++  // directly: the embedder's `GetMediaDeviceIDSalt()` may synchronously
++  // dispatch UI/observer notifications (e.g., for site data access) that
++  // destroy `frame_host`, invalidating a reference into `frame_host`.
++  blink::StorageKey storage_key = frame_host->GetStorageKey();
+ 
+   GetContentClient()->browser()->GetMediaDeviceIDSalt(
+-      frame_host, site_for_cookies, frame_host->GetStorageKey(),
++      frame_host, site_for_cookies, storage_key,
+       base::BindOnce(&GotSalt, std::move(frame_salt), std::move(origin),
+                      has_focus, is_background, std::move(source_id),
+                      std::move(callback)));
 diff --git a/content/browser/preloading/prerender/prerender_final_status.h b/content/browser/preloading/prerender/prerender_final_status.h
 index f66e64d8..d0ba248c 100644
 --- a/content/browser/preloading/prerender/prerender_final_status.h
@@ -1459,6 +2475,55 @@ index 1450048..43d687b 100644
    if (CanBreakAfterLast(*item_results)) {
      state_ = LineBreakState::kTrailing;
      return;
+diff --git a/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc b/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
+index 92f15e6..2c6a06b9 100644
+--- a/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
++++ b/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
+@@ -439,7 +439,7 @@
+     Element& element,
+     const blink::ViewTransitionToken& transition_token)
+     : document_(element.GetDocument()),
+-      element_(element),
++      element_(element.IsDocumentElement() ? nullptr : &element),
+       transition_token_(transition_token),
+       device_pixel_ratio_(DevicePixelRatioFromDocument(element.GetDocument())) {
+ }
+@@ -903,10 +903,11 @@
+   // There are several discrepancies between the element hierarchy and
+   // layout hierarchy that need to be taken into account to ensure that we
+   // properly scan the correct range.
++  const Element* scope_element = OriginatingElement();
+   Node* root_node = root_object.GetNode();
+   while (node != root_node) {
+     if (Element* element = DynamicTo<Element>(node)) {
+-      if (element != element_ &&
++      if (element != scope_element &&
+           element->GetComputedStyle()->ViewTransitionScope() ==
+               EViewTransitionScope::kAll) {
+         return true;
+@@ -2265,17 +2266,14 @@
+ }
+ 
+ void ViewTransitionStyleTracker::InvalidateStyleAndCompositing() {
+-  auto* originating_element = OriginatingElement();
+-  if (!originating_element) {
+-    return;
+-  }
+-
+   // This is needed even if the pseudo-element tree isn't generated, since it
+   // ensures that the lifecycle reruns to apply the paint property updates
+   // below (e.g. if the root is the only participant).
+-  originating_element->SetNeedsStyleRecalc(
+-      kLocalStyleChange, StyleChangeReasonForTracing::Create(
+-                             style_change_reason::kViewTransition));
++  if (auto* originating_element = OriginatingElement()) {
++    originating_element->SetNeedsStyleRecalc(
++        kLocalStyleChange, StyleChangeReasonForTracing::Create(
++                               style_change_reason::kViewTransition));
++  }
+ 
+   InvalidatePseudoStyle();
+ 
 diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
 index 1ef6344..2af3021 100644
 --- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
@@ -2647,6 +3712,29 @@ index 03e1d6d..8aefcca 100644
        // Prevents PositionLeadingFloats from positioning floats inside ruby
        // columns, and verifies leading float item indices match in
        // LineBreaker::HandleFloat. https://crbug.com/589800513
+diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+index 089190a..5ebcf35 100644
+--- a/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.cpp
++++ b/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.cpp
+@@ -7339,6 +7339,18 @@
+                                       ? renderer->getImageMemoryBarrierData(newAccess).dstStageMask
+                                       : 0;
+     mCurrentAccess              = newAccess;
++
++    // This function is called in situations where ANGLE has to override its previous tracking of
++    // the image access, in some cases because it was accessed outside of ANGLE.  Update
++    // content-defined tracking, assuming external accesses have defined the contents.
++    if (newAccess == ImageAccess::Undefined)
++    {
++        setEntireContentUndefined();
++    }
++    else
++    {
++        setEntireContentDefined();
++    }
+ }
+ 
+ VkImageLayout ImageHelper::getCurrentLayout(Renderer *renderer) const
 diff --git a/v8/include/v8-version.h b/v8/include/v8-version.h
 index b573538..474b4e7 100644
 --- a/v8/include/v8-version.h
