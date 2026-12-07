@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.79 tag, up to #2604 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.79 tag, up to #2606 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -221,9 +221,8 @@ KEYWORDS="~amd64 ~arm64"
 # page context eligibility (crbug 590094780; merged to 160), the tab picker's recent tab label
 # (crbug 591951430; merged to 160), the queued OpenUrlAsync() navigations owned by the tab (merged
 # to 160), InputStateModel's duplicated notify and rebuild calls (crbugs 591866023 and 587465818;
-# merged to 160), contextual tasks' tab context lost on title mismatches (crbug 586546098; merged
-# to 160), and fetch's json() and failed loads touching the JS heap in a frozen context (crbugs
-# 593677569, 589392172; merged to 160).
+# merged to 160), and contextual tasks' tab context lost on title mismatches (crbug 586546098;
+# merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -256,7 +255,6 @@ CHROMIUM_FIXES=(
 	chromium-159-searchbox-open-url-async-owned-by-tab.patch
 	chromium-159-input-state-model-dedupe-notify.patch
 	chromium-159-contextual-tab-context-title-mismatch.patch
-	chromium-159-fetch-body-frozen-context-js-heap.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
