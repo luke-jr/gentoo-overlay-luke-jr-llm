@@ -1,10 +1,10 @@
 Chromium 159.0.8154.78 + the later changes of its release branch, up to
-317c0dd8a593147ab1bbfb134c09eb071c1951db (refs/branch-heads/8154@{#2601}), for the
+f5678432e96c8d7312d253694ea1cb788d7f4127 (refs/branch-heads/8154@{#2602}), for the
 159.0.8154.78 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.78.patch). The newest change it carries is
-8154@{#2601}.
+8154@{#2602}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.78..317c0dd8a593 (no
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.78..f5678432e96c (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.78
 tree's files): left out are files not in the release tarball,
@@ -16,9 +16,10 @@ the DEPS files and the stamp files stay at 159.0.8154.78.
 Commits contributing to it (oldest first):
   6d6aa59c08f5 [M159] CacheStorage: invalidate blobs on in-place side data writes (8154@{#2600})
   317c0dd8a593 [M159] performance_manager: Handle opaque-origin dedicated workers in WebMemoryAggregator (8154@{#2601})
+  f5678432e96c [M159] Workers: Guard DedicatedWorkerHost binders before script load (8154@{#2602})
 
 Checked: applies to the 159.0.8154.78 tree; every patched file is byte-identical to its
-version at 317c0dd8a593.
+version at f5678432e96c.
 
 Apply with git apply.
 
@@ -362,3 +363,275 @@ index aba311c..939b915 100644
    void EraseDiskCacheBlobEntry(DiskCacheBlobEntry* blob_entry);
  
   protected:
+diff --git a/content/browser/worker_host/dedicated_worker_host.cc b/content/browser/worker_host/dedicated_worker_host.cc
+index f6645cc..68ad7464 100644
+--- a/content/browser/worker_host/dedicated_worker_host.cc
++++ b/content/browser/worker_host/dedicated_worker_host.cc
+@@ -7,13 +7,17 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ #include <variant>
+ 
++#include "base/check.h"
+ #include "base/command_line.h"
++#include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/safety_checks.h"
++#include "base/strings/strcat.h"
+ #include "build/build_config.h"
+ #include "content/browser/blob_storage/chrome_blob_storage_context.h"
+ #include "content/browser/broadcast_channel/broadcast_channel_provider.h"
+@@ -54,6 +58,7 @@
+ #include "content/public/common/child_process_id_util.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_switches.h"
++#include "mojo/public/cpp/bindings/message.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ #include "mojo/public/cpp/system/message_pipe.h"
+ #include "net/base/isolation_info.h"
+@@ -76,6 +81,7 @@
+ #include "third_party/blink/public/mojom/devtools/console_message.mojom.h"
+ #include "third_party/blink/public/mojom/loader/fetch_client_settings_object.mojom.h"
+ #include "third_party/blink/public/mojom/script_source_location.mojom.h"
++#include "third_party/blink/public/mojom/worker/dedicated_worker_host_factory.mojom.h"
+ #include "third_party/perfetto/include/perfetto/tracing/track.h"
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+@@ -453,6 +459,44 @@
+   broker_receiver_.ReportBadMessage(error + " for the dedicated worker scope");
+ }
+ 
++DedicatedWorkerHost::DedicatedWorkerInterfaceBroker::
++    DedicatedWorkerInterfaceBroker(DedicatedWorkerHost& host)
++    : host_(host), impl_(&host) {}
++
++DedicatedWorkerHost::DedicatedWorkerInterfaceBroker::
++    ~DedicatedWorkerInterfaceBroker() = default;
++
++void DedicatedWorkerHost::DedicatedWorkerInterfaceBroker::GetInterface(
++    mojo::GenericPendingReceiver receiver) {
++  CHECK(receiver.interface_name().has_value());
++  const std::string& interface_name = *receiver.interface_name();
++  const bool bypass_killswitch =
++      interface_name == blink::mojom::DedicatedWorkerHostFactory::Name_;
++  if (!host_->VerifyScriptLoadStarted(interface_name, bypass_killswitch)) {
++    return;
++  }
++  impl_.GetInterface(std::move(receiver));
++}
++
++bool DedicatedWorkerHost::VerifyScriptLoadStarted(
++    std::string_view interface_name,
++    bool bypass_killswitch) {
++  CHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (script_load_started_) {
++    return true;
++  }
++  if (!bypass_killswitch &&
++      !base::FeatureList::IsEnabled(
++          features::kVerifyScriptLoadStartedForDedicatedWorkerBinders)) {
++    return true;
++  }
++  if (broker_receiver_.is_bound() && mojo::IsInMessageDispatch()) {
++    broker_receiver_.ReportBadMessage(
++        base::StrCat({interface_name, " called before script load started"}));
++  }
++  return false;
++}
++
+ void DedicatedWorkerHost::DidStartScriptLoad(
+     std::optional<WorkerScriptFetcherResult> result) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+@@ -694,6 +738,7 @@
+                 ukm::kInvalidSourceId);
+   }
+ 
++  script_load_started_ = true;
+   client_->OnScriptLoadStarted(
+       std::move(container_info), std::move(result->main_script_load_params),
+       std::move(result->subresource_loader_factories),
+@@ -1019,16 +1064,6 @@
+ void DedicatedWorkerHost::CreateNestedDedicatedWorker(
+     mojo::PendingReceiver<blink::mojom::DedicatedWorkerHostFactory> receiver) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+-  if (!policy_container_host_) {
+-    // A non-compromised worker will always set its `policy_container_host_` in
+-    // DidStartScriptLoad before it starts executing its script, and therefore
+-    // will never create a nested worker without first setting
+-    // `policy_container_host_`.
+-    broker_receiver_.ReportBadMessage(
+-        "CreateNestedDedicatedWorker called before policy_container_host_ was "
+-        "set");
+-    return;
+-  }
+   RenderFrameHost* ancestor_render_frame_host =
+       ancestor_document_.AsRenderFrameHostIfValid();
+   if (!ancestor_render_frame_host) {
+diff --git a/content/browser/worker_host/dedicated_worker_host.h b/content/browser/worker_host/dedicated_worker_host.h
+index 8708b67..db3564c1 100644
+--- a/content/browser/worker_host/dedicated_worker_host.h
++++ b/content/browser/worker_host/dedicated_worker_host.h
+@@ -7,8 +7,10 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <string_view>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/raw_ref.h"
+ #include "base/scoped_observation.h"
+ #include "base/supports_user_data.h"
+ #include "build/build_config.h"
+@@ -25,6 +27,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/render_process_host_observer.h"
+ #include "content/public/browser/weak_document_ptr.h"
++#include "mojo/public/cpp/bindings/generic_pending_receiver.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+@@ -41,6 +44,7 @@
+ #include "third_party/blink/public/common/tokens/tokens.h"
+ #include "third_party/blink/public/mojom/blob/blob_url_store.mojom-forward.h"
+ #include "third_party/blink/public/mojom/broadcastchannel/broadcast_channel.mojom.h"
++#include "third_party/blink/public/mojom/browser_interface_broker.mojom.h"
+ #include "third_party/blink/public/mojom/frame/back_forward_cache_controller.mojom.h"
+ #include "third_party/blink/public/mojom/hid/hid.mojom-forward.h"
+ #include "third_party/blink/public/mojom/idle/idle_manager.mojom-forward.h"
+@@ -219,6 +223,12 @@
+ 
+   void ReportNoBinderForInterface(const std::string& error);
+ 
++  // Marks script load as started for unit tests that construct
++  // `DedicatedWorkerHost` directly without running `DidStartScriptLoad()`;
++  // `policy_container_host_` and `worker_client_security_state_` remain
++  // unpopulated.
++  void MarkScriptLoadStartedForTesting() { script_load_started_ = true; }
++
+   const net::NetworkIsolationKey& GetNetworkIsolationKey() const {
+     return isolation_info_.network_isolation_key();
+   }
+@@ -303,6 +313,31 @@
+  private:
+   friend class DedicatedWorkerServiceImplTest;
+ 
++  // BrowserInterfaceBroker wrapper that gates all interface binding requests on
++  // `VerifyScriptLoadStarted()` before delegating to
++  // `BrowserInterfaceBrokerImpl`.
++  class DedicatedWorkerInterfaceBroker final
++      : public blink::mojom::BrowserInterfaceBroker {
++   public:
++    explicit DedicatedWorkerInterfaceBroker(DedicatedWorkerHost& host);
++    ~DedicatedWorkerInterfaceBroker() override;
++
++    void GetInterface(mojo::GenericPendingReceiver receiver) override;
++
++   private:
++    const raw_ref<DedicatedWorkerHost> host_;
++    BrowserInterfaceBrokerImpl<DedicatedWorkerHost, const url::Origin&> impl_;
++  };
++
++  // Verifies that `DidStartScriptLoad()` has succeeded before binding
++  // worker-scoped interfaces over `BrowserInterfaceBroker`. Returns true when
++  // `script_load_started_` is true, or when `bypass_killswitch` is false and
++  // `features::kVerifyScriptLoadStartedForDedicatedWorkerBinders` is disabled.
++  // Otherwise returns false, reporting a bad Mojo message when
++  // `broker_receiver_.is_bound()` and `mojo::IsInMessageDispatch()`.
++  bool VerifyScriptLoadStarted(std::string_view interface_name,
++                               bool bypass_killswitch);
++
+   // RenderProcessHostObserver:
+   void RenderProcessExited(RenderProcessHost* render_process_host,
+                            const ChildProcessTerminationInfo& info) override;
+@@ -442,8 +477,7 @@
+   // The interfaces that can be requested from this broker are defined in the
+   // content/browser/browser_interface_binders.cc file, in the functions which
+   // take a `DedicatedWorkerHost*` parameter.
+-  BrowserInterfaceBrokerImpl<DedicatedWorkerHost, const url::Origin&> broker_{
+-      this};
++  DedicatedWorkerInterfaceBroker broker_{*this};
+   mojo::Receiver<blink::mojom::BrowserInterfaceBroker> broker_receiver_{
+       &broker_};
+   mojo::Receiver<blink::mojom::DedicatedWorkerHost> host_receiver_;
+@@ -453,6 +487,11 @@
+   // Indicates if subresource loaders of this worker support file URLs.
+   bool file_url_support_ = false;
+ 
++  // Set to true once `DidStartScriptLoad()` has passed all checks (including
++  // `CheckCOEP()`) and is ready to notify the renderer via
++  // `OnScriptLoadStarted()`.
++  bool script_load_started_ = false;
++
+   // For observing Network Service connection errors only.
+   mojo::Remote<network::mojom::URLLoaderFactory>
+       network_service_connection_error_handler_holder_;
+diff --git a/content/common/features.cc b/content/common/features.cc
+index 83435070..b88c1b7 100644
+--- a/content/common/features.cc
++++ b/content/common/features.cc
+@@ -943,6 +943,11 @@
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ #endif  // BUILDFLAG(IS_MAC)
+ 
++// Gates DedicatedWorker BrowserInterfaceBroker binders until script load starts
++// (killswitch for crbug.com/585386594).
++BASE_FEATURE(kVerifyScriptLoadStartedForDedicatedWorkerBinders,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // Pre-warm up the network process on browser startup.
+ #if BUILDFLAG(IS_ANDROID)
+ BASE_FEATURE(kWarmUpNetworkProcess, base::FEATURE_DISABLED_BY_DEFAULT);
+diff --git a/content/common/features.h b/content/common/features.h
+index 550e4a5..9994506 100644
+--- a/content/common/features.h
++++ b/content/common/features.h
+@@ -279,6 +279,8 @@
+ #if BUILDFLAG(IS_MAC)
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kValidateNetworkServiceProcessIdentity);
+ #endif
++CONTENT_EXPORT BASE_DECLARE_FEATURE(
++    kVerifyScriptLoadStartedForDedicatedWorkerBinders);
+ #if BUILDFLAG(IS_ANDROID)
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kWarmUpNetworkProcess);
+ #endif
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
+index c909893..1ef6344 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
+@@ -289,21 +289,24 @@
+   // then set worker global scope's cross-origin isolated capability to false."
+   if (response_url.ProtocolIsData()) {
+     cross_origin_isolated_capability_ = false;
++  }
+ 
++  // Clear isolated-context capabilities and DirectSockets access whenever the
++  // worker is loaded from a data: URL (even if DataUrlWorkerOpaqueOrigin or
++  // DataUrlInWebWorkerOpaqueOriginEnabled is disabled) or has an opaque origin
++  // (e.g., CSP-sandboxed or nested opaque-origin workers).
++  const bool is_opaque_origin = GetSecurityOrigin()->IsOpaque();
++  if (response_url.ProtocolIsData() || is_opaque_origin) {
+     // TODO(mkwst): This needs a spec.
+     is_isolated_context_ = false;
+-
+     GetRuntimeFeatureStateOverrideContext()->SetDirectSocketsForceDisabled();
+   }
+ 
+-  // Clear inherited Storage Access API status and isolated-context capabilities
+-  // when the worker has an opaque origin (e.g. from CSP `sandbox` without
+-  // `allow-same-origin`).
+-  if (base::FeatureList::IsEnabled(features::kCSPSandboxedWorkerOpaqueOrigin) &&
+-      GetSecurityOrigin()->IsOpaque()) {
++  // Clear inherited Storage Access API status when the worker has an opaque
++  // origin (e.g. from CSP `sandbox` without `allow-same-origin`).
++  if (is_opaque_origin &&
++      base::FeatureList::IsEnabled(features::kCSPSandboxedWorkerOpaqueOrigin)) {
+     storage_access_api_status_ = net::StorageAccessApiStatus::kNone;
+-    is_isolated_context_ = false;
+-    GetRuntimeFeatureStateOverrideContext()->SetDirectSocketsForceDisabled();
+   }
+ 
+   // This should be called after OriginTrialContext::AddTokens() to install
