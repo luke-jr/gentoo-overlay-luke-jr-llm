@@ -1,17 +1,25 @@
-Carried fix for restricted crbug 590795360 "Bound worker pending error event
-IDs to avoid sentinel keys": WorkerGlobalScope kept pending ErrorEvents in a
-HeapHashMap keyed by an unchecked 32-bit counter, which could wrap to 0 or -1,
-the hash table's empty and deleted sentinel keys; an entry under a sentinel
-key is skipped by Oilpan's tracing and breaks the later lookup (Blink
-workers, renderer). The pending events move to DedicatedWorkerGlobalScope,
-with bounded IDs.
+Chromium 159.0.8154.79 + the later changes of its release branch, up to
+a11caf06927ad210bdd4cd609c98d0ced4efc12c (refs/branch-heads/8154@{#2604}), for the
+159.0.8154.79 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
+chromium-159.0.8154.58-to-159.0.8154.79.patch). The newest change it carries is
+8154@{#2604}.
 
-From main ccef545a05547db92ea916f5f89f9d97a5843311 (refs/heads/main@{#1759749},
-after 159's branch point), merged to 160 as e23cf27cb5b0
-(refs/branch-heads/8195@{#286}); 159's cherry-pick (Gerrit change 8885578) is
-pending, with the same changes and no conflicts. Without its test changes
-(dedicated_worker_test.{cc,h}); applies to 159's files at 8154@{#2534}
-cleanly. Drop this patch once 159's branch has the fix.
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..a11caf06927a (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.79
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 159.0.8154.79 tag are not tags yet),
+the DEPS files and the stamp files stay at 159.0.8154.79.
+
+Commits contributing to it (oldest first):
+  a11caf06927a [M159] Bound worker pending error event IDs to avoid sentinel keys (8154@{#2604})
+
+Checked: applies to the 159.0.8154.79 tree; every patched file is byte-identical to its
+version at a11caf06927a.
+
+Apply with git apply.
 
 diff --git a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
 index b49336b0..0c79e8c 100644
@@ -38,7 +46,7 @@ index c833ef33..33052f4 100644
    void DidFailToFetchClassicScript();
    void DidFailToFetchModuleScript();
 diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
-index c909893..ff1d6b3c 100644
+index 1ef6344..2af3021 100644
 --- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
 +++ b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
 @@ -30,8 +30,10 @@
@@ -68,7 +76,7 @@ index c909893..ff1d6b3c 100644
  #include "third_party/perfetto/include/perfetto/tracing/track.h"
  
  namespace blink {
-@@ -470,6 +474,50 @@
+@@ -473,6 +477,50 @@
    animation_frame_provider_->CancelCallback(id);
  }
  
@@ -119,7 +127,7 @@ index c909893..ff1d6b3c 100644
  DedicatedWorkerObjectProxy& DedicatedWorkerGlobalScope::WorkerObjectProxy()
      const {
    return static_cast<DedicatedWorkerThread*>(GetThread())->WorkerObjectProxy();
-@@ -493,6 +541,7 @@
+@@ -496,6 +544,7 @@
    visitor->Trace(dedicated_worker_host_);
    visitor->Trace(back_forward_cache_controller_host_);
    visitor->Trace(animation_frame_provider_);
@@ -338,6 +346,48 @@ index 970855f2..8d68d1ca 100644
    void DidFailToFetchClassicScript() final;
    void DidFailToFetchModuleScript() final;
    void DidEvaluateTopLevelScript(
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_test.h b/third_party/blink/renderer/core/workers/dedicated_worker_test.h
+index 3a283dc..1ccaecce 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_test.h
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_test.h
+@@ -5,15 +5,19 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_TEST_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_DEDICATED_WORKER_TEST_H_
+ 
++#include <cstdint>
++
+ #include "third_party/blink/renderer/core/messaging/blink_transferable_message.h"
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
+ #include "third_party/blink/renderer/core/workers/global_scope_creation_params.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
++#include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+ 
+ namespace blink {
+ 
+ class DedicatedWorker;
++class DedicatedWorkerGlobalScope;
+ class DedicatedWorkerThreadForTest;
+ class DedicatedWorkerMessagingProxyForTest;
+ 
+@@ -37,6 +41,17 @@
+ 
+   void RunOnWorkerThread(CrossThreadOnceFunction<void(ExecutionContext*)> task);
+ 
++  static void SetLastPendingErrorEventId(
++      DedicatedWorkerGlobalScope* global_scope,
++      uint64_t id);
++  static uint64_t GetLastPendingErrorEventId(
++      const DedicatedWorkerGlobalScope* global_scope);
++  static bool HasPendingErrorEvent(
++      const DedicatedWorkerGlobalScope* global_scope,
++      uint64_t id);
++  static wtf_size_t PendingErrorEventCount(
++      const DedicatedWorkerGlobalScope* global_scope);
++
+  protected:
+   Event* CreateAndDispatchEvent(
+       base::OnceCallback<void(BlinkTransferableMessage)> post_event_callback);
 diff --git a/third_party/blink/renderer/core/workers/shared_worker_global_scope.cc b/third_party/blink/renderer/core/workers/shared_worker_global_scope.cc
 index 0600b35..09ade7a15 100644
 --- a/third_party/blink/renderer/core/workers/shared_worker_global_scope.cc
