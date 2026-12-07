@@ -1,21 +1,25 @@
-Carried fix for restricted crbugs 592897928 and 585386594 "Workers: Guard
-DedicatedWorkerHost binders before script load": a dedicated worker's
-BrowserInterfaceBroker bound Mojo interfaces before the worker's script load
-had started, so a renderer could request browser-side interfaces for a worker
-whose origin and policies weren't settled yet (browser process,
-renderer-reachable). The broker is now wrapped in
-DedicatedWorkerInterfaceBroker, which checks
-DedicatedWorkerHost::VerifyScriptLoadStarted() first (always for
-DedicatedWorkerHostFactory, for the other binders behind
-kVerifyScriptLoadStartedForDedicatedWorkerBinders, enabled by default).
-DedicatedWorkerGlobalScope::Initialize() also clears the isolated-context
-capability and DirectSockets for data: URLs and opaque origins.
+Chromium 160.0.8195.17 + the later changes of its release branch, up to
+f943ae02ecf83e04a0b913ffe34ce3ad4f8ff20f (refs/branch-heads/8195@{#665}), for the
+160.0.8195.17 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#664}.
 
-From main 2aaf64039eb330a04987b74900dd8ff9a48276ad (refs/heads/main@{#1759802},
-after 160's branch point), merged to 159 as f5678432e96c
-(refs/branch-heads/8154@{#2602}); 160's cherry-pick (Gerrit change 8899346) is
-pending, with the same changes. Without its tests; applies to 160's files at
-8195@{#657} cleanly. Drop this patch once 160's branch has the fix.
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..f943ae02ecf8 (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.17
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 160.0.8195.17 tag are not tags yet),
+the DEPS files and the stamp files stay at 160.0.8195.17.
+
+Commits contributing to it (oldest first):
+  ec8169708636 [M160] Workers: Guard DedicatedWorkerHost binders before script load (8195@{#662})
+  a038e4c0b3d3 [M160] Don't touch the JS heap when a response body finishes loading (8195@{#664})
+
+Checked: applies to the 160.0.8195.17 tree; every patched file is byte-identical to its
+version at f943ae02ecf8.
+
+Apply with git apply.
 
 diff --git a/content/browser/worker_host/dedicated_worker_host.cc b/content/browser/worker_host/dedicated_worker_host.cc
 index 7916036..c0311ab 100644
@@ -253,6 +257,81 @@ index feba1fb..c8efe75 100644
  #if BUILDFLAG(IS_ANDROID)
  CONTENT_EXPORT BASE_DECLARE_FEATURE(kWarmUpNetworkProcess);
  #endif
+diff --git a/third_party/blink/renderer/core/fetch/body.cc b/third_party/blink/renderer/core/fetch/body.cc
+index 6317af7..1ea366c 100644
+--- a/third_party/blink/renderer/core/fetch/body.cc
++++ b/third_party/blink/renderer/core/fetch/body.cc
+@@ -50,12 +50,9 @@
+ 
+   ScriptPromiseResolverBase* Resolver() { return resolver_.Get(); }
+   void DidFetchDataLoadFailed() override {
+-    ScriptState* state = resolver_->GetScriptState();
+-    if (state->ContextIsValid()) {
+-      ScriptState::Scope scope(state);
+-      resolver_->Reject(V8ThrowException::CreateTypeError(
+-          Resolver()->GetScriptState()->GetIsolate(), "Failed to fetch"));
+-    }
++    // Creating the error touches the JS heap. See RunLater().
++    RunLater(
++        BindOnce(&BodyConsumerBase::RejectWithTypeError, WrapPersistent(this)));
+   }
+ 
+   void Abort(ScriptValue reason) override {
+@@ -79,12 +76,29 @@
+                                     WrapPersistent(this), object));
+   }
+ 
++  // Runs `task` in a task on the networking task runner, which is paused or
++  // frozen with the context. The body may finish loading while the context is
++  // frozen (e.g. in back/forward cache), and nothing must touch the JS heap
++  // then.
++  void RunLater(base::OnceClosure task) {
++    task_runner_->PostTask(FROM_HERE, std::move(task));
++  }
++
+   void Trace(Visitor* visitor) const override {
+     visitor->Trace(resolver_);
+     FetchDataLoader::Client::Trace(visitor);
+   }
+ 
+  private:
++  void RejectWithTypeError() {
++    ScriptState* state = resolver_->GetScriptState();
++    if (state->ContextIsValid()) {
++      ScriptState::Scope scope(state);
++      resolver_->Reject(V8ThrowException::CreateTypeError(
++          Resolver()->GetScriptState()->GetIsolate(), "Failed to fetch"));
++    }
++  }
++
+   template <typename T>
+   struct IsNotShared {
+     static constexpr bool value = false;
+@@ -187,6 +201,13 @@
+   using ResolveType = IDLAny;
+ 
+   void DidFetchDataLoadedString(const String& string) override {
++    // Parsing creates JS objects. See RunLater().
++    RunLater(BindOnce(&BodyJsonConsumer::ParseAndResolve, WrapPersistent(this),
++                      string));
++  }
++
++ private:
++  void ParseAndResolve(const String& string) {
+     if (!Resolver()->GetExecutionContext() ||
+         Resolver()->GetExecutionContext()->IsContextDestroyed())
+       return;
+@@ -199,8 +220,8 @@
+       Resolver()->Reject(try_catch.Exception());
+       return;
+     }
+-    ResolveLater<ResolveType>(
+-        WrapPersistent(WrapDisallowNew(ScriptValue(isolate, parsed))));
++    Resolver()->DowncastTo<ResolveType>()->Resolve(
++        ScriptValue(isolate, parsed));
+   }
+ };
+ 
 diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
 index f85e652..6d14a7ca 100644
 --- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc

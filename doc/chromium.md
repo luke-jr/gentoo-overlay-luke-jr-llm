@@ -339,10 +339,10 @@ OpenXR's with `USE=-openxr`, XNNPACK's RISC-V kernels).
 
 ## 160
 
-`160.0.8195.16_p640_pre` is 160's Beta build: the 160.0.8195.16 tag (the branch's newest,
-8195@{#569}) plus the branch up to 8195@{#640} (`files/chromium-160.0.8195.16-branch-fixes.patch`) of 160's release branch (`refs/branch-heads/8195`, cut 2026-12-01; Linux Dev moves to it),
+`160.0.8195.17_p664_pre` is 160's Beta build: the 160.0.8195.17 tag (the branch's newest,
+8195@{#652}) plus the branch up to 8195@{#664} (`files/chromium-160.0.8195.17-branch-fixes.patch`) of 160's release branch (`refs/branch-heads/8195`, cut 2026-12-01; Linux Dev moves to it),
 from Google's lite tarball of 160.0.8195.11 (the newest 160 tarball; the Linux Beta is 160.0.8195.7) plus
-`files/chromium-160.0.8195.11-to-160.0.8195.16.patch`:
+`files/chromium-160.0.8195.11-to-160.0.8195.17.patch`:
 `SLOT="beta/fixes"` since 160.0.8195.7 became the Linux Beta (2026-12-02; `unstable/fixes` before), no
 keywords. Before the branch point the port followed
 Google's Linux Canary (160.0.8191.0, 2026-11-29, `SLOT="canary"`), which had replaced 160.0.8171.0
