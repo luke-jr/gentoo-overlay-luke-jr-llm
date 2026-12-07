@@ -1,9 +1,9 @@
 Chromium 160.0.8195.17 + the later changes of its release branch, up to
-5fee47840e19fd91a867f11a945391675b17c27d (refs/branch-heads/8195@{#748}), for the
+aabc9bfb5621c4c8ae16184c5df8d0f7ea149987 (refs/branch-heads/8195@{#756}), for the
 160.0.8195.17 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
-chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#748}.
+chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#756}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..5fee47840e19 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..aabc9bfb5621 and the
 dependencies whose DEPS revision changed: ANGLE 13e18177627e..fa492ecc750f (under
 third_party/angle/), V8 78d78b521506..01c711b58b41 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.17
@@ -56,6 +56,11 @@ Commits contributing to it (oldest first):
   81ecfa35744b [160] [iOS][VoiceSearch] Tag Phase 1 voice searches with inm=vs (8195@{#745})
   97eb822205c7 [M160] [Indigo] Show a toast when Web & App Activity is off (8195@{#746})
   5fee47840e19 [M160] Fullscreen: hide popovers after adding element to top layer (8195@{#748})
+  d32ea926f7dd [M160] [ContextualTasks] Extract shared GetContextLibraryTabs helper (8195@{#749})
+  8bbf03d16445 [M160] Share removal logic between RemoveChild() and ParserRemoveChild() (8195@{#751})
+  5a352807423c [M160] [Signin] Record account switch sign-in/sign-out metrics during batch (8195@{#754})
+  e75e54249bb0 [M160] [loomnibox] Guard unbounded menu races and polish open/close UX (8195@{#755})
+  aabc9bfb5621 [M160] [frame] Prevent mutating `LocalFrameView::plugins_` while iterating (8195@{#756})
 Dependency commits of those rolls that touch kept files:
   fa492ecc750f [M160] Vulkan: Fix VkImage acquire losing contents (ANGLE: src/libANGLE/renderer/vulkan/vk_helpers.cpp)
   ab903f8f8033 [M160] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
@@ -70,7 +75,7 @@ Dependency commits of those rolls that touch kept files:
   01c711b58b41 Version 16.0.141.12 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.17 tree; every patched file is byte-identical to its
-version at 5fee47840e19 (or ANGLE's fa492ecc750f) (or V8's 01c711b58b41).
+version at aabc9bfb5621 (or ANGLE's fa492ecc750f) (or V8's 01c711b58b41).
 
 Apply with git apply.
 
@@ -183,6 +188,347 @@ index deeeffc6..3e90c02a 100644
                          base::BindOnce(std::move(callback), allowed));
  }
  
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+index 50226c3..c5988b2 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+@@ -7,8 +7,6 @@
+ #include <algorithm>
+ #include <iterator>
+ #include <optional>
+-#include <ranges>
+-#include <set>
+ #include <utility>
+ #include <vector>
+ 
+@@ -89,10 +87,10 @@
+ #endif
+ 
+ searchbox::mojom::TabInfoPtr CreateMojomTab(
+-    const contextual_search::TabInfo& tab,
+-    int32_t tab_handle_id) {
++    const contextual_tasks::ContextualTasksWebContentsUserData::
++        ContextLibraryTab& tab) {
+   auto mojom_tab = searchbox::mojom::TabInfo::New();
+-  mojom_tab->tab_id = tab_handle_id;
++  mojom_tab->tab_id = tab.tab_handle_id;
+   mojom_tab->title = tab.title;
+   mojom_tab->url = tab.url;
+   return mojom_tab;
+@@ -921,82 +919,21 @@
+   smart_tab_sharing_state->visible =
+       user_data && user_data->IsSmartTabSharingEnabled();
+ 
+-  // Combine and deduplicate tabs between restored tabs and attached
+-  // tabs into a single tab list to send to the frontend extension.
+-  // Key tabs by TabHandle ID (used by the frontend) rather than SessionID.
++  // Convert the context library tabs into Mojo structs for the extension page.
+   std::vector<searchbox::mojom::TabInfoPtr> tabs;
+   std::vector<int32_t> submitted_tab_ids;
+ 
+-  if (!smart_tab_sharing_state->active) {
++  if (user_data) {
+     std::vector<base::UnguessableToken> uploaded_tokens;
+     if (subscribed_session_handle_) {
+       uploaded_tokens = subscribed_session_handle_->GetUploadedContextTokens();
+     }
+-    std::set<GURL> seen_urls;
+-    std::set<int32_t> seen_tab_ids;
+-
+-    // Resolve each tab's SessionID to its TabHandle ID via `user_data` (falling
+-    // back to SessionID if no matching open or mapped tab handle exists).
+-    // Frontend uses tab handle ID to identify tabs, while restored tab session
+-    // IDs are persistent between chat sessions.
+-
+-    // Attached tabs are reversed to show the newest tabs first and processed
+-    // before restored tabs so they take precedence during deduplication.
+-    for (const auto& tab : std::views::reverse(state.attached)) {
+-      if (!tab.tab_id.has_value() ||
+-          state.deselected.contains(
+-              SessionID::FromSerializedValue(*tab.tab_id))) {
+-        continue;
++    for (const auto& tab :
++         user_data->GetContextLibraryTabs(state, uploaded_tokens)) {
++      tabs.push_back(CreateMojomTab(tab));
++      if (tab.is_submitted) {
++        submitted_tab_ids.push_back(tab.tab_handle_id);
+       }
+-      const int32_t tab_handler_id =
+-          (user_data ? user_data->ResolveAndRecordTabHandleForSessionTabId(
+-                           *tab.tab_id)
+-                     : std::nullopt)
+-              .value_or(*tab.tab_id);
+-      // Skip duplicate tabs.
+-      if (!seen_tab_ids.insert(tab_handler_id).second) {
+-        continue;
+-      }
+-      // Record the URL so restored duplicates are skipped below. Attached tabs
+-      // are never skipped, even if two share a URL since the user manually
+-      // selected them.
+-      if (tab.url.is_valid()) {
+-        seen_urls.insert(tab.url);
+-      }
+-      tabs.push_back(CreateMojomTab(tab, tab_handler_id));
+-      const bool is_submitted =
+-          !tab.pending_delayed_upload &&
+-          !std::ranges::contains(uploaded_tokens, tab.context_token);
+-      if (is_submitted) {
+-        submitted_tab_ids.push_back(tab_handler_id);
+-      }
+-    }
+-
+-    for (const auto& tab : std::views::reverse(state.restored)) {
+-      // Tab ID is not guaranteed to be present. Verify it exists and skip
+-      // deselected tabs.
+-      if (!tab.tab_id.has_value() ||
+-          state.deselected.contains(
+-              SessionID::FromSerializedValue(*tab.tab_id))) {
+-        continue;
+-      }
+-
+-      const int32_t tab_handler_id =
+-          (user_data ? user_data->ResolveAndRecordTabHandleForSessionTabId(
+-                           *tab.tab_id)
+-                     : std::nullopt)
+-              .value_or(*tab.tab_id);
+-      // Disallow duplicate restored IDs.
+-      if (!seen_tab_ids.insert(tab_handler_id).second) {
+-        continue;
+-      }
+-
+-      // Allow for empty URLs, but not duplicate restored URLs.
+-      if (tab.url.is_valid() && !seen_urls.insert(tab.url).second) {
+-        continue;
+-      }
+-      tabs.push_back(CreateMojomTab(tab, tab_handler_id));
+-      submitted_tab_ids.push_back(tab_handler_id);
+     }
+   }
+ 
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+index 5ed3a1ed..78f8aca 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+@@ -6,17 +6,22 @@
+ 
+ #include <algorithm>
+ #include <iterator>
++#include <ranges>
++#include <string_view>
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
+ #include "base/containers/flat_set.h"
++#include "base/containers/span.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/functional/function_ref.h"
+ #include "base/memory/raw_ref.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
++#include "base/numerics/safe_conversions.h"
+ #include "base/scoped_observation.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -1082,15 +1087,6 @@
+   MaybeFinishPendingSubmit();
+ }
+ 
+-bool ContextualTasksWebContentsUserData::HasContextLibraryTabs() {
+-  if (!subscribed_session_handle_) {
+-    return false;
+-  }
+-  // Attached tabs include both unsubmitted and submitted (persisted) tabs.
+-  const auto& tab_context = subscribed_session_handle_->GetTabContextState();
+-  return !tab_context.attached.empty() || !tab_context.restored.empty();
+-}
+-
+ bool ContextualTasksWebContentsUserData::CanShareTabsForCurrentPage() const {
+   Profile* profile =
+       Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+@@ -1105,7 +1101,7 @@
+   if (!CanShareTabsForCurrentPage()) {
+     return false;
+   }
+-  return HasContextLibraryTabs() || IsSmartTabSharingActive();
++  return IsSmartTabSharingActive() || GetContextLibraryTabCount() > 0;
+ }
+ 
+ void ContextualTasksWebContentsUserData::OnTabContextUploadStarted(
+@@ -2350,6 +2346,36 @@
+   return selected_tabs;
+ }
+ 
++std::vector<ContextualTasksWebContentsUserData::ContextLibraryTab>
++ContextualTasksWebContentsUserData::GetContextLibraryTabs(
++    const contextual_search::TabContextState& state,
++    base::span<const base::UnguessableToken> uploaded_tokens) {
++  std::vector<ContextLibraryTab> tabs;
++  ForEachContextLibraryTab(state, [&](const contextual_search::TabInfo& tab,
++                                      int32_t tab_handle_id, bool is_restored) {
++    const bool is_submitted =
++        is_restored ||
++        (!tab.pending_delayed_upload &&
++         !std::ranges::contains(uploaded_tokens, tab.context_token));
++    tabs.push_back({.tab_handle_id = tab_handle_id,
++                    .title = tab.title,
++                    .url = tab.url,
++                    .is_submitted = is_submitted});
++  });
++  return tabs;
++}
++
++int32_t ContextualTasksWebContentsUserData::GetContextLibraryTabCount() {
++  if (!subscribed_session_handle_) {
++    return 0;
++  }
++  size_t count = 0;
++  ForEachContextLibraryTab(
++      subscribed_session_handle_->GetTabContextState(),
++      [&](const contextual_search::TabInfo&, int32_t, bool) { ++count; });
++  return base::checked_cast<int32_t>(count);
++}
++
+ void ContextualTasksWebContentsUserData::DeleteContext(
+     const base::UnguessableToken& file_token) {
+   if (auto* session_handle = GetOrCreateContextualSessionHandle()) {
+@@ -3577,4 +3603,58 @@
+   return false;
+ }
+ 
++void ContextualTasksWebContentsUserData::ForEachContextLibraryTab(
++    const contextual_search::TabContextState& state,
++    base::FunctionRef<void(const contextual_search::TabInfo&,
++                           int32_t tab_handle_id,
++                           bool is_restored)> callback) {
++  if (!CanShareTabsForCurrentPage() || IsSmartTabSharingActive()) {
++    return;
++  }
++
++  base::flat_set<std::string_view> seen_urls;
++  base::flat_set<int32_t> seen_tab_ids;
++
++  // Attached tabs are reversed to show the newest tabs first and processed
++  // before restored tabs so they take precedence during deduplication.
++  for (const auto& tab : std::views::reverse(state.attached)) {
++    if (!tab.tab_id.has_value() ||
++        state.deselected.contains(
++            SessionID::FromSerializedValue(*tab.tab_id))) {
++      continue;
++    }
++    const int32_t tab_handle_id =
++        ResolveAndRecordTabHandleForSessionTabId(*tab.tab_id)
++            .value_or(*tab.tab_id);
++    if (!seen_tab_ids.insert(tab_handle_id).second) {
++      continue;
++    }
++    // Record the URL so restored duplicates are skipped below. Attached tabs
++    // are never skipped for duplicate URLs because the user selected them.
++    if (tab.url.is_valid()) {
++      seen_urls.insert(tab.url.spec());
++    }
++    callback(tab, tab_handle_id, /*is_restored=*/false);
++  }
++
++  for (const auto& tab : std::views::reverse(state.restored)) {
++    if (!tab.tab_id.has_value() ||
++        state.deselected.contains(
++            SessionID::FromSerializedValue(*tab.tab_id))) {
++      continue;
++    }
++    const int32_t tab_handle_id =
++        ResolveAndRecordTabHandleForSessionTabId(*tab.tab_id)
++            .value_or(*tab.tab_id);
++    if (!seen_tab_ids.insert(tab_handle_id).second) {
++      continue;
++    }
++    // Allow empty URLs, but skip duplicate restored URLs.
++    if (tab.url.is_valid() && !seen_urls.insert(tab.url.spec()).second) {
++      continue;
++    }
++    callback(tab, tab_handle_id, /*is_restored=*/true);
++  }
++}
++
+ }  // namespace contextual_tasks
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+index 83f9b22..ded76288 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+@@ -18,6 +18,7 @@
+ #include "base/containers/flat_set.h"
+ #include "base/containers/span.h"
+ #include "base/functional/callback.h"
++#include "base/functional/function_ref.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+@@ -39,6 +40,7 @@
+ class LensSearchController;
+ 
+ namespace contextual_search {
++struct TabContextState;
+ struct TabInfo;
+ }  // namespace contextual_search
+ 
+@@ -117,6 +119,13 @@
+     ContextState last_sent_context_state = ContextState::kNone;
+   };
+ 
++  struct ContextLibraryTab {
++    int32_t tab_handle_id = 0;
++    std::string title;
++    GURL url;
++    bool is_submitted = false;
++  };
++
+   struct ExtensionFrameInfo {
+     ExtensionFrameInfo();
+     ExtensionFrameInfo(const ExtensionFrameInfo&);
+@@ -284,6 +293,14 @@
+   // pending submission (in `GetUploadedContextTokens()`).
+   std::vector<contextual_search::TabInfo> GetSelectedTabs();
+   std::vector<contextual_search::TabInfo> GetSelectedTabsSnapshot() const;
++  // Returns the deduplicated tabs currently displayed in the context library
++  // (attached tabs newest-first, followed by restored tabs newest-first), or an
++  // empty vector when tab sharing is unavailable or Smart Tab Sharing is
++  // active.
++  std::vector<ContextLibraryTab> GetContextLibraryTabs(
++      const contextual_search::TabContextState& state,
++      base::span<const base::UnguessableToken> uploaded_tokens);
++  int32_t GetContextLibraryTabCount();
+   const base::flat_set<base::UnguessableToken>& pending_context_uploads()
+       const {
+     return pending_context_uploads_;
+@@ -469,11 +486,6 @@
+   // Returns true if both the profile allows sharing tab context and the
+   // current page's server handshake did not disable the `TABS` capability.
+   bool CanShareTabsForCurrentPage() const;
+-  // Returns true if the session has tabs for the context library to show:
+-  // unsubmitted tabs, submitted (persisted) tabs, or tabs restored from the AIM
+-  // thread. Keep in sync with
+-  // `ContextualTasksExtensionHandler::SendTabContextToExtensionPage()`.
+-  bool HasContextLibraryTabs();
+   // Returns true if `CONTEXT_LIBRARY` should be mounted in the AIM input plate
+   // (either because the session has tabs to show or Smart Tab Sharing is
+   // active).
+@@ -482,6 +494,14 @@
+   // in the tab picker, or if the session already has tabs that the tab picker
+   // lists so that they can be deselected.
+   bool HasEligibleTabsForTabPicker() const;
++  // Visits each deduplicated tab displayed in the context library (attached
++  // tabs newest-first, followed by restored tabs newest-first). No-ops when
++  // tab sharing is unavailable or Smart Tab Sharing is active.
++  void ForEachContextLibraryTab(
++      const contextual_search::TabContextState& state,
++      base::FunctionRef<void(const contextual_search::TabInfo&,
++                             int32_t tab_handle_id,
++                             bool is_restored)> callback);
+ 
+   struct ImplicitTab {
+     base::UnguessableToken token;
 diff --git a/chrome/browser/indigo/BUILD.gn b/chrome/browser/indigo/BUILD.gn
 index d55e270..4df09fcb 100644
 --- a/chrome/browser/indigo/BUILD.gn
@@ -258,6 +604,612 @@ index 8e73e7f2..508e2af6 100644
  }
  
  void PrinterQuery::GetSettingsDone(base::OnceClosure callback,
+diff --git a/chrome/browser/resources/omnibox_everywhere/BUILD.gn b/chrome/browser/resources/omnibox_everywhere/BUILD.gn
+index 4d37d5ca..efa40f3 100644
+--- a/chrome/browser/resources/omnibox_everywhere/BUILD.gn
++++ b/chrome/browser/resources/omnibox_everywhere/BUILD.gn
+@@ -32,6 +32,7 @@
+     "omnibox_everywhere.ts",
+     "profile_icon.html.ts",
+     "profile_icon.ts",
++    "unbounded_menu_utils.ts",
+     "debug/debug_app.html.ts",
+     "debug/debug_app.ts",
+   ]
+diff --git a/chrome/browser/resources/omnibox_everywhere/composebox.html.ts b/chrome/browser/resources/omnibox_everywhere/composebox.html.ts
+index f5b51e3..ad1616b7 100644
+--- a/chrome/browser/resources/omnibox_everywhere/composebox.html.ts
++++ b/chrome/browser/resources/omnibox_everywhere/composebox.html.ts
+@@ -185,11 +185,13 @@
+               <button id="lensSearchButton" class="searchbox-icon-button"
+                   @pointerdown="${this.onLensSearchPointerdown_}"
+                   @pointercancel="${this.onLensSearchPointercancel_}"
+-                  @click="${this.onLensSearchClick_}"
++                  @click="${this.onLensSearchClick_}" aria-haspopup="menu"
++                  aria-expanded="${this.isScreenshotMenuOpen}"
+                   title="${this.i18n('lensSearchButtonLabel')}">
+               </button>
+               ${this.omniboxEverywhereUnboundedEnabled ? html`
+                 <cr-action-menu id="screenshotMenu" role-description="menu"
++                    accessibility-label="${this.i18n('shareScreenshotLabel')}"
+                     @close="${this.onScreenshotMenuClose_}">
+                   <div class="menu-title">
+                     ${this.i18n('shareScreenshotLabel')}
+diff --git a/chrome/browser/resources/omnibox_everywhere/composebox.ts b/chrome/browser/resources/omnibox_everywhere/composebox.ts
+index ae94e52..35cd5f4 100644
+--- a/chrome/browser/resources/omnibox_everywhere/composebox.ts
++++ b/chrome/browser/resources/omnibox_everywhere/composebox.ts
+@@ -38,6 +38,7 @@
+ import {getCss} from './composebox.css.js';
+ import {getHtml} from './composebox.html.js';
+ import {browserProxyFactory} from './omnibox_everywhere.mojom-webui.js';
++import {installContextMenuToggleCloseListeners, PostMenuHoverSuppressor} from './unbounded_menu_utils.js';
+ 
+ export interface OmniboxEverywhereComposeboxElement {
+   $: {
+@@ -79,10 +80,12 @@
+       isScreenshotMenuOpen: {
+         type: Boolean,
+         reflect: true,
++        attribute: 'is-screenshot-menu-open',
+       },
+       isContextMenuOpen: {
+         type: Boolean,
+         reflect: true,
++        attribute: 'is-context-menu-open',
+       },
+       isPendingContextUpload: {
+         type: Boolean,
+@@ -185,6 +188,7 @@
+     this.hideHelpBubble('kOmniboxEverywhereLensButtonElementId');
+     const anchor = e.currentTarget as HTMLElement;
+     if (this.omniboxEverywhereUnboundedEnabled) {
++      this.closeContextMenu_();
+       const menu = this.getScreenshotMenu_();
+       if (!menu) {
+         return;
+@@ -227,6 +231,7 @@
+     this.isContextMenuOpen = true;
+     this.showDropdown = this.computeShowDropdown();
+     if (this.omniboxEverywhereUnboundedEnabled) {
++      this.closeScreenshotMenu_();
+       return;
+     }
+     const rect = e?.detail?.anchorRect ||
+@@ -242,6 +247,7 @@
+   }
+ 
+   private prepareForContextUpload_() {
++    this.hoverSuppressor_.activate();
+     this.closeContextMenu_();
+     this.closeScreenshotMenu_();
+     this.isPendingContextUpload = true;
+@@ -249,6 +255,9 @@
+   }
+ 
+   protected onScreenshotMenuClose_() {
++    if (this.omniboxEverywhereUnboundedEnabled && this.isScreenshotMenuOpen) {
++      this.hoverSuppressor_.activate();
++    }
+     this.isScreenshotMenuOpen = false;
+     this.showDropdown = this.computeShowDropdown();
+   }
+@@ -314,6 +323,10 @@
+     this.isScreenshotMenuOpen = false;
+   }
+ 
++  // Close menus and collapse the dropdown immediately;
++  // `OmniboxEverywhereFileSelector` defers presenting the native picker until
++  // Blink finishes tearing down the unbounded popup window
++  // (`DidPresentFrameAfterDismissal()`).
+   protected onOpenImageUpload_(e: Event) {
+     this.onOpenImageUpload();
+     if (this.omniboxEverywhereUnboundedEnabled) {
+@@ -348,6 +361,7 @@
+       this.showDropdown = this.computeShowDropdown();
+     }
+   };
++  private hoverSuppressor_ = new PostMenuHoverSuppressor(this);
+ 
+   constructor() {
+     super();
+@@ -387,6 +401,7 @@
+       this.isContextMenuOpen = false;
+       this.isScreenshotMenuOpen = false;
+     }
++    this.hoverSuppressor_.clear();
+     this.cancelGlowAnimation_();
+   }
+ 
+@@ -406,6 +421,13 @@
+       this.applyContextButtonBackground =
+           this.webuiOmniboxSimplificationEnabled_ && !inToolMode;
+     }
++    if (this.omniboxEverywhereUnboundedEnabled &&
++        ((changedProperties.get('isContextMenuOpen') &&
++          !this.isContextMenuOpen) ||
++         (changedProperties.get('isScreenshotMenuOpen') &&
++          !this.isScreenshotMenuOpen))) {
++      this.hoverSuppressor_.activate();
++    }
+ 
+     if (changedProperties.has('isPendingContextUpload')) {
+       if (this.isPendingContextUpload) {
+@@ -433,6 +455,12 @@
+             },
+           });
+     }
++    installContextMenuToggleCloseListeners(
++        this.shadowRoot, () => this.omniboxEverywhereUnboundedEnabled,
++        () => this.getContextEntrypointElement() as
++                ContextualEntrypointAndMenuElement |
++            null,
++        () => this.isContextMenuOpen, () => this.closeContextMenu_());
+   }
+ 
+   override getActiveElement(): Element|null {
+@@ -482,6 +510,11 @@
+     if (this.isPendingContextUpload) {
+       return false;
+     }
++    if (this.omniboxEverywhereUnboundedEnabled) {
++      // Unbounded menus render in an external popup window, so opening them
++      // does not need to expand the Composebox dropdown.
++      return super.computeShowDropdown();
++    }
+     return this.isContextMenuOpen || this.isScreenshotMenuOpen ||
+         super.computeShowDropdown();
+   }
+diff --git a/chrome/browser/resources/omnibox_everywhere/omnibox.css b/chrome/browser/resources/omnibox_everywhere/omnibox.css
+index bd7dbc4..3c9e49d 100644
+--- a/chrome/browser/resources/omnibox_everywhere/omnibox.css
++++ b/chrome/browser/resources/omnibox_everywhere/omnibox.css
+@@ -603,16 +603,13 @@
+ }
+ 
+ /* Pill-only; a focused button stays so ArrowDown on it doesn't drop focus. */
+-:host(:is(
+-    [dropdown-is-visible],
+-    [has-user-input],
+-    [is-context-menu-open]))
++:host(:is([dropdown-is-visible], [has-user-input], [is-context-menu-open]))
+     .searchbox-icon-button-container.overflow:not(:focus-within) {
+   display: none;
+ }
+ 
+ :host(:not([dropdown-is-visible]):not([has-user-input]):not(
+-    [is-context-menu-open]):not([is-screenshot-menu-open])) #bottomControls {
++    [is-context-menu-open])) #bottomControls {
+   inset-inline-end: 48px;
+   padding: 0;
+   position: absolute;
+@@ -621,13 +618,13 @@
+ }
+ 
+ :host(:not([dropdown-is-visible]):not([has-user-input]):not(
+-    [is-context-menu-open]):not([is-screenshot-menu-open]))
++    [is-context-menu-open]))
+     #inputWrapper:has(#profileIcon[is-enterprise-profile]) #bottomControls {
+   inset-inline-end: calc(48px + var(--enterprise-profile-clearance));
+ }
+ 
+ :host(:not([dropdown-is-visible]):not([has-user-input]):not(
+-    [is-context-menu-open]):not([is-screenshot-menu-open]))
++    [is-context-menu-open]))
+     #bottomControls .searchbox-icon-button-container {
+   height: 28px;
+   width: 28px;
+@@ -651,7 +648,7 @@
+ @media (prefers-reduced-motion: reduce) {
+   :host,
+   :host(:not([dropdown-is-visible]):not([has-user-input]):not(
+-      [is-context-menu-open]):not([is-screenshot-menu-open])) #inputWrapper {
++      [is-context-menu-open])) #inputWrapper {
+     --loomnibox-animation-duration: 0ms;
+   }
+ }
+diff --git a/chrome/browser/resources/omnibox_everywhere/omnibox.html.ts b/chrome/browser/resources/omnibox_everywhere/omnibox.html.ts
+index 504738e..ce97900 100644
+--- a/chrome/browser/resources/omnibox_everywhere/omnibox.html.ts
++++ b/chrome/browser/resources/omnibox_everywhere/omnibox.html.ts
+@@ -143,11 +143,13 @@
+                   this.virtualFocusEnabled && this.dropdownIsVisible ? -1 : 0}"
+               @pointerdown="${this.onLensSearchPointerdown_}"
+               @pointercancel="${this.onLensSearchPointercancel_}"
+-              @click="${this.onLensSearchClick_}"
++              @click="${this.onLensSearchClick_}" aria-haspopup="menu"
++              aria-expanded="${this.isScreenshotMenuOpen}"
+               title="${this.i18n('lensSearchButtonLabel')}">
+           </button>
+           ${this.omniboxEverywhereUnboundedEnabled ? html`
+             <cr-action-menu id="screenshotMenu" role-description="menu"
++                accessibility-label="${this.i18n('shareScreenshotLabel')}"
+                 @close="${this.onScreenshotMenuClose_}">
+               <div class="menu-title">
+                 ${this.i18n('shareScreenshotLabel')}
+diff --git a/chrome/browser/resources/omnibox_everywhere/omnibox.ts b/chrome/browser/resources/omnibox_everywhere/omnibox.ts
+index d657920b..b67066c 100644
+--- a/chrome/browser/resources/omnibox_everywhere/omnibox.ts
++++ b/chrome/browser/resources/omnibox_everywhere/omnibox.ts
+@@ -47,6 +47,7 @@
+ import {getHtml} from './omnibox.html.js';
+ import {browserProxyFactory} from './omnibox_everywhere.mojom-webui.js';
+ import type {OmniboxEverywhereProfileIconElement} from './profile_icon.js';
++import {installContextMenuToggleCloseListeners, PostMenuHoverSuppressor} from './unbounded_menu_utils.js';
+ 
+ // Generic search icon, used until the browser pushes the default search
+ // engine's icon and when there is no default search engine.
+@@ -90,6 +91,7 @@
+       this.pageHandler().activateMetricsFunnel('PlusButton');
+       this.isContextMenuOpen = true;
+       this.finishAnimations_();
++      this.closeScreenshotMenu_();
+       const context =
+           this.shadowRoot?.querySelector<ContextualEntrypointAndMenuElement>(
+               '#context');
+@@ -265,12 +267,11 @@
+   private screenshotMenuClosedListenerId_: number|null = null;
+   private onVisibilityChange_ = () => {
+     if (document.hidden && this.omniboxEverywhereUnboundedEnabled) {
+-      this.getContextEntrypoint_()?.closeMenu();
+-      this.isContextMenuOpen = false;
+-      this.getScreenshotMenu_()?.close();
+-      this.isScreenshotMenuOpen = false;
++      this.closeContextMenu_();
++      this.closeScreenshotMenu_();
+     }
+   };
++  private hoverSuppressor_ = new PostMenuHoverSuppressor(this);
+   private placeholderCycler_: PlaceholderTextCycler|null = null;
+   private currentCyclerTextsKey_: string = '';
+   private currentCyclerInputEl_: HTMLInputElement|HTMLTextAreaElement|null =
+@@ -358,11 +359,13 @@
+     this.clearScreenshotPointerupListener_();
+     document.removeEventListener('visibilitychange', this.onVisibilityChange_);
+     if (this.omniboxEverywhereUnboundedEnabled) {
+-      this.getContextEntrypoint_()?.closeMenu();
+-      this.getScreenshotMenu_()?.close(/*unboundedAlreadyDismissed=*/ true);
++      this.closeContextMenu_();
++      this.closeScreenshotMenu_(/*unboundedAlreadyDismissed=*/ true);
++    } else {
++      this.isContextMenuOpen = false;
++      this.isScreenshotMenuOpen = false;
+     }
+-    this.isContextMenuOpen = false;
+-    this.isScreenshotMenuOpen = false;
++    this.hoverSuppressor_.clear();
+     this.eventTracker_.removeAll();
+     if (this.autocompleteResultChangedListenerId_ !== null) {
+       this.callbackRouter_.removeListener(
+@@ -398,6 +401,13 @@
+     if (!this.canCyclePlaceholders_()) {
+       this.showLensPlaceholder_ = false;
+     }
++    if (this.omniboxEverywhereUnboundedEnabled &&
++        ((changedProperties.get('isContextMenuOpen') &&
++          !this.isContextMenuOpen) ||
++         (changedProperties.get('isScreenshotMenuOpen') &&
++          !this.isScreenshotMenuOpen))) {
++      this.hoverSuppressor_.activate();
++    }
+   }
+ 
+   override firstUpdated(changedProperties: PropertyValues<this>) {
+@@ -417,6 +427,10 @@
+             },
+           });
+     }
++    installContextMenuToggleCloseListeners(
++        this.shadowRoot, () => this.omniboxEverywhereUnboundedEnabled,
++        () => this.getContextEntrypoint_(), () => this.isContextMenuOpen,
++        () => this.closeContextMenu_());
+   }
+ 
+   override updated(changedProperties: PropertyValues<this>) {
+@@ -812,9 +826,10 @@
+     this.wasScreenshotMenuOpenOnPointerDown_ = false;
+     if (wasOpen) {
+       if (this.omniboxEverywhereUnboundedEnabled) {
+-        this.getScreenshotMenu_()?.close();
++        this.closeScreenshotMenu_();
++      } else {
++        this.isScreenshotMenuOpen = false;
+       }
+-      this.isScreenshotMenuOpen = false;
+       return;
+     }
+     this.notifyHelpBubbleAnchorActivated(
+@@ -822,6 +837,7 @@
+     this.hideHelpBubble('kOmniboxEverywhereLensButtonElementId');
+     const anchor = e.currentTarget as HTMLElement;
+     if (this.omniboxEverywhereUnboundedEnabled) {
++      this.closeContextMenu_();
+       const menu = this.getScreenshotMenu_();
+       if (!menu) {
+         return;
+@@ -855,14 +871,27 @@
+     });
+   }
+ 
+-  private prepareForContextUpload_() {
++  private closeContextMenu_() {
+     this.getContextEntrypoint_()?.closeMenu();
+     this.isContextMenuOpen = false;
+-    this.getScreenshotMenu_()?.close();
++  }
++
++  private closeScreenshotMenu_(unboundedAlreadyDismissed: boolean = false) {
++    this.getScreenshotMenu_()?.close(unboundedAlreadyDismissed);
+     this.isScreenshotMenuOpen = false;
+   }
+ 
++  private prepareForContextUpload_() {
++    this.hoverSuppressor_.activate();
++    this.closeContextMenu_();
++    this.closeScreenshotMenu_();
++    this.clearAutocompleteMatches();
++  }
++
+   protected onScreenshotMenuClose_() {
++    if (this.omniboxEverywhereUnboundedEnabled && this.isScreenshotMenuOpen) {
++      this.hoverSuppressor_.activate();
++    }
+     this.isScreenshotMenuOpen = false;
+   }
+ 
+@@ -950,6 +979,9 @@
+         sourceType);
+   }
+ 
++  // Close menus and clear matches immediately; `OmniboxEverywhereFileSelector`
++  // defers presenting the native picker until Blink finishes tearing down the
++  // unbounded popup window (`DidPresentFrameAfterDismissal()`).
+   protected onOpenImageUpload_(e: Event) {
+     recordContextualElementClickedMetric(
+         this.entrypointName, 'ClassicPopup', ContextType.IMAGE);
+@@ -1028,10 +1060,8 @@
+       // Close the context and screenshot menus before hiding the searchbox,
+       // otherwise an open menu remains in the DOM and intercepts clicks to the
+       // composebox.
+-      this.getContextEntrypoint_()?.closeMenu();
+-      this.isContextMenuOpen = false;
+-      this.getScreenshotMenu_()?.close();
+-      this.isScreenshotMenuOpen = false;
++      this.closeContextMenu_();
++      this.closeScreenshotMenu_();
+     }
+     this.fire<ComposeboxState>('open-composebox', {
+       text: this.$.input.inputElement.value,
+@@ -1143,6 +1173,7 @@
+     this.isContextMenuOpen = true;
+     this.finishAnimations_();
+     if (this.omniboxEverywhereUnboundedEnabled) {
++      this.closeScreenshotMenu_();
+       return;
+     }
+     // `anchorRect` is in WebUI viewport coordinates (CSS DIPs). Forward the
+@@ -1165,6 +1196,9 @@
+   }
+ 
+   protected onContextMenuClosed_() {
++    if (this.omniboxEverywhereUnboundedEnabled && this.isContextMenuOpen) {
++      this.hoverSuppressor_.activate();
++    }
+     this.isContextMenuOpen = false;
+   }
+ 
+diff --git a/chrome/browser/resources/omnibox_everywhere/searchbox_shared_style.css b/chrome/browser/resources/omnibox_everywhere/searchbox_shared_style.css
+index 15426c8..ea44b8c1 100644
+--- a/chrome/browser/resources/omnibox_everywhere/searchbox_shared_style.css
++++ b/chrome/browser/resources/omnibox_everywhere/searchbox_shared_style.css
+@@ -191,7 +191,7 @@
+ 
+ #screenshotMenu .menu-title {
+   color: var(--cr-primary-text-color);
+-  font-size: 12px;
++  font-size: 11px;
+   font-weight: 500;
+   line-height: 16px;
+   margin: 0;
+@@ -205,10 +205,10 @@
+   color: var(--cr-primary-text-color);
+   cursor: pointer;
+   display: flex;
+-  font-size: 14px;
++  font-size: 13px;
+   font-weight: 400;
+   gap: 8px;
+-  height: 36px;
++  height: 32px;
+   line-height: 20px;
+   outline: none;
+   padding: 0 14px;
+@@ -220,6 +220,19 @@
+   background-color: var(--cr-hover-background-color);
+ }
+ 
++#screenshotMenu .dropdown-item:focus-visible {
++  outline: 2px solid var(--cr-focus-outline-color);
++  outline-offset: -2px;
++}
++
++@media (forced-colors: active) {
++  #screenshotMenu .dropdown-item:hover,
++  #screenshotMenu .dropdown-item:focus-visible {
++    outline: 2px solid Highlight;
++    outline-offset: -2px;
++  }
++}
++
+ #screenshotMenu .dropdown-item[disabled] {
+   color: var(--color-composebox-context-entrypoint-text-disabled);
+   opacity: 0.5;
+@@ -294,13 +307,33 @@
+ 
+ :host([is-context-menu-open]) #context::part(entrypoint-button),
+ :host([is-context-menu-open]) #contextEntrypoint::part(entrypoint-button) {
+-  background-color: var(--color-searchbox-results-button-hover);
++  background-color: color-mix(
++      in srgb,
++      var(--color-searchbox-results-button-hover, var(--cr-hover-background-color)) 100%,
++      var(--color-sys-on-surface, var(--cr-fallback-color-on-surface)) 8%);
+   box-shadow: none;
+ }
+ 
++@media (forced-colors: active) {
++  :host([is-context-menu-open]) #context::part(entrypoint-button),
++  :host([is-context-menu-open]) #contextEntrypoint::part(entrypoint-button) {
++    background-color: Highlight;
++    color: HighlightText;
++    --cr-icon-button-fill-color: HighlightText;
++  }
++}
++
+ /* Keep file drag-and-drop overlay in light mode even in dark theme for parity
+  * with the browser omnibox. */
+ search-animated-glow[animation-state='dragging'] {
+   --color-search-animated-glow-background: rgba(255, 255, 255, 1);
+   --cr-composebox-background-color: initial;
+ }
++
++:host(:is([is-context-menu-open], [is-screenshot-menu-open])) #matches {
++  pointer-events: none;
++}
++
++:host([suppress-dropdown-hover]) #matches {
++  --color-searchbox-results-background-hovered: transparent;
++}
+diff --git a/chrome/browser/resources/omnibox_everywhere/unbounded_menu_utils.ts b/chrome/browser/resources/omnibox_everywhere/unbounded_menu_utils.ts
+new file mode 100644
+index 0000000..94d1ed9
+--- /dev/null
++++ b/chrome/browser/resources/omnibox_everywhere/unbounded_menu_utils.ts
+@@ -0,0 +1,125 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import type {ContextualEntrypointAndMenuElement} from '//resources/cr_components/composebox/contextual_entrypoint_and_menu.js';
++
++// Minimum pointer movement (CSS px) after an unbounded menu closes before
++// clearing `suppress-dropdown-hover`. Absorbs AppKit's synthetic
++// mouseEntered/mouseMoved delivered when the popup window tears down.
++export const POST_MENU_POINTER_MOVE_THRESHOLD_PX = 3;
++
++/**
++ * Suppresses dropdown hover on `host` after an unbounded menu closes until the
++ * user moves the pointer by at least `POST_MENU_POINTER_MOVE_THRESHOLD_PX` or
++ * presses a key.
++ */
++export class PostMenuHoverSuppressor {
++  private host_: HTMLElement;
++  private anchorPoint_: {x: number, y: number}|null = null;
++
++  constructor(host: HTMLElement) {
++    this.host_ = host;
++  }
++
++  private onPointerMove_ = (e: PointerEvent) => {
++    if (this.anchorPoint_ === null) {
++      this.anchorPoint_ = {x: e.clientX, y: e.clientY};
++      return;
++    }
++    if (Math.hypot(
++            e.clientX - this.anchorPoint_.x, e.clientY - this.anchorPoint_.y) <
++        POST_MENU_POINTER_MOVE_THRESHOLD_PX) {
++      return;
++    }
++    this.clear();
++  };
++
++  activate() {
++    this.anchorPoint_ = null;
++    this.host_.toggleAttribute('suppress-dropdown-hover', true);
++    document.addEventListener('pointermove', this.onPointerMove_, true);
++    document.addEventListener('pointerdown', this.clear, true);
++    document.addEventListener('wheel', this.clear, true);
++    document.addEventListener('keydown', this.clear, true);
++  }
++
++  clear = () => {
++    this.anchorPoint_ = null;
++    document.removeEventListener('pointermove', this.onPointerMove_, true);
++    document.removeEventListener('pointerdown', this.clear, true);
++    document.removeEventListener('wheel', this.clear, true);
++    document.removeEventListener('keydown', this.clear, true);
++    this.host_.removeAttribute('suppress-dropdown-hover');
++  };
++}
++
++/**
++ * Installs capture listeners on `shadowRoot` so clicking the '+' entrypoint
++ * button while its unbounded menu is open toggles the menu closed instead of
++ * letting the browser light-dismiss on pointerdown and immediately reopen on
++ * click.
++ */
++export function installContextMenuToggleCloseListeners(
++    shadowRoot: ShadowRoot|null, isEnabled: () => boolean,
++    getEntrypoint: () => ContextualEntrypointAndMenuElement | null,
++    isMenuOpen: () => boolean, closeMenu: () => void) {
++  if (!shadowRoot) {
++    return;
++  }
++  let wasOpenOnPointerDown = false;
++  let pointerupAbortController: AbortController|null = null;
++  let pointerupTimeoutId: number|null = null;
++  const clearPointerupListener = () => {
++    pointerupAbortController?.abort();
++    pointerupAbortController = null;
++    if (pointerupTimeoutId !== null) {
++      clearTimeout(pointerupTimeoutId);
++      pointerupTimeoutId = null;
++    }
++  };
++  shadowRoot.addEventListener('pointerdown', (e: Event) => {
++    const pointerEvent = e as PointerEvent;
++    if (!isEnabled() || pointerEvent.button !== 0) {
++      return;
++    }
++    const button =
++        getEntrypoint()?.shadowRoot?.querySelector('#entrypointButton');
++    if (!button || !pointerEvent.composedPath().includes(button)) {
++      return;
++    }
++    clearPointerupListener();
++    wasOpenOnPointerDown = isMenuOpen();
++    if (wasOpenOnPointerDown) {
++      pointerupAbortController = new AbortController();
++      window.addEventListener('pointerup', () => {
++        pointerupTimeoutId = setTimeout(() => {
++          pointerupTimeoutId = null;
++          wasOpenOnPointerDown = false;
++        }, 0);
++      }, {once: true, signal: pointerupAbortController.signal});
++    }
++  }, {capture: true});
++  shadowRoot.addEventListener('pointercancel', () => {
++    clearPointerupListener();
++    wasOpenOnPointerDown = false;
++  }, {capture: true});
++  shadowRoot.addEventListener('click', (e: Event) => {
++    if (!isEnabled()) {
++      return;
++    }
++    const button =
++        getEntrypoint()?.shadowRoot?.querySelector('#entrypointButton');
++    if (!button || !e.composedPath().includes(button)) {
++      return;
++    }
++    clearPointerupListener();
++    const wasOpen = wasOpenOnPointerDown || isMenuOpen();
++    wasOpenOnPointerDown = false;
++    if (wasOpen) {
++      e.stopPropagation();
++      e.preventDefault();
++      closeMenu();
++    }
++  }, {capture: true});
++}
 diff --git a/chrome/browser/signin/services/android/BUILD.gn b/chrome/browser/signin/services/android/BUILD.gn
 index 68b9578..7e5513f 100644
 --- a/chrome/browser/signin/services/android/BUILD.gn
@@ -1016,6 +1968,128 @@ index f9fb32af..7333130 100644
 +  - ios:159-
  tags: []
  type: int
+diff --git a/components/signin/internal/identity_manager/primary_account_manager.cc b/components/signin/internal/identity_manager/primary_account_manager.cc
+index f5c0932..7c0528c 100644
+--- a/components/signin/internal/identity_manager/primary_account_manager.cc
++++ b/components/signin/internal/identity_manager/primary_account_manager.cc
+@@ -56,6 +56,7 @@
+ 
+ void LogPrimaryAccountChangeMetrics(
+     PrimaryAccountChangeEvent event_details,
++    bool is_account_switch,
+     metrics::ProfileMetricsService* profile_metrics_service) {
+   switch (event_details.GetEventTypeFor(signin::ConsentLevel::kSignin)) {
+     case PrimaryAccountChangeEvent::Type::kNone:
+@@ -73,6 +74,10 @@
+       profile_metrics_service->UmaHistogramEnumeration(
+           "Signin.SignIn.Completed",
+           event_details.GetSetPrimaryAccountAccessPoint().value());
++      profile_metrics_service->UmaHistogramEnumeration(
++          is_account_switch ? "Signin.SignIn.AccountSwitch"
++                            : "Signin.SignIn.Completed2",
++          event_details.GetSetPrimaryAccountAccessPoint().value());
+       break;
+ 
+     case PrimaryAccountChangeEvent::Type::kCleared:
+@@ -80,6 +85,10 @@
+       profile_metrics_service->UmaHistogramEnumeration(
+           "Signin.SignOut.Completed",
+           event_details.GetClearPrimaryAccountSource().value());
++      profile_metrics_service->UmaHistogramEnumeration(
++          is_account_switch ? "Signin.SignOut.AccountSwitch"
++                            : "Signin.SignOut.Completed2",
++          event_details.GetClearPrimaryAccountSource().value());
+       break;
+   }
+ 
+@@ -842,7 +851,11 @@
+              PrimaryAccountChangeEvent::Type::kNone)
+       << "PrimaryAccountChangeEvent with no change: " << event_details;
+ 
+-  LogPrimaryAccountChangeMetrics(event_details,
++  bool is_account_switch = false;
++#if BUILDFLAG(IS_IOS)
++  is_account_switch = IsBatchOfPrimaryAccountChangesInProgress();
++#endif  // BUILDFLAG(IS_IOS)
++  LogPrimaryAccountChangeMetrics(event_details, is_account_switch,
+                                  &profile_metrics_service_.get());
+ 
+   SetExplicitBrowserSigninPrefs(event_details, scoped_pref_commit);
+diff --git a/components/signin/internal/identity_manager/primary_account_manager.h b/components/signin/internal/identity_manager/primary_account_manager.h
+index 6f69724b2..10e885eb 100644
+--- a/components/signin/internal/identity_manager/primary_account_manager.h
++++ b/components/signin/internal/identity_manager/primary_account_manager.h
+@@ -193,14 +193,22 @@
+   bool IsCallingPrimaryAccountObservers() const;
+ 
+ #if BUILDFLAG(IS_IOS)
+-  // Whether a batch of primary account changes is in progress. See
++  // Returns whether a batch of primary account changes is in progress.
++  // Note: Primary account change batching is intended to be used for account
++  // switching only (a sign-out followed by a sign-in to a different account),
++  // and metrics recording relies on this assumption.
++  // See `StartBatchOfPrimaryAccountChanges()` and
+   // `Observer::OnEndBatchOfPrimaryAccountChanges()`.
+   bool IsBatchOfPrimaryAccountChangesInProgress() const;
+ 
+-  // Starts a batch of primary account changes (e.g. when switching from one
+-  // primary account to another). `OnEndBatchOfPrimaryAccountChanges()` is not
+-  // sent on `OnPrimaryAccountChanged()` while the batch is running, and is sent
+-  // when the returned `ScopedClosureRunner` is destructed.
++  // Starts a batch of primary account changes.
++  // `OnEndBatchOfPrimaryAccountChanges()` is not sent on
++  // `OnPrimaryAccountChanged()` while the batch is running, and is sent when
++  // the returned `ScopedClosureRunner` is destructed.
++  // Note: This method is intended to be used for account switching only (a
++  // sign-out followed by a sign-in to a different account). Metrics recording
++  // relies on this assumption, so do not use it for other purposes without
++  // updating metrics recording (e.g. by passing a batching reason).
+   // See `Observer::OnEndBatchOfPrimaryAccountChanges()`.
+   base::ScopedClosureRunner StartBatchOfPrimaryAccountChanges();
+ #endif  // BUILDFLAG(IS_IOS)
+@@ -316,8 +324,8 @@
+   bool is_calling_primary_account_observers_ = false;
+ 
+ #if BUILDFLAG(IS_IOS)
+-  // `true` if there is a batch of primary account changes (e.g. account
+-  // switching) in progress. See `StartBatchOfPrimaryAccountChanges()`.
++  // `true` if there is a batch of primary account changes (an account switch)
++  // in progress. See `StartBatchOfPrimaryAccountChanges()`.
+   bool batch_of_primary_account_changes_in_progress_ = false;
+ 
+   // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+diff --git a/components/signin/public/identity_manager/identity_manager.h b/components/signin/public/identity_manager/identity_manager.h
+index 8001452..b165fb5 100644
+--- a/components/signin/public/identity_manager/identity_manager.h
++++ b/components/signin/public/identity_manager/identity_manager.h
+@@ -191,14 +191,22 @@
+   void RemoveObserver(Observer* observer);
+ 
+ #if BUILDFLAG(IS_IOS)
+-  // Whether a batch of primary account changes is in progress. See
++  // Returns whether a batch of primary account changes is in progress.
++  // Note: Primary account change batching is intended to be used for account
++  // switching only (a sign-out followed by a sign-in to a different account),
++  // and metrics recording relies on this assumption.
++  // See `StartBatchOfPrimaryAccountChanges()` and
+   // `OnEndBatchOfPrimaryAccountChanges()`.
+   bool IsBatchOfPrimaryAccountChangesInProgress() const;
+ 
+-  // Starts a batch of primary account changes (e.g. when switching from one
+-  // primary account to another). `OnEndBatchOfPrimaryAccountChanges()` is not
+-  // sent on `OnPrimaryAccountChanged()` while the batch is running, and is sent
+-  // when the returned `ScopedClosureRunner` is destructed.
++  // Starts a batch of primary account changes.
++  // `OnEndBatchOfPrimaryAccountChanges()` is not sent on
++  // `OnPrimaryAccountChanged()` while the batch is running, and is sent when
++  // the returned `ScopedClosureRunner` is destructed.
++  // Note: This method is intended to be used for account switching only (a
++  // sign-out followed by a sign-in to a different account). Metrics recording
++  // relies on this assumption, so do not use it for other purposes without
++  // updating metrics recording (e.g. by passing a batching reason).
+   // See `OnEndBatchOfPrimaryAccountChanges()`.
+   base::ScopedClosureRunner StartBatchOfPrimaryAccountChanges();
+ #endif  // BUILDFLAG(IS_IOS)
 diff --git a/content/browser/media/media_devices_util.cc b/content/browser/media/media_devices_util.cc
 index f087f32..8576650 100644
 --- a/content/browser/media/media_devices_util.cc
@@ -2160,6 +3234,195 @@ index f8e7f86..11f4966 100644
  COMPONENT_EXPORT(NETWORK_CPP)
  void SanitizeBlockedResponseHeaders(network::mojom::URLResponseHead& response);
  
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index 5f29cc5..23739015 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -1038,6 +1038,66 @@
+   return false;
+ }
+ 
++bool ContainerNode::RemoveChildInternal(Node& old_child,
++                                        ChildrenChangeSource change_source,
++                                        ExceptionState* exception_state) {
++  // Reject generated PseudoElements (which set parentNode() to their
++  // originating element without being linked in its child list).
++  CHECK(IsInParentChildList(old_child));
++
++  GetDocument().RemoveFocusedElementOfSubtree(old_child);
++
++  // Events fired when blurring currently focused node might have moved this
++  // child into a different parent.
++  if (old_child.parentNode() != this) {
++    if (exception_state) {
++      exception_state->ThrowDOMException(
++          DOMExceptionCode::kNotFoundError,
++          "The node to be removed is no longer a "
++          "child of this node. Perhaps it was moved "
++          "in a 'blur' event handler?");
++    }
++    return false;
++  }
++
++  WillRemoveChild(old_child);
++
++  // TODO(crbug.com/927646): |WillRemoveChild()| may dispatch events that set
++  // focus to a node that will be detached, leaving behind a detached focused
++  // node. Fix it.
++
++  // Synchronous events like `blur` might have moved this child into a
++  // different parent.
++  if (old_child.parentNode() != this) {
++    if (exception_state) {
++      exception_state->ThrowDOMException(
++          DOMExceptionCode::kNotFoundError,
++          "The node to be removed is no longer a child of this node. Perhaps "
++          "it was moved in response to a mutation?");
++    }
++    return false;
++  }
++
++  if (!GetForceReattachLayoutTree() &&
++      ShouldMergeCombinedTextAfterRemoval(old_child)) [[unlikely]] {
++    SetForceReattachLayoutTree();
++  }
++
++  TreeOrderedMap::RemoveScope tree_remove_scope;
++  StyleEngine& engine = GetDocument().GetStyleEngine();
++  StyleEngine::DetachLayoutTreeScope detach_scope(engine);
++  Node* prev = old_child.previousSibling();
++  Node* next = old_child.nextSibling();
++  {
++    StyleEngine::DOMRemovalScope style_scope(engine);
++    RemoveBetween(prev, next, old_child);
++    NotifyNodeRemoved(old_child);
++  }
++  ChildrenChanged(
++      ChildrenChange::ForRemoval(old_child, prev, next, change_source));
++  return true;
++}
++
+ Node* ContainerNode::RemoveChild(Node* old_child,
+                                  ExceptionState& exception_state) {
+   // NotFoundError: Raised if oldChild is not a child of this node.
+@@ -1047,61 +1107,11 @@
+         "The node to be removed is not a child of this node.");
+     return nullptr;
+   }
+-  // Reject generated PseudoElements (which set parentNode() to their
+-  // originating element without being linked in its child list).
+-  CHECK(IsInParentChildList(*old_child));
+-
+-  Node* child = old_child;
+-
+-  GetDocument().RemoveFocusedElementOfSubtree(*child);
+-
+-  // Events fired when blurring currently focused node might have moved this
+-  // child into a different parent.
+-  if (child->parentNode() != this) {
+-    exception_state.ThrowDOMException(
+-        DOMExceptionCode::kNotFoundError,
+-        "The node to be removed is no longer a "
+-        "child of this node. Perhaps it was moved "
+-        "in a 'blur' event handler?");
++  if (!RemoveChildInternal(*old_child, ChildrenChangeSource::kAPI,
++                           &exception_state)) {
+     return nullptr;
+   }
+-
+-  WillRemoveChild(*child);
+-
+-  // TODO(crbug.com/927646): |WillRemoveChild()| may dispatch events that set
+-  // focus to a node that will be detached, leaving behind a detached focused
+-  // node. Fix it.
+-
+-  // Synchronous events like `blur` might have moved this child into a
+-  // different parent.
+-  if (child->parentNode() != this) {
+-    exception_state.ThrowDOMException(
+-        DOMExceptionCode::kNotFoundError,
+-        "The node to be removed is no longer a child of this node. Perhaps it "
+-        "was moved in response to a mutation?");
+-    return nullptr;
+-  }
+-
+-  if (!GetForceReattachLayoutTree() &&
+-      ShouldMergeCombinedTextAfterRemoval(*child)) [[unlikely]] {
+-    SetForceReattachLayoutTree();
+-  }
+-
+-  {
+-    TreeOrderedMap::RemoveScope tree_remove_scope;
+-    StyleEngine& engine = GetDocument().GetStyleEngine();
+-    StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+-    Node* prev = child->previousSibling();
+-    Node* next = child->nextSibling();
+-    {
+-      StyleEngine::DOMRemovalScope style_scope(engine);
+-      RemoveBetween(prev, next, *child);
+-      NotifyNodeRemoved(*child);
+-    }
+-    ChildrenChanged(ChildrenChange::ForRemoval(*child, prev, next,
+-                                               ChildrenChangeSource::kAPI));
+-  }
+-  return child;
++  return old_child;
+ }
+ 
+ Node* ContainerNode::RemoveChild(Node* old_child) {
+@@ -1155,36 +1165,9 @@
+ void ContainerNode::ParserRemoveChild(Node& old_child) {
+   DCHECK_EQ(old_child.parentNode(), this);
+   DCHECK(!old_child.IsDocumentFragment());
+-
+-  // This may cause arbitrary Javascript execution via onunload handlers.
+   CHECK(!GetDocument().StatePreservingAtomicMoveInProgress());
+-  if (old_child.ConnectedSubframeCount()) {
+-    ChildFrameDisconnector(
+-        old_child, ChildFrameDisconnector::DisconnectReason::kDisconnectSelf)
+-        .Disconnect();
+-  }
+-  if (old_child.parentNode() != this)
+-    return;
+-
+-  ChildListMutationScope(*this).WillRemoveChild(old_child);
+-  old_child.NotifyMutationObserversNodeWillDetach();
+-
+-  probe::WillRemoveDOMNode(&old_child);
+-
+-  TreeOrderedMap::RemoveScope tree_remove_scope;
+-  StyleEngine& engine = GetDocument().GetStyleEngine();
+-  StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+-
+-  Node* prev = old_child.previousSibling();
+-  Node* next = old_child.nextSibling();
+-  {
+-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
+-    StyleEngine::DOMRemovalScope style_scope(engine);
+-    RemoveBetween(prev, next, old_child);
+-    NotifyNodeRemoved(old_child);
+-  }
+-  ChildrenChanged(ChildrenChange::ForRemoval(old_child, prev, next,
+-                                             ChildrenChangeSource::kParser));
++  RemoveChildInternal(old_child, ChildrenChangeSource::kParser,
++                      /*exception_state=*/nullptr);
+ }
+ 
+ // This differs from other remove functions because it forcibly removes all the
+diff --git a/third_party/blink/renderer/core/dom/container_node.h b/third_party/blink/renderer/core/dom/container_node.h
+index 15e295ff..0e5bc8a 100644
+--- a/third_party/blink/renderer/core/dom/container_node.h
++++ b/third_party/blink/renderer/core/dom/container_node.h
+@@ -554,6 +554,9 @@
+   void AppendChildCommon(Node& child);
+   void WillRemoveChildren();
+   void WillRemoveChild(Node& child);
++  bool RemoveChildInternal(Node& old_child,
++                           ChildrenChangeSource,
++                           ExceptionState*);
+ 
+   void NotifyNodeInserted(Node&,
+                           ChildrenChangeSource = ChildrenChangeSource::kAPI);
 diff --git a/third_party/blink/renderer/core/fetch/body.cc b/third_party/blink/renderer/core/fetch/body.cc
 index 6317af7..1ea366c 100644
 --- a/third_party/blink/renderer/core/fetch/body.cc
@@ -2235,6 +3498,141 @@ index 6317af7..1ea366c 100644
    }
  };
  
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 100cb93..ea26b5e 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -31,11 +31,13 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/function_ref.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/field_trial_params.h"
++#include "base/numerics/checked_math.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/timer/lap_timer.h"
+ #include "base/trace_event/typed_macros.h"
+@@ -431,6 +433,30 @@
+   visitor->Trace(pending_scroll_marker_selection_updates_);
+ }
+ 
++void LocalFrameView::ForAllPlugins(
++    base::FunctionRef<void(WebPluginContainerImpl&)> function) {
++  if (plugins_.empty()) {
++    return;
++  }
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    base::AutoReset<int> iterating_plugins(
++        &plugins_iteration_count_,
++        base::CheckAdd(plugins_iteration_count_, 1).ValueOrDie());
++    for (const auto& plugin : plugins_) {
++      function(*plugin);
++    }
++    return;
++  }
++  // Kill-switch fallback: iterate a snapshot so mutating `plugins_` does not
++  // invalidate active iterators.
++  HeapVector<Member<WebPluginContainerImpl>, 4> plugins(plugins_);
++  for (const auto& plugin : plugins) {
++    if (plugins_.Contains(plugin)) {
++      function(*plugin);
++    }
++  }
++}
++
+ void LocalFrameView::ForAllChildViewsAndPlugins(
+     base::FunctionRef<void(EmbeddedContentView&)> function) {
+ #if DCHECK_IS_ON()
+@@ -450,9 +476,8 @@
+ #endif
+   }
+ 
+-  for (const auto& plugin : plugins_) {
+-    function(*plugin);
+-  }
++  ForAllPlugins(
++      [&function](WebPluginContainerImpl& plugin) { function(plugin); });
+ }
+ 
+ void LocalFrameView::ForAllChildLocalFrameViews(
+@@ -3722,9 +3747,9 @@
+   // TODO(rendering-core) This currently runs the entire lifecycle on plugin
+   // WebViews. We should have a way to only run these other Documents to the
+   // same lifecycle stage as this frame.
+-  for (const auto& plugin : plugins_) {
+-    plugin->UpdateAllLifecyclePhases();
+-  }
++  ForAllPlugins([](WebPluginContainerImpl& plugin) {
++    plugin.UpdateAllLifecyclePhases();
++  });
+   CheckDoesNotNeedLayout();
+ 
+   // FIXME: Calling layout() shouldn't trigger script execution or have any
+@@ -4377,6 +4402,12 @@
+ }
+ 
+ void LocalFrameView::AddPlugin(WebPluginContainerImpl* plugin) {
++  // Mutating `plugins_` while iterating it (e.g., via lazy slot assignment
++  // recalc detaching a plugin during lifecycle updates) can rehash the set and
++  // invalidate active iterators.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(!plugins_.Contains(plugin));
+   plugins_.insert(plugin);
+   plugin->UpdateRenderThrottlingStatus(
+@@ -4384,6 +4415,10 @@
+ }
+ 
+ void LocalFrameView::RemovePlugin(WebPluginContainerImpl* plugin) {
++  // See comment in `AddPlugin()`.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(plugins_.Contains(plugin));
+   plugins_.erase(plugin);
+ }
+@@ -5400,11 +5435,11 @@
+   if (was_hidden != IsHiddenForThrottling() ||
+       was_subtree_throttled != IsSubtreeThrottled() ||
+       was_display_locked != IsDisplayLockThrottled()) {
+-    for (const auto& plugin : plugins_) {
+-      plugin->UpdateRenderThrottlingStatus(IsHiddenForThrottling(),
+-                                           IsSubtreeThrottled(),
+-                                           IsDisplayLockThrottled());
+-    }
++    ForAllPlugins([this](WebPluginContainerImpl& plugin) {
++      plugin.UpdateRenderThrottlingStatus(IsHiddenForThrottling(),
++                                          IsSubtreeThrottled(),
++                                          IsDisplayLockThrottled());
++    });
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.h b/third_party/blink/renderer/core/frame/local_frame_view.h
+index b02ac360..3daed81c 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.h
++++ b/third_party/blink/renderer/core/frame/local_frame_view.h
+@@ -1129,6 +1129,7 @@
+   static bool CollectDraggableRegions(LayoutObject&,
+                                       Vector<DraggableRegionValue>&);
+ 
++  void ForAllPlugins(base::FunctionRef<void(WebPluginContainerImpl&)>);
+   void ForAllChildViewsAndPlugins(
+       base::FunctionRef<void(EmbeddedContentView&)>);
+ 
+@@ -1281,6 +1282,7 @@
+ #endif
+ 
+   PluginSet plugins_;
++  int plugins_iteration_count_ = 0;
+   HeapHashSet<Member<Scrollbar>> scrollbars_;
+ 
+   // TODO(bokan): This is unneeded when root-layer-scrolls is turned on.
 diff --git a/third_party/blink/renderer/core/fullscreen/build.gni b/third_party/blink/renderer/core/fullscreen/build.gni
 index 517f654f..c5f78517 100644
 --- a/third_party/blink/renderer/core/fullscreen/build.gni
@@ -2930,10 +4328,24 @@ index b6c46ba..a848c8f0 100644
    // otherwise we will hit a DCHECK.
    std::unique_ptr<scheduler::WorkerScheduler::PauseHandle> pause_handle_;
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 3e1432b..b7bca27f 100644
+index 3e1432b..fc71fbca 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -6081,6 +6081,11 @@
+@@ -4450,6 +4450,13 @@
+       status: "stable",
+     },
+     {
++      // CHECKs that LocalFrameView::plugins_ is not mutated during iteration.
++      // When disabled, falls back to iterating a snapshot.
++      // https://crbug.com/591965513
++      name: "LocalFrameViewCheckPluginsIteration",
++      status: "stable",
++    },
++    {
+       // Reverse origin trial allowing sites to opt out of Local Network Access
+       // restrictions for WebRTC.
+       name: "LocalNetworkAccessForWebRTCOptOut",
+@@ -6081,6 +6088,11 @@
        status: "stable",
      },
      {
@@ -3010,6 +4422,95 @@ index 76ef983..c0d7138c 100644
  <histogram name="GPU.WebGPU.ReachTier{WebGLState}" enum="WebGPUReachTier"
      expires_after="2027-05-06">
    <owner>arthursonzogni@chromium.org</owner>
+diff --git a/tools/metrics/histograms/metadata/signin/histograms.xml b/tools/metrics/histograms/metadata/signin/histograms.xml
+index 136e861..2aa51f9 100644
+--- a/tools/metrics/histograms/metadata/signin/histograms.xml
++++ b/tools/metrics/histograms/metadata/signin/histograms.xml
+@@ -4415,6 +4415,35 @@
+   </token>
+ </histogram>
+ 
++<histogram name="Signin.SignIn.AccountSwitch{Profile}" enum="SigninAccessPoint"
++    expires_after="2027-04-20">
++  <owner>bsazonov@chromium.org</owner>
++  <owner>chrome-signin-team@google.com</owner>
++  <summary>
++    Records that the user signed in to Chrome as part of an in-profile account
++    switch (while a batch of primary account changes is in progress), and logs
++    the original access point associated with this event. iOS only.
++
++    {Profile}
++  </summary>
++  <token key="Profile" variants="ProfileIndex"/>
++</histogram>
++
++<histogram name="Signin.SignIn.Completed2{Profile}" enum="SigninAccessPoint"
++    expires_after="2027-04-20">
++  <owner>bsazonov@chromium.org</owner>
++  <owner>chrome-signin-team@google.com</owner>
++  <summary>
++    Records that the user signed in to Chrome, and logs the original access
++    point associated with this event. Same as Signin.SignIn.Completed, except
++    that on iOS it is not recorded when signing in as part of an in-profile
++    account switch (which records Signin.SignIn.AccountSwitch instead).
++
++    {Profile}
++  </summary>
++  <token key="Profile" variants="ProfileIndex"/>
++</histogram>
++
+ <histogram name="Signin.SignIn.Completed{Profile}" enum="SigninAccessPoint"
+     expires_after="never">
+ <!-- expires-never: guiding metric (internal: go/chrome-browser-guiding-metrics) -->
+@@ -4790,6 +4819,35 @@
+   </token>
+ </histogram>
+ 
++<histogram name="Signin.SignOut.AccountSwitch{Profile}"
++    enum="SigninSignoutProfile" expires_after="2027-04-20">
++  <owner>bsazonov@chromium.org</owner>
++  <owner>chrome-signin-team@google.com</owner>
++  <summary>
++    Records that the user signed out of Chrome as part of an in-profile account
++    switch (while a batch of primary account changes is in progress), and logs
++    the signout source associated with this event. iOS only.
++
++    {Profile}
++  </summary>
++  <token key="Profile" variants="ProfileIndex"/>
++</histogram>
++
++<histogram name="Signin.SignOut.Completed2{Profile}"
++    enum="SigninSignoutProfile" expires_after="2027-04-20">
++  <owner>bsazonov@chromium.org</owner>
++  <owner>chrome-signin-team@google.com</owner>
++  <summary>
++    Records that the user signed out of Chrome, and logs the signout source
++    associated with this event. Same as Signin.SignOut.Completed, except that on
++    iOS it is not recorded when signing out as part of an in-profile account
++    switch (which records Signin.SignOut.AccountSwitch instead).
++
++    {Profile}
++  </summary>
++  <token key="Profile" variants="ProfileIndex"/>
++</histogram>
++
+ <histogram name="Signin.SignOut.Completed{Profile}" enum="SigninSignoutProfile"
+     expires_after="never">
+ <!-- expires-never: guiding metric (internal: go/chrome-browser-guiding-metrics) -->
+@@ -4801,9 +4859,9 @@
+   <owner>chrome-ds@google.com</owner>
+   <improvement direction="LOWER_IS_BETTER"/>
+   <summary>
+-    Records that the user signed out of Chrome, and logs the original access
+-    point associated with this event. Note that turning off Sync almost always
+-    signs the user out, in which case both this histogram and
++    Records that the user signed out of Chrome, and logs the signout source
++    associated with this event. Note that turning off Sync almost always signs
++    the user out, in which case both this histogram and
+     Signin.SyncTurnOff.Completed are recorded.
+ 
+     This histogram is of special interest to the chrome-ds@. Do not change its
 diff --git a/tools/metrics/histograms/metadata/toasts/histograms.xml b/tools/metrics/histograms/metadata/toasts/histograms.xml
 index 6336c62b0..a11ccdb 100644
 --- a/tools/metrics/histograms/metadata/toasts/histograms.xml
@@ -3023,6 +4524,75 @@ index 6336c62b0..a11ccdb 100644
    <variant name="LensOverlay" summary="lens overlay"/>
    <variant name="LinkCopied" summary="link copied"/>
    <variant name="LinkToHighlightCopied" summary="link to highlight"/>
+diff --git a/ui/webui/resources/cr_components/composebox/contextual_action_menu.ts b/ui/webui/resources/cr_components/composebox/contextual_action_menu.ts
+index c2895819..cc307bbd 100644
+--- a/ui/webui/resources/cr_components/composebox/contextual_action_menu.ts
++++ b/ui/webui/resources/cr_components/composebox/contextual_action_menu.ts
+@@ -365,7 +365,7 @@
+ 
+   close() {
+     this.unboundedOpenRequestId_++;
+-    this.$.menu.close();
++    this.$.menu.close(!this.isConnected);
+   }
+ 
+   private onWindowBlur_ = this.close.bind(this);
+@@ -384,8 +384,7 @@
+     }
+     const height = rect.height;
+ 
+-    if (this.unboundedMenuEnabled &&
+-        this.$.menu.getDialog().hasAttribute('unbounded')) {
++    if (this.isUnboundedDialog_()) {
+       // Unbounded menus use CSS anchor positioning; do not stamp JS inline
+       // coordinates via positionDialog_().
+       if (this.shareTabsFlyoutOpen) {
+@@ -620,6 +619,9 @@
+       this.reposition_();
+     });
+     this.layoutResizeObserver_.observe(document.body);
++    if (this.isUnboundedDialog_()) {
++      this.layoutResizeObserver_.observe(this.$.menu.getDialog());
++    }
+ 
+     if (this.contextManagementInComposeboxEnabled) {
+       this.updateSharingTabsText_();
+@@ -1208,6 +1210,11 @@
+     }
+   }
+ 
++  private isUnboundedDialog_(): boolean {
++    return this.unboundedMenuEnabled &&
++        this.$.menu.getDialog().hasAttribute('unbounded');
++  }
++
+   private updateFlyoutPosition_() {
+     this.updateComplete.then(() => {
+       const trigger =
+@@ -1285,13 +1292,20 @@
+       let flyoutIndent = 0;
+       if (this.shareTabsFlyoutPosition_ === 'bottom') {
+         const rtl = getComputedStyle(this).direction === 'rtl';
++        const isUnbounded = this.isUnboundedDialog_();
+         if (rtl) {
+-          const maxRight = triggerRect.right - flyoutWidth - VIEWPORT_BUFFER_PX;
++          const rightAnchor = isUnbounded ?
++              (window.screenX + triggerRect.right - availLeft) :
++              triggerRect.right;
++          const maxRight = rightAnchor - flyoutWidth - VIEWPORT_BUFFER_PX;
+           flyoutIndent =
+               Math.max(0, Math.min(SHARE_TABS_FLYOUT_INDENT_PX, maxRight));
+         } else {
+-          const maxLeft = viewportWidth - triggerRect.left - flyoutWidth -
+-              VIEWPORT_BUFFER_PX;
++          const availableRight = isUnbounded ?
++              (availLeft + window.screen.availWidth -
++               (window.screenX + triggerRect.left)) :
++              (viewportWidth - triggerRect.left);
++          const maxLeft = availableRight - flyoutWidth - VIEWPORT_BUFFER_PX;
+           flyoutIndent =
+               Math.max(0, Math.min(SHARE_TABS_FLYOUT_INDENT_PX, maxLeft));
+         }
 diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.cpp
 index 62ece58..6ccb1d7 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.cpp
