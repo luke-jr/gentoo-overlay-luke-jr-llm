@@ -198,24 +198,19 @@ LICENSE+=" rar? ( unRAR )"
 # (accepted only explicitly, with **) until 160 is the Early Stable.
 SLOT="beta/fixes"
 
-# The 160 branch's changes after the 160.0.8195.17 tag, up to #710 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.17 tag, up to #718 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
-# main), the parser's attributes on custom elements (crbug 590071829; merged to 159),
-# FileChooser's re-entrant Mojo disconnect (crbug 589865723; merged to 159), HintsManager
+# main), FileChooser's re-entrant Mojo disconnect (crbug 589865723; merged to 159), HintsManager
 # callbacks re-entering its callback map (crbug 590513447; merged to 159), prerender activation
-# using a destroyed NavigationRequest (crbug 591378379; merged to 159), fullscreen elements moved
-# to another document before entering the top layer (crbug 591946354; merged to 159) and
-# off-thread LocalIsolate::AsIsolate() calls (V8 sandbox, crbugs 590863690 and 592453996; in V8's
-# 16.0 branch).
+# using a destroyed NavigationRequest (crbug 591378379; merged to 159) and fullscreen elements
+# moved to another document before entering the top layer (crbug 591946354; merged to 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.17-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
-	chromium-160-custom-element-parser-attributes.patch
 	chromium-160-file-chooser-reentrant-disconnect.patch
 	chromium-160-hints-manager-gather-closures.patch
 	chromium-160-prerender-activation-weakptr.patch
 	chromium-160-fullscreen-hide-popovers-after-top-layer.patch
-	chromium-160-v8-local-isolate-as-isolate-sbxcheck.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
