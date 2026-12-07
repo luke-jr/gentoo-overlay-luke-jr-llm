@@ -1,9 +1,9 @@
 Chromium 160.0.8195.17 + the later changes of its release branch, up to
-2c142f3e3129c17d97e2b33c291dd5f9f43f8073 (refs/branch-heads/8195@{#761}), for the
+2922388718c1a799cc3ed9812d8197cb5d69da44 (refs/branch-heads/8195@{#766}), for the
 160.0.8195.17 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
-chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#761}.
+chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#766}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..2c142f3e3129 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..2922388718c1 and the
 dependencies whose DEPS revision changed: ANGLE 13e18177627e..fa492ecc750f (under
 third_party/angle/), V8 78d78b521506..01c711b58b41 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.17
@@ -66,6 +66,8 @@ Commits contributing to it (oldest first):
   ade15e42dd73 [M160] Synchronize file-logging state on all platforms (8195@{#759})
   5e61bd4d20b6 [M160] [Widget] Add widget platform onboarding banner (8195@{#760})
   2c142f3e3129 [M160] Guard LoginHandler lifetime during auth notification and teardown (8195@{#761})
+  4e99fe81b25d [M160] [blink] Widen TaskAttributionId to 64 bits (8195@{#765})
+  2922388718c1 [M160] Avoid UAF in OnGetTabPageContext after session swap (8195@{#766})
 Dependency commits of those rolls that touch kept files:
   fa492ecc750f [M160] Vulkan: Fix VkImage acquire losing contents (ANGLE: src/libANGLE/renderer/vulkan/vk_helpers.cpp)
   ab903f8f8033 [M160] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
@@ -80,7 +82,7 @@ Dependency commits of those rolls that touch kept files:
   01c711b58b41 Version 16.0.141.12 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.17 tree; every patched file is byte-identical to its
-version at 2c142f3e3129 (or ANGLE's fa492ecc750f) (or V8's 01c711b58b41).
+version at 2922388718c1 (or ANGLE's fa492ecc750f) (or V8's 01c711b58b41).
 
 Apply with git apply.
 
@@ -2925,6 +2927,42 @@ index f3becfac..7a372a0 100644
    }
  }
  
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+index a9ba0122..d9c8b5f4 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+@@ -2431,12 +2431,15 @@
+     return;
+   }
+ 
+-  auto* contextual_session_handle = tab_context_fetch->session.get();
++  // `GetContextualSessionHandle()` can replace and destroy the session that
++  // started this fetch, so re-check `session` after the lookup.
++  auto* current_session_handle =
++      tab_context_fetch->session ? GetContextualSessionHandle() : nullptr;
+   const bool token_active =
+-      contextual_session_handle &&
+-      contextual_session_handle == GetContextualSessionHandle() &&
+-      std::ranges::contains(
+-          contextual_session_handle->GetUploadedContextTokens(), context_token);
++      current_session_handle &&
++      current_session_handle == tab_context_fetch->session.get() &&
++      std::ranges::contains(current_session_handle->GetUploadedContextTokens(),
++                            context_token);
+ 
+   if (page_content_data && token_active) {
+     if (tab_context_fetch->add_tab_context_callback) {
+@@ -2454,8 +2457,8 @@
+     return;
+   }
+ 
+-  if (contextual_session_handle) {
+-    contextual_session_handle->RemoveUploadedContextToken(context_token);
++  if (tab_context_fetch->session) {
++    tab_context_fetch->session->RemoveUploadedContextToken(context_token);
+   }
+   if (!tab_context_fetch->add_tab_context_callback) {
+     ReportTabContextFetchFailure(context_token);
 diff --git a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc b/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
 index 9ee7a8b9..a76fe415 100644
 --- a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
@@ -4746,6 +4784,117 @@ index f8e7f86..11f4966 100644
  COMPONENT_EXPORT(NETWORK_CPP)
  void SanitizeBlockedResponseHeaders(network::mojom::URLResponseHead& response);
  
+diff --git a/third_party/blink/common/BUILD.gn b/third_party/blink/common/BUILD.gn
+index 9173363..3551692 100644
+--- a/third_party/blink/common/BUILD.gn
++++ b/third_party/blink/common/BUILD.gn
+@@ -405,6 +405,7 @@
+     "mediastream/media_devices_unittest.cc",
+     "mediastream/media_stream_mojom_traits_unittest.cc",
+     "messaging/message_port_descriptor_unittest.cc",
++    "messaging/task_attribution_id_mojom_traits_unittest.cc",
+     "mime_util/mime_util_unittest.cc",
+     "navigation/commit_url_unittest.cc",
+     "navigation/preloading_headers_unittest.cc",
+diff --git a/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc b/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc
+index fc2362e..4f33e81 100644
+--- a/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc
++++ b/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc
+@@ -12,6 +12,9 @@
+                   blink::scheduler::TaskAttributionId>::
+     Read(blink::mojom::TaskAttributionId::DataView data,
+          blink::scheduler::TaskAttributionId* out) {
++  if (!blink::scheduler::TaskAttributionId::IsValidValue(data.value())) {
++    return false;
++  }
+   *out = blink::scheduler::TaskAttributionId(data.value());
+   return true;
+ }
+diff --git a/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h b/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h
+index 7960678d..444bbef0 100644
+--- a/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h
++++ b/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h
+@@ -16,7 +16,7 @@
+ struct BLINK_COMMON_EXPORT
+     StructTraits<blink::mojom::TaskAttributionId::DataView,
+                  blink::scheduler::TaskAttributionId> {
+-  static uint32_t value(const blink::scheduler::TaskAttributionId& input) {
++  static uint64_t value(const blink::scheduler::TaskAttributionId& input) {
+     return input.value();
+   }
+ 
+diff --git a/third_party/blink/public/common/scheduler/task_attribution_id.h b/third_party/blink/public/common/scheduler/task_attribution_id.h
+index 3b2628e..f50bbfd 100644
+--- a/third_party/blink/public/common/scheduler/task_attribution_id.h
++++ b/third_party/blink/public/common/scheduler/task_attribution_id.h
+@@ -9,21 +9,35 @@
+ 
+ #include <atomic>
+ #include <compare>
++#include <limits>
++
++#include "base/check.h"
+ 
+ namespace blink::scheduler {
+ 
+-using TaskAttributionIdType = uint32_t;
++using TaskAttributionIdType = uint64_t;
+ 
+ // TaskAttributionId represents the ID of a task scope, encompassing a task and
+ // its continuations. It enables comparison and incrementation operations on it,
+ // while abstracting the underlying value from callers.
+ class TaskAttributionId {
+  public:
++  // Reserve 0 and values above int64_t::max() so IDs never collide with
++  // HashTraits empty/deleted sentinels (0 and UINT64_MAX), stay non-negative
++  // in signed 64-bit tracing fields, and leave a large guard band against wrap.
++  static constexpr TaskAttributionIdType kMaxValidId =
++      std::numeric_limits<int64_t>::max();
++
++  static constexpr bool IsValidValue(TaskAttributionIdType value) {
++    return value > 0 && value <= kMaxValidId;
++  }
++
+   TaskAttributionId() = default;
+   explicit TaskAttributionId(TaskAttributionIdType value) : value_(value) {}
+   TaskAttributionId(const TaskAttributionId&) = default;
+   TaskAttributionId& operator=(const TaskAttributionId&) = default;
+   TaskAttributionIdType value() const { return value_; }
++  bool IsValid() const { return IsValidValue(value_); }
+ 
+   bool operator==(const TaskAttributionId& id) const {
+     return value_ == id.value_;
+@@ -34,11 +48,12 @@
+ 
+   static TaskAttributionId NextId() {
+     static std::atomic<TaskAttributionIdType> next_id(1);
+-    return TaskAttributionId(next_id.fetch_add(1, std::memory_order_relaxed));
++    TaskAttributionIdType id = next_id.fetch_add(1, std::memory_order_relaxed);
++    CHECK(IsValidValue(id));
++    return TaskAttributionId(id);
+   }
+ 
+  private:
+-
+   TaskAttributionIdType value_ = {0};
+ };
+ 
+diff --git a/third_party/blink/public/mojom/messaging/task_attribution_id.mojom b/third_party/blink/public/mojom/messaging/task_attribution_id.mojom
+index 26230e2f..6023dfc 100644
+--- a/third_party/blink/public/mojom/messaging/task_attribution_id.mojom
++++ b/third_party/blink/public/mojom/messaging/task_attribution_id.mojom
+@@ -4,7 +4,9 @@
+ 
+ module blink.mojom;
+ 
+-// This struct represents a TaskAttributionTracker ID.
++// This struct represents a TaskAttributionTracker ID. Valid values are
++// strictly positive signed 64-bit integers ([1, INT64_MAX]), enforced by
++// the C++ StructTraits.
+ struct TaskAttributionId {
+-  uint32 value;
++  uint64 value;
+ };
 diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
 index 5f29cc5..23739015 100644
 --- a/third_party/blink/renderer/core/dom/container_node.cc
@@ -5345,6 +5494,52 @@ index 445c1e75..d61d118 100644
    if (CanBreakAfterLast(*item_results)) {
      state_ = LineBreakState::kTrailing;
      return;
+diff --git a/third_party/blink/renderer/core/messaging/message_port.cc b/third_party/blink/renderer/core/messaging/message_port.cc
+index bb0f9234..747ee27 100644
+--- a/third_party/blink/renderer/core/messaging/message_port.cc
++++ b/third_party/blink/renderer/core/messaging/message_port.cc
+@@ -509,9 +509,16 @@
+ void MessagePort::PostMessageTaskContainer::AddPostMessageTask(
+     scheduler::TaskAttributionInfo* task) {
+   CHECK(task);
+-  auto it = post_message_tasks_.find(task->Id().value());
++  using KeyTraits = HashTraits<scheduler::TaskAttributionIdType>;
++  static_assert(
++      !scheduler::TaskAttributionId::IsValidValue(KeyTraits::EmptyValue()));
++  static_assert(
++      !scheduler::TaskAttributionId::IsValidValue(KeyTraits::DeletedValue()));
++  const scheduler::TaskAttributionId id = task->Id();
++  CHECK(id.IsValid());
++  auto it = post_message_tasks_.find(id.value());
+   if (it == post_message_tasks_.end()) {
+-    post_message_tasks_.insert(task->Id().value(),
++    post_message_tasks_.insert(id.value(),
+                                MakeGarbageCollected<PostMessageTask>(task));
+   } else {
+     it->value->IncrementCounter();
+@@ -524,7 +531,8 @@
+   if (!id) {
+     return nullptr;
+   }
+-  auto it = post_message_tasks_.find(id.value().value());
++  CHECK(id->IsValid());
++  auto it = post_message_tasks_.find(id->value());
+   CHECK(it != post_message_tasks_.end());
+   CHECK(it->value);
+   scheduler::TaskAttributionInfo* task = it->value->GetTask();
+diff --git a/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc b/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc
+index 4f718dd..b0b9f76 100644
+--- a/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc
++++ b/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc
+@@ -69,7 +69,7 @@
+ 
+ int64_t TaskStateIdForTracing(TaskAttributionTaskState* state) {
+   TaskAttributionInfo* info = state ? state->GetTaskAttributionInfo() : nullptr;
+-  return info ? info->Id().value() : 0;
++  return info ? static_cast<int64_t>(info->Id().value()) : 0;
+ }
+ 
+ void BeginBlinkTaskStateTrace(TaskAttributionTaskState* task_state,
 diff --git a/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc b/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
 index d588b25..4038991 100644
 --- a/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
