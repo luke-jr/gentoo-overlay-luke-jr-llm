@@ -221,9 +221,10 @@ KEYWORDS="~amd64 ~arm64"
 # to 160), TurboFan's ReduceJSToObject() widening the receiver type (crbug 592586831; in V8's 16.0
 # branch), view transitions kept by the old document after SkipTransition() moved their element to
 # another document (crbug 591887568; merged to 160), ORB stripping the headers of blocked
-# responses in place, shared with cached signed exchanges (crbug 584002294; merged to 160), and
+# responses in place, shared with cached signed exchanges (crbug 584002294; merged to 160),
 # Turboshaft's instruction selector covering a load it also materialized (crbug 585625637; in V8's
-# 16.0 branch).
+# 16.0 branch), and PermissionManager using a frame destroyed while handling an earlier permission
+# of a multi-permission request (crbug 591244122; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -256,6 +257,7 @@ CHROMIUM_FIXES=(
 	chromium-159-view-transition-owning-document-after-skip.patch
 	chromium-159-orb-blocked-headers-no-in-place-mutation.patch
 	chromium-159-v8-turboshaft-can-cover-exclusive-use.patch
+	chromium-159-permission-manager-multi-request-lifetime.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
