@@ -1,0 +1,151 @@
+Carried fix for restricted crbug 585625637 "[turboshaft] Tighten CanCover to
+prevent duplicate evaluation": InstructionSelector::CanCover() compared only
+static use counts, so it allowed covering a node already used in a register
+by an earlier instruction, or one the same user references on several inputs
+(e.g. Select(load, a, load)): a single load could be both materialized into a
+register and folded as a memory operand, emitting two reads (TurboFan code
+generation, renderer). CanCover() now requires a single use and that the node
+isn't already used, and checks 1-hop intermediates recursively.
+
+From V8 main 63f1e5dd94145e5d9400706d49fbc05498449714 (refs/heads/main@{#113119}),
+merged to V8's 16.0 branch as 608f45bdccde (16.0.141.11), which 160's branch
+hasn't rolled yet (it pins 16.0.141.10). Without its test and docs; applies
+to 160's V8 at 16.0.141.10 cleanly. Drop this patch once 160's branch rolls
+V8 to 16.0.141.11 or later.
+
+diff --git a/v8/src/compiler/backend/instruction-selector.cc b/v8/src/compiler/backend/instruction-selector.cc
+index 03b9c2f..0998921 100644
+--- a/v8/src/compiler/backend/instruction-selector.cc
++++ b/v8/src/compiler/backend/instruction-selector.cc
+@@ -8,6 +8,7 @@
+ #include <optional>
+ 
+ #include "include/v8-internal.h"
++#include "src/base/container-utils.h"
+ #include "src/base/iterator.h"
+ #include "src/base/logging.h"
+ #include "src/base/strong-alias.h"
+@@ -309,71 +310,48 @@
+   return instr;
+ }
+ 
+-namespace {
+-bool is_exclusive_user_of(const Graph* graph, OpIndex user, OpIndex value) {
+-  DCHECK(user.valid());
+-  DCHECK(value.valid());
+-  const Operation& value_op = graph->Get(value);
+-  const Operation& user_op = graph->Get(user);
+-  size_t use_count = base::count_if(
+-      user_op.inputs(), [value](OpIndex input) { return input == value; });
+-  if (V8_UNLIKELY(use_count == 0)) {
+-    // We have a special case here:
+-    //
+-    //         value
+-    //           |
+-    // TruncateWord64ToWord32
+-    //           |
+-    //         user
+-    //
+-    // If emitting user performs the truncation implicitly, we end up calling
+-    // CanCover with value and user such that user might have no (direct) uses
+-    // of value. There are cases of other unnecessary operations that can lead
+-    // to the same situation (e.g. bitwise and, ...). In this case, we still
+-    // cover if value has only a single use and this is one of the direct
+-    // inputs of user, which also only has a single use (in user).
+-    // TODO(nicohartmann@): We might generalize this further if we see use
+-    // cases.
+-    if (!value_op.saturated_use_count.Is(1)) return false;
+-    for (auto input : user_op.inputs()) {
+-      const Operation& input_op = graph->Get(input);
+-      const size_t indirect_use_count = base::count_if(
+-          input_op.inputs(), [value](OpIndex input) { return input == value; });
+-      if (indirect_use_count > 0) {
+-        return input_op.saturated_use_count.Is(1);
+-      }
+-    }
+-    return false;
+-  }
+-  DCHECK_LE(use_count,
+-            graph->Get(value).saturated_use_count.GetMaybeSaturated());
+-  return value_op.saturated_use_count.Is(static_cast<int>(use_count));
+-}
+-}  // namespace
+-
+ bool InstructionSelector::InCurrentBlock(OpIndex node) const {
+   return block(schedule(), node) == current_block_;
+ }
+ 
+ bool InstructionSelector::CanCover(OpIndex user, OpIndex node) const {
++  DCHECK(user.valid());
++  DCHECK(node.valid());
++
+   // 1. Both {user} and {node} must be in the same basic block.
+   if (!InCurrentBlock(node)) {
+     return false;
+   }
+ 
++  // 2. {node} must have a single static use edge in the graph and must not
++  // already be marked as used by a previously selected instruction (e.g. via
++  // address reassociation peeking through an intermediate operation). Check
++  // this even for pure nodes, since covering a pure node can in turn cover an
++  // effectful input such as a load.
+   const Operation& op = Get(node);
+-  // 2. If node does not produce anything, it can be covered.
+-  if (op.Effects().produces.bits() == 0) {
+-    return is_exclusive_user_of(schedule(), user, node);
+-  }
+-
+-  // 3. Otherwise, the {node}'s effect level must match the {user}'s.
+-  if (GetEffectLevel(node) != current_effect_level_) {
++  if (!op.saturated_use_count.Is(1) || IsReallyUsed(node)) {
+     return false;
+   }
+ 
+-  // 4. Only {node} must have value edges pointing to {user}.
+-  return is_exclusive_user_of(schedule(), user, node);
++  // 3. If {node} produces effects, its effect level must match {user}'s.
++  if (op.Effects().produces.bits() != 0 &&
++      GetEffectLevel(node) != current_effect_level_) {
++    return false;
++  }
++
++  // 4. {user} must hold that single use edge, either directly or through an
++  // implicitly folded intermediate operation (e.g. TruncateWord64ToWord32,
++  // bitwise and) that {user} can also cover.
++  const Operation& user_op = Get(user);
++  if (V8_LIKELY(base::contains(user_op.inputs(), node))) {
++    return true;
++  }
++  for (OpIndex input : user_op.inputs()) {
++    if (base::contains(Get(input).inputs(), node)) {
++      return CanCover(user, input);
++    }
++  }
++  return false;
+ }
+ 
+ bool InstructionSelector::CanCoverTrappingLoad(OpIndex user,
+diff --git a/v8/src/compiler/backend/instruction-selector.h b/v8/src/compiler/backend/instruction-selector.h
+index 88cb691..14e1467 100644
+--- a/v8/src/compiler/backend/instruction-selector.h
++++ b/v8/src/compiler/backend/instruction-selector.h
+@@ -545,12 +545,13 @@
+ 
+   // Used in pattern matching during code generation.
+   // Check if {node} can be covered while generating code for the current
+-  // instruction. A node can be covered if the {user} of the node has the only
+-  // edge, the two are in the same basic block, and there are no side-effects
+-  // in-between. The last check is crucial for soundness.
+-  // For pure nodes, CanCover(a,b) is checked to avoid duplicated execution:
+-  // If this is not the case, code for b must still be generated for other
+-  // users, and fusing is unlikely to improve performance.
++  // instruction. A node can be covered if {user} holds its single use edge
++  // (directly or via an implicitly covered intermediate input), no previously
++  // selected instruction already requires {node}'s value in a register, the
++  // two are in the same basic block, and there are no side-effects in-between.
++  // The single-use, unused-register, and effect checks are crucial for
++  // soundness, even for pure nodes (since covering a pure node can in turn
++  // cover an effectful input).
+   bool CanCover(turboshaft::OpIndex user, turboshaft::OpIndex node) const;
+ 
+   bool CanCoverTrappingLoad(turboshaft::OpIndex user,
