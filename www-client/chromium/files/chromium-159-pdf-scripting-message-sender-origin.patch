@@ -1,0 +1,215 @@
+Carried fix for restricted crbug 589392173 "[PDF] Validate sender origin in
+handleScriptingMessage()": the PDF viewer's handleScriptingMessage() acted on
+postMessage() messages without checking the sender's origin, so a page
+embedding a PDF could drive the viewer's scripting interface (e.g. printing,
+selection, saving) as if it were the viewer's own embedder. Messages are
+now accepted only from the expected origin.
+
+From main af6acaab76fb0c01a59a1b6563336ee4e90ce2a9 (refs/heads/main@{#1762238},
+after 159's branch point), merged to 160 as 418976a58f9c
+(refs/branch-heads/8195@{#777}). This is 159's pending cherry-pick (Gerrit
+change 8919066), the same lines as 160's. Without its tests (and their test
+base); applies to 159's files at 8154@{#2649} cleanly. Drop this patch once
+159's branch has the fix.
+
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
+index f4948cf..6459d434 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer.ts
+@@ -236,6 +236,21 @@
+ }
+ // </if> enable_pdf_save_to_drive
+ 
++/**
++ * Returns the serialized origin of `url` if it uses an allowed scheme (http,
++ * https, or chrome-extension), or null otherwise (including opaque and local
++ * schemes such as 'file:', 'externalfile:', or 'content:').
++ */
++function parseAllowedOrigin(url: string): string|null {
++  const origin = URL.parse(url)?.origin;
++  if (!origin ||
++      (!origin.startsWith('http://') && !origin.startsWith('https://') &&
++       !origin.startsWith('chrome-extension://'))) {
++    return null;
++  }
++  return origin;
++}
++
+ export interface PdfViewerElement {
+   $: {
+     content: HTMLElement,
+@@ -373,6 +388,7 @@
+       FormFieldFocusType.NONE;
+   protected accessor loadProgress_: number = 0;
+   private navigator_: PdfNavigator|null = null;
++  private originalOrigin_: string|null = null;
+   protected accessor pageNo_: number = 0;
+   private pdfGetSaveDataInBlocks_: boolean = false;
+   // <if expr="enable_pdf_ink2">
+@@ -537,6 +553,7 @@
+     // </if>
+ 
+     this.embedded_ = this.browserApi!.getStreamInfo().embedded;
++    this.originalOrigin_ = parseAllowedOrigin(this.originalUrl);
+ 
+     if (this.pdfOopifEnabled && !this.embedded_) {
+       // Give the full page PDF viewer focus so it can handle keyboard events
+@@ -1068,11 +1085,44 @@
+     }
+   }
+ 
+-  override handleScriptingMessage(message: MessageEvent<unknown>) {
+-    if (super.handleScriptingMessage(message)) {
++  protected override shouldHandleScriptingMessage(message: MessageEvent):
++      boolean {
++    // Allow all scripting messages from the PDF extension itself or from the
++    // PDF document's own allowed origin (same-origin pages/embedders).
++    if (super.shouldHandleScriptingMessage(message) ||
++        (this.originalOrigin_ !== null &&
++         message.origin === this.originalOrigin_)) {
+       return true;
+     }
+ 
++    // Allow 'print' and 'initialize' regardless of origin from ancestor
++    // embedder frames, while restricting other commands (such as 'selectAll'
++    // and 'getSelectedText') to allowed origins:
++    // 1. The PDF embedder host (`window.parent`), which hosts the PDF
++    //    document's synthetic container frame and posts `{type: 'print'}` for
++    //    `window.print()`, including for 'file:' and 'data:' PDFs.
++    // 2. The directly embedding HTML document (`window.parent.parent`) for an
++    //    embedded PDF (`<embed>` or `<object>`).
++    const dataType = (message.data as {type: string}).type;
++    if (dataType !== 'print' && dataType !== 'initialize') {
++      return false;
++    }
++
++    if (!message.source) {
++      return false;
++    }
++    const parent = window.parent;
++    if (!parent || parent === window) {
++      return false;
++    }
++    if (message.source === parent) {
++      return true;
++    }
++    return this.embedded_ && message.source === parent.parent;
++  }
++
++  protected override handleAuthorizedScriptingMessage(
++      message: MessageEvent<unknown>): boolean {
+     if (this.delayScriptingMessage(message)) {
+       return true;
+     }
+@@ -1082,7 +1132,7 @@
+       case 'getSelectedText':
+         messageType = PostMessageDataType.GET_SELECTED_TEXT;
+         this.pluginController_.getSelectedText().then(
+-            this.handleSelectedTextReply.bind(this));
++            this.sendScriptingMessage.bind(this));
+         break;
+       case 'print':
+         messageType = PostMessageDataType.PRINT;
+diff --git a/chrome/browser/resources/pdf/pdf_viewer_base.ts b/chrome/browser/resources/pdf/pdf_viewer_base.ts
+index 7401a31..ef61fff 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer_base.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer_base.ts
+@@ -88,7 +88,6 @@
+   private initialLoadComplete_: boolean = false;
+   private loaded_: PromiseResolver<void>|null = null;
+   private loadState_: LoadState = LoadState.LOADING;
+-  private overrideSendScriptingMessageForTest_: boolean = false;
+   private parentOrigin_: string|null = null;
+   private parentWindow_: WindowProxy|null = null;
+   private plugin_: HTMLEmbedElement|null = null;
+@@ -338,6 +337,10 @@
+       return true;
+     }
+ 
++    if (!this.shouldHandleScriptingMessage(message)) {
++      return false;
++    }
++
+     if (this.parentWindow_ !== message.source) {
+       this.parentWindow_ = message.source as WindowProxy;
+       this.parentOrigin_ = message.origin;
+@@ -346,10 +349,28 @@
+         this.sendDocumentLoadedMessage();
+       }
+     }
+-    return false;
++
++    return this.handleAuthorizedScriptingMessage(message);
+   }
+ 
+   /**
++   * Returns whether `message` comes from a sender allowed to dispatch the
++   * requested scripting command. Defaults to allowing only same-origin
++   * messages; subclasses may override to allow additional senders.
++   */
++  protected shouldHandleScriptingMessage(message: MessageEvent): boolean {
++    return message.origin === window.location.origin;
++  }
++
++  /**
++   * Dispatches a scripting message that has already passed
++   * `shouldHandleScriptingMessage()`.
++   * @return Whether the message was handled.
++   */
++  protected abstract handleAuthorizedScriptingMessage(message: MessageEvent):
++      boolean;
++
++  /**
+    * @return Whether the message was delayed and added to the queue.
+    */
+   delayScriptingMessage(message: MessageEvent): boolean {
+@@ -495,10 +516,6 @@
+     this.isUserInitiatedEvent = userInitiated;
+   }
+ 
+-  overrideSendScriptingMessageForTest() {
+-    this.overrideSendScriptingMessageForTest_ = true;
+-  }
+-
+   /**
+    * Send a scripting message outside the extension (typically to
+    * PdfScriptingApi in a page containing the extension).
+@@ -556,20 +573,6 @@
+     record(UserAction.ZOOM_OUT);
+   }
+ 
+-  /** Handles a selected text reply from the current controller. */
+-  protected handleSelectedTextReply(message: SelectedTextData) {
+-    if (this.overrideSendScriptingMessageForTest_) {
+-      this.overrideSendScriptingMessageForTest_ = false;
+-      try {
+-        this.sendScriptingMessage(message);
+-      } finally {
+-        this.parentWindow_!.postMessage('flush', '*');
+-      }
+-      return;
+-    }
+-    this.sendScriptingMessage(message);
+-  }
+-
+   protected rotateClockwise() {
+     record(UserAction.ROTATE);
+     this.currentController!.rotateClockwise();
+diff --git a/chrome/browser/resources/pdf/pdf_viewer_print.ts b/chrome/browser/resources/pdf/pdf_viewer_print.ts
+index d99bf26..9fa9688 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer_print.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer_print.ts
+@@ -191,11 +191,8 @@
+     this.pluginController_.viewportChanged();
+   }
+ 
+-  override handleScriptingMessage(message: MessageEvent) {
+-    if (super.handleScriptingMessage(message)) {
+-      return true;
+-    }
+-
++  protected override handleAuthorizedScriptingMessage(message: MessageEvent):
++      boolean {
+     if (this.handlePrintPreviewScriptingMessage_(message)) {
+       return true;
+     }

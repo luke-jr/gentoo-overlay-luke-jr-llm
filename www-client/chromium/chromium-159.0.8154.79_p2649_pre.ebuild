@@ -226,8 +226,9 @@ KEYWORDS="~amd64 ~arm64"
 # 16.0 branch), parser-initiated DOM removals skipping RemoveChild()'s pre-removal steps (crbug
 # 593211514; merged to 160), LocalFrameView's plugin set changed while being iterated (crbug
 # 591965513; merged to 160), TaskAttributionId's 32-bit counter wrapping into reserved hash keys
-# (crbug 592597760; merged to 160), and the contextual searchbox using a session destroyed by its
-# own lookup after a tab context fetch (crbug 590484048; merged to 160).
+# (crbug 592597760; merged to 160), the contextual searchbox using a session destroyed by its own
+# lookup after a tab context fetch (crbug 590484048; merged to 160), and the PDF viewer accepting
+# scripting messages from other origins (crbug 589392173; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -264,6 +265,7 @@ CHROMIUM_FIXES=(
 	chromium-159-local-frame-view-plugins-iteration.patch
 	chromium-159-task-attribution-id-64-bit.patch
 	chromium-159-contextual-searchbox-tab-context-session-swap.patch
+	chromium-159-pdf-scripting-message-sender-origin.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
