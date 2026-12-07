@@ -1,12 +1,12 @@
 Chromium 160.0.8195.17 + the later changes of its release branch, up to
-c01374c68ec1025b5adbd02bdbc7b3f673db1284 (refs/branch-heads/8195@{#667}), for the
+df0ae1c05fe51cc9815fd006e5e9e1f68460d786 (refs/branch-heads/8195@{#676}), for the
 160.0.8195.17 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
-chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#666}.
+chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#674}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..c01374c68ec1 (no
-dependency's DEPS revision changes with kept files), as served by Gitiles, with
-scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.17
-tree's files): left out are files not in the release tarball,
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..df0ae1c05fe5 and the
+dependency whose DEPS revision changed: V8 78d78b521506..9c0be9879704 (under v8/), as served
+by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against
+the 160.0.8195.17 tree's files): left out are files not in the release tarball,
 iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
 other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
 (the branch's "Incrementing VERSION" commits after the 160.0.8195.17 tag are not tags yet),
@@ -16,9 +16,16 @@ Commits contributing to it (oldest first):
   ec8169708636 [M160] Workers: Guard DedicatedWorkerHost binders before script load (8195@{#662})
   a038e4c0b3d3 [M160] Don't touch the JS heap when a response body finishes loading (8195@{#664})
   7dfebb1cd655 [M160] Validate object lifetimes during service worker client focus (8195@{#666})
+  2f5d8e430862 Roll commits from side projects in M160 (V8 78d78b521506..9c0be9879704, 8195@{#672})
+  a3ba28c2797d [M160] Guard SharedWorkerServiceImpl::ConnectToWorker across AllowSharedWorker() (8195@{#674})
+Dependency commits of those rolls that touch kept files:
+  ab903f8f8033 [M160] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
+  7cd33f2b154d [M160] [turbofan] Add TypeGuard on ReduceJSToObject true arm (V8: src/compiler/js-typed-lowering.cc)
+  e489f9484fb0 [M160] [compiler] Preserve control input on lowered closure and array calls (V8: src/compiler/js-generic-lowering.cc)
+  9c0be9879704 Version 16.0.141.9 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.17 tree; every patched file is byte-identical to its
-version at c01374c68ec1.
+version at df0ae1c05fe5 (or V8's 9c0be9879704).
 
 Apply with git apply.
 
@@ -326,6 +333,152 @@ index 755e258..ed3819c 100644
    // For observing Network Service connection errors only.
    mojo::Remote<network::mojom::URLLoaderFactory>
        network_service_connection_error_handler_holder_;
+diff --git a/content/browser/worker_host/shared_worker_service_impl.cc b/content/browser/worker_host/shared_worker_service_impl.cc
+index 7a72dd2..435e34e 100644
+--- a/content/browser/worker_host/shared_worker_service_impl.cc
++++ b/content/browser/worker_host/shared_worker_service_impl.cc
+@@ -16,6 +16,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/observer_list.h"
+ #include "base/timer/elapsed_timer.h"
+@@ -40,6 +41,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/shared_worker_instance.h"
+ #include "content/public/browser/site_isolation_policy.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/common/content_switches.h"
+@@ -153,7 +155,7 @@
+     blink::mojom::SharedWorkerCreationContextType creation_context_type,
+     const blink::MessagePortChannel& message_port,
+     scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory,
+-    const std::optional<blink::StorageKey>& storage_key_override) {
++    std::optional<blink::StorageKey> storage_key_override) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+ 
+   RenderFrameHostImpl* render_frame_host =
+@@ -204,8 +206,11 @@
+         (storage_key_override->IsFirstPartyContext() &&
+          (storage_key_override->origin() ==
+           render_frame_host->GetStorageKey().origin())));
++  std::optional<blink::StorageKey> fallback_storage_key;
+   const blink::StorageKey& storage_key =
+-      storage_key_override.value_or(render_frame_host->GetStorageKey());
++      storage_key_override
++          ? *storage_key_override
++          : fallback_storage_key.emplace(render_frame_host->GetStorageKey());
+ 
+   // Ensure that the requesting process can access data for the storage key's
+   // origin before connecting to or creating a shared worker.
+@@ -277,15 +282,34 @@
+     }
+   }
+ 
+-  RenderFrameHost* main_frame = render_frame_host->frame_tree()->GetMainFrame();
++  const base::WeakPtr<SharedWorkerServiceImpl> weak_this =
++      weak_factory_.GetWeakPtr();
++  const WeakDocumentPtr weak_document = render_frame_host->GetWeakDocumentPtr();
++
+   // TODO(crbug.com/379869738) Remove GetUnsafeValue.
+-  if (!GetContentClient()->browser()->AllowSharedWorker(
++  const bool allow_shared_worker =
++      GetContentClient()->browser()->AllowSharedWorker(
+           info->url, render_frame_host->ComputeSiteForCookies(),
+-          main_frame->GetLastCommittedOrigin(), info->options->name,
+-          storage_key, info->same_site_cookies,
++          render_frame_host->frame_tree()
++              ->GetMainFrame()
++              ->GetLastCommittedOrigin(),
++          info->options->name, storage_key, info->same_site_cookies,
+           render_frame_host->GetBrowserContext(),
+           client_render_frame_host_id.child_id.GetUnsafeValue(),
+-          client_render_frame_host_id.frame_routing_id)) {
++          client_render_frame_host_id.frame_routing_id);
++  // `AllowSharedWorker()` may synchronously trigger UI updates, navigation, or
++  // frame/service teardown. Re-verify that both this service and the requesting
++  // document are still valid before continuing.
++  if (!allow_shared_worker || !weak_this) {
++    ScriptLoadFailed(std::move(client), /*error_message=*/"");
++    return;
++  }
++
++  render_frame_host =
++      RenderFrameHostImpl::From(weak_document.AsRenderFrameHostIfValid());
++  if (!render_frame_host ||
++      RenderFrameHostImpl::FromID(client_render_frame_host_id) !=
++          render_frame_host) {
+     ScriptLoadFailed(std::move(client), /*error_message=*/"");
+     return;
+   }
+@@ -744,6 +768,7 @@
+   return nullptr;
+ }
+ 
++// static
+ void SharedWorkerServiceImpl::ScriptLoadFailed(
+     mojo::PendingRemote<blink::mojom::SharedWorkerClient> client,
+     const std::string& error_message) {
+diff --git a/content/browser/worker_host/shared_worker_service_impl.h b/content/browser/worker_host/shared_worker_service_impl.h
+index 0c974ae..82892139 100644
+--- a/content/browser/worker_host/shared_worker_service_impl.h
++++ b/content/browser/worker_host/shared_worker_service_impl.h
+@@ -6,6 +6,7 @@
+ #define CONTENT_BROWSER_WORKER_HOST_SHARED_WORKER_SERVICE_IMPL_H_
+ 
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <string>
+ #include <utility>
+@@ -21,6 +22,7 @@
+ #include "content/public/common/child_process_id.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "net/storage_access_api/status.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "third_party/blink/public/common/tokens/tokens.h"
+ #include "third_party/blink/public/mojom/loader/fetch_client_settings_object.mojom.h"
+ #include "third_party/blink/public/mojom/security_context/outside_context_csp_violation_reporter.mojom.h"
+@@ -30,7 +32,6 @@
+ 
+ namespace blink {
+ class MessagePortChannel;
+-class StorageKey;
+ }  // namespace blink
+ 
+ namespace url {
+@@ -87,7 +88,8 @@
+ 
+   // Creates the worker if necessary or connects to an already existing worker.
+   // `storage_key_override` is used to grant access to unpartitioned workers
+-  // in a partitioned context.
++  // in a partitioned context. Passed by value so it cannot dangle if the
++  // calling connector is destroyed during synchronous embedder checks.
+   void ConnectToWorker(
+       GlobalRenderFrameHostId client_render_frame_host_id,
+       blink::mojom::SharedWorkerInfoPtr info,
+@@ -95,7 +97,7 @@
+       blink::mojom::SharedWorkerCreationContextType creation_context_type,
+       const blink::MessagePortChannel& port,
+       scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory,
+-      const std::optional<blink::StorageKey>& storage_key_override);
++      std::optional<blink::StorageKey> storage_key_override);
+ 
+   // Returns the SharedWorkerHost associated with this token. Clients should
+   // not hold on to the pointer, as it may become invalid when the worker exits.
+@@ -168,7 +170,7 @@
+       const blink::StorageKey& storage_key,
+       const blink::mojom::SharedWorkerSameSiteCookies same_site_cookies);
+ 
+-  void ScriptLoadFailed(
++  static void ScriptLoadFailed(
+       mojo::PendingRemote<blink::mojom::SharedWorkerClient> client,
+       const std::string& error_message);
+ 
 diff --git a/content/common/features.cc b/content/common/features.cc
 index 975a2850..8942745 100644
 --- a/content/common/features.cc
@@ -467,3 +620,102 @@ index f85e652..6d14a7ca 100644
    }
  
    // This should be called after OriginTrialContext::AddTokens() to install
+diff --git a/v8/include/v8-version.h b/v8/include/v8-version.h
+index a9a018a..6fa222e 100644
+--- a/v8/include/v8-version.h
++++ b/v8/include/v8-version.h
+@@ -11,7 +11,7 @@
+ #define V8_MAJOR_VERSION 16
+ #define V8_MINOR_VERSION 0
+ #define V8_BUILD_NUMBER 141
+-#define V8_PATCH_LEVEL 8
++#define V8_PATCH_LEVEL 9
+ 
+ // Use 1 for candidates and 0 otherwise.
+ // (Boolean macro values are not supported by all preprocessors.)
+diff --git a/v8/src/compiler/js-generic-lowering.cc b/v8/src/compiler/js-generic-lowering.cc
+index e40d7a2..668957d 100644
+--- a/v8/src/compiler/js-generic-lowering.cc
++++ b/v8/src/compiler/js-generic-lowering.cc
+@@ -687,9 +687,13 @@
+   static_assert(JSCreateClosureNode::FeedbackCellIndex() == 0);
+   node->InsertInput(zone(), 0,
+                     jsgraph()->ConstantNoHole(shared_info, broker()));
+-  node->RemoveInput(4);  // control
+ 
+-  ReplaceWithBuiltinCall(node, Builtin::kFastNewClosure);
++  // Preserve the control input so the call cannot float above a resumable
++  // loop's SwitchOnGeneratorState where its context input may be undefined.
++  Callable callable =
++      Builtins::CallableFor(isolate(), Builtin::kFastNewClosure);
++  ReplaceWithBuiltinCall(node, callable, FrameStateFlagForCall(node),
++                         Operator::kNoDeopt | Operator::kNoThrow);
+ }
+ 
+ void JSGenericLowering::LowerJSCreateFunctionContext(Node* node) {
+@@ -780,8 +784,12 @@
+   static_assert(JSCreateEmptyLiteralArrayNode::FeedbackVectorIndex() == 0);
+   node->InsertInput(zone(), 1,
+                     jsgraph()->TaggedIndexConstant(p.feedback().index()));
+-  node->RemoveInput(4);  // control
+-  ReplaceWithBuiltinCall(node, Builtin::kCreateEmptyArrayLiteral);
++  // Preserve the control input so the call cannot float above a resumable
++  // loop's SwitchOnGeneratorState.
++  Callable callable =
++      Builtins::CallableFor(isolate(), Builtin::kCreateEmptyArrayLiteral);
++  ReplaceWithBuiltinCall(node, callable, FrameStateFlagForCall(node),
++                         Operator::kNoDeopt | Operator::kNoThrow);
+ }
+ 
+ void JSGenericLowering::LowerJSCreateArrayFromIterable(Node* node) {
+diff --git a/v8/src/compiler/js-typed-lowering.cc b/v8/src/compiler/js-typed-lowering.cc
+index af98d71..eb5018e 100644
+--- a/v8/src/compiler/js-typed-lowering.cc
++++ b/v8/src/compiler/js-typed-lowering.cc
+@@ -1344,6 +1344,9 @@
+     return Replace(receiver);
+   }
+ 
++  Type node_type = NodeProperties::GetType(node);
++  DCHECK(node_type.Is(Type::Receiver()));
++
+   // Check whether {receiver} is a spec object.
+   Node* check = graph()->NewNode(simplified()->ObjectIsReceiver(), receiver);
+   Node* branch =
+@@ -1351,7 +1354,10 @@
+ 
+   Node* if_true = graph()->NewNode(common()->IfTrue(), branch);
+   Node* etrue = effect;
+-  Node* rtrue = receiver;
++  // Preserve {node}'s receiver type on the true branch so collapsing the
++  // resulting Phi cannot widen the type back to {receiver}.
++  Node* rtrue = etrue = graph()->NewNode(common()->TypeGuard(node_type),
++                                         receiver, etrue, if_true);
+ 
+   Node* if_false = graph()->NewNode(common()->IfFalse(), branch);
+   Node* efalse = effect;
+@@ -1368,10 +1374,10 @@
+                          jsgraph()->HeapConstantNoHole(callable.code()),
+                          receiver, context, frame_state, efalse, if_false);
+ 
+-    // We preserve the type of {node}. This is generally useful (to  enable
++    // We preserve the type of {node}. This is generally useful (to enable
+     // type-based optimizations), and is also required in order to help
+     // verification of TypeGuards.
+-    NodeProperties::SetType(call, NodeProperties::GetType(node));
++    NodeProperties::SetType(call, node_type);
+   }
+ 
+   // Update potential {IfException} uses of {node} to point to the above
+diff --git a/v8/src/compiler/simplified-operator-reducer.cc b/v8/src/compiler/simplified-operator-reducer.cc
+index 04ea57f..4834f0c 100644
+--- a/v8/src/compiler/simplified-operator-reducer.cc
++++ b/v8/src/compiler/simplified-operator-reducer.cc
+@@ -88,7 +88,6 @@
+     case IrOpcode::kChangeFloat64ToTagged: {
+       Float64Matcher m(node->InputAt(0));
+       if (m.HasResolvedValue()) return ReplaceNumber(m.ResolvedValue());
+-      if (m.IsChangeTaggedToFloat64()) return Replace(m.node()->InputAt(0));
+       break;
+     }
+     case IrOpcode::kChangeFloat64OrUndefinedToTagged: {
