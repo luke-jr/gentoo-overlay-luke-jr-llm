@@ -1,10 +1,10 @@
 Chromium 159.0.8154.79 + the later changes of its release branch, up to
-87a4a0f462f343c6681b087bf313cfa7ab0d4ed1 (refs/branch-heads/8154@{#2649}), for the
+34e2f79fa7d9e2197a5d0c1ccacdc3c25716a6d7 (refs/branch-heads/8154@{#2651}), for the
 159.0.8154.79 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.79.patch). The newest change it carries is
-8154@{#2649}.
+8154@{#2651}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..87a4a0f462f3 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..34e2f79fa7d9 and the
 dependencies whose DEPS revision changed: ANGLE be55a7fd498a..a7c669049dfa (under
 third_party/angle/), V8 2e3ba7cdbf81..b9b1968b93c6 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.79
@@ -49,6 +49,8 @@ Commits contributing to it (oldest first):
   fc994536ddbe [M159] [Focus] Guard Focused Tab Group Restore to Whole-Window Restores (8154@{#2644})
   c4c953be4b60 [M159] Take fullscreen WeakPtrs before focusing or activating the window (8154@{#2646})
   87a4a0f462f3 [M159] Guard frame lifetime across multi-permission requests (8154@{#2649})
+  6fb74a8b8e02 [M159] [ntp][ogb] Only forward async and hl from paramsencoded (8154@{#2650})
+  34e2f79fa7d9 [M159] [webapps] Guard ManifestUrlChanged against host destruction (8154@{#2651})
 Dependency commits of those rolls that touch kept files:
   a7c669049dfa [M159] Vulkan: Fix VkImage acquire losing contents (ANGLE: src/libANGLE/renderer/vulkan/vk_helpers.cpp)
   ce695f89a8a8 [M159] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
@@ -62,7 +64,7 @@ Dependency commits of those rolls that touch kept files:
   b9b1968b93c6 Version 15.9.128.63 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.79 tree; every patched file is byte-identical to its
-version at 87a4a0f462f3 (or ANGLE's a7c669049dfa) (or V8's b9b1968b93c6).
+version at 34e2f79fa7d9 (or ANGLE's a7c669049dfa) (or V8's b9b1968b93c6).
 
 Apply with git apply.
 
@@ -1919,6 +1921,29 @@ index 9ee7a8b9..a76fe415 100644
    // Record usage for customize chrome promo.
  #if !BUILDFLAG(IS_ANDROID)
    if (feature_promo_helper_) {
+diff --git a/chrome/browser/ui/webui/new_tab_page/untrusted_source.cc b/chrome/browser/ui/webui/new_tab_page/untrusted_source.cc
+index 51506a34..0beb21de 100644
+--- a/chrome/browser/ui/webui/new_tab_page/untrusted_source.cc
++++ b/chrome/browser/ui/webui/new_tab_page/untrusted_source.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/webui/new_tab_page/untrusted_source.h"
+ 
++#include <map>
+ #include <numeric>
+ #include <optional>
+ #include <string>
+@@ -179,6 +180,10 @@
+       base::Base64Decode(query_params, &query_params);
+       if (!query_params.empty() && query_params.starts_with("&")) {
+         params = ExtractQueryParams(query_params.substr(1));
++        // Limit which keys the frame can add to the credentialed request.
++        std::erase_if(params, [](const auto& param) {
++          return param.first != "async" && param.first != "hl";
++        });
+       }
+     }
+ 
 diff --git a/chrome/browser/web_applications/proto/web_app_url_pattern.proto b/chrome/browser/web_applications/proto/web_app_url_pattern.proto
 index 92e4799..da946550 100644
 --- a/chrome/browser/web_applications/proto/web_app_url_pattern.proto
@@ -3132,6 +3157,24 @@ index fcdaea54..afd354be 100644
    }
  }
  
+diff --git a/content/browser/manifest/manifest_manager_host.cc b/content/browser/manifest/manifest_manager_host.cc
+index 84cbe68a..b09b2da7 100644
+--- a/content/browser/manifest/manifest_manager_host.cc
++++ b/content/browser/manifest/manifest_manager_host.cc
+@@ -369,7 +369,13 @@
+ 
+ void ManifestManagerHost::ManifestUrlChanged(const GURL& manifest_url) {
+   last_manifest_success_result_ = std::nullopt;
++  base::WeakPtr<ManifestManagerHost> weak_this = weak_factory_.GetWeakPtr();
+   static_cast<PageImpl&>(page()).UpdateManifestUrl(manifest_url);
++  // Updating the manifest URL synchronously notifies WebContentsObservers,
++  // which may replace or destroy the Page and this host.
++  if (!weak_this) {
++    return;
++  }
+   if (HasManifestSubscriptions()) {
+     MaybeFetchManifestForSubscriptions();
+   }
 diff --git a/content/browser/media/media_devices_util.cc b/content/browser/media/media_devices_util.cc
 index f087f32..8576650 100644
 --- a/content/browser/media/media_devices_util.cc
@@ -3613,10 +3656,43 @@ index b98bb3c..4bcbf43 100644
    std::move(callback).Run(std::move(result));
  }
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index bffb45c..4a3f224 100644
+index bffb45c..cc09f29d 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5087,12 +5087,23 @@
+@@ -1224,6 +1224,22 @@
+   }
+ }
+ 
++void WebContentsImpl::WebContentsObserverList::NotifyDidUpdateWebManifestURL(
++    PageImpl& page,
++    GURL manifest_url) {
++  TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
++               "WebContentsObserverList::NotifyDidUpdateWebManifestURL");
++  base::AutoReset<bool> scope(&is_notifying_observers_, true);
++  base::WeakPtr<PageImpl> weak_page = page.GetWeakPtrImpl();
++  for (WebContentsObserver& observer : observers_) {
++    if (!weak_page || !weak_page->IsPrimary()) {
++      return;
++    }
++    observer.DidUpdateWebManifestURL(&weak_page->GetMainDocument(),
++                                     manifest_url);
++  }
++}
++
+ // WebContentsImpl -------------------------------------------------------------
+ 
+ namespace {
+@@ -2572,8 +2588,7 @@
+   OPTIONAL_TRACE_EVENT2("content", "WebContentsImpl::NotifyManifestUrlChanged",
+                         "render_frame_host", &page.GetMainDocument(),
+                         "manifest_url", manifest_url);
+-  observers_.NotifyObservers(&WebContentsObserver::DidUpdateWebManifestURL,
+-                             &page.GetMainDocument(), *manifest_url);
++  observers_.NotifyDidUpdateWebManifestURL(page, std::move(*manifest_url));
+ }
+ 
+ WebUI* WebContentsImpl::GetWebUI() {
+@@ -5087,12 +5102,23 @@
        ContainsOrIsFocusedWebContents() ||
        GetContentClient()->browser()->IsFullscreenAllowedForUnfocusedWebContents(
            this));
@@ -3640,7 +3716,7 @@ index bffb45c..4a3f224 100644
  
    // When WebView is the `delegate_` we can end up with VisualProperties changes
    // synchronously. Notify the view ahead so it can handle the transition.
-@@ -5101,9 +5112,6 @@
+@@ -5101,9 +5127,6 @@
    }
  
    if (delegate_) {
@@ -3650,7 +3726,7 @@ index bffb45c..4a3f224 100644
      delegate_->EnterFullscreenModeForTab(requesting_frame, options);
      if (!weak_ptr) {
        return;
-@@ -5135,8 +5143,8 @@
+@@ -5135,8 +5158,8 @@
                           base::TimeTicks::Now());
  
    if (delegate_) {
@@ -3661,6 +3737,24 @@ index bffb45c..4a3f224 100644
      base::WeakPtr<WebContents> weak_ptr = GetWeakPtr();
      delegate_->ExitFullscreenModeForTab(this);
      if (!weak_ptr) {
+diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
+index 48c57ca..846fffa 100644
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -1960,6 +1960,13 @@
+         NavigationObserverMethod observer_method,
+         NavigationHandle* navigation_handle);
+ 
++    // Notifies observers via DidUpdateWebManifestURL() while `page` remains
++    // alive and primary. Stops immediately if an observer destroys `page` or
++    // causes it to stop being the primary page (for example, via a synchronous
++    // navigation or early RenderFrameHost swap), preventing subsequent
++    // observers from receiving a dangling RenderFrameHost*.
++    void NotifyDidUpdateWebManifestURL(PageImpl& page, GURL manifest_url);
++
+     // Exposed to deal with IPC message handlers which need to stop iteration
+     // early.
+     const base::ObserverList<
 diff --git a/content/browser/worker_host/shared_worker_service_impl.cc b/content/browser/worker_host/shared_worker_service_impl.cc
 index a12aab6..e54f1e6 100644
 --- a/content/browser/worker_host/shared_worker_service_impl.cc
