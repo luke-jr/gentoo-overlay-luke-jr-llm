@@ -12,19 +12,19 @@ From main 74738430b0d7aab39076037ddbf5dadaf476c301 (refs/heads/main@{#1759444},
 after 159's branch point), merged to 160 as d738212d0c86
 (refs/branch-heads/8195@{#249}). 159's cherry-pick (Gerrit change 8900946) is
 pending and has unresolved conflict markers, so this is my own backport to
-159's files at 8154@{#2518}, without the tests:
+159's files (redone at 8154@{#2658}), without the tests:
 - display_lock_document_state.{h,cc}: as 160, except ShouldDeferTopLayerCheck()
   uses 159's IsFlatTreeTraversalForbidden() || IsInSlotAssignmentRecalc() in
   place of 160's SlotAssignmentRecalcInProgressScope::IsActive(), which 159
   doesn't have.
 - display_lock_context.cc: as 160, keeping 159's own up-front
   RecalcSlotAssignments() and context loop (from other changes).
-- style_engine.{h,cc}: adds UpdateStyleRecalcRootAfterDetach() as in 160;
-  160's DetachDisplayLockedFlatTreeMovedNodesIfNeeded() hunks are left out,
-  because 159 has no queue of flat-tree moved nodes (moveBefore()).
-- dom/node.cc: left out, because all its hunks feed that moved-nodes queue.
-  The variant where moveBefore()/slot reassignment puts a top-layer element
-  under an already-locked context is therefore NOT fixed here.
+- style_engine.{h,cc} and dom/node.cc: 160's hunks. Since 8154@{#2658}
+  ("Postpone layout detach of moved elements until slot assignment is
+  clean"), 159 has the queue of flat-tree moved nodes they extend, so the
+  moveBefore()/slot reassignment variant (a top-layer element moved under an
+  already-locked context) is fixed here too; before #2658 these hunks were
+  left out (only UpdateStyleRecalcRootAfterDetach() was added).
 - document.h, slot_assignment_recalc_forbidden_scope.h: 159 keeps the
   slot-assignment-recalc-forbidden counter in DCHECK builds only; the fix
   reads it, so it is kept in release builds too, as 160 does.
@@ -34,10 +34,10 @@ pending and has unresolved conflict markers, so this is my own backport to
 Drop this patch once 159's branch has the fix (compare what lands with this).
 
 diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
-index f36114d..2315dc8 100644
+index 17914ea..0f97f4ae 100644
 --- a/third_party/blink/renderer/core/css/style_engine.cc
 +++ b/third_party/blink/renderer/core/css/style_engine.cc
-@@ -4998,6 +4998,23 @@ void StyleEngine::Trace(Visitor* visitor) const {
+@@ -5047,14 +5047,43 @@
    FontSelectorClient::Trace(visitor);
  }
  
@@ -58,23 +58,138 @@ index f36114d..2315dc8 100644
 +  }
 +}
 +
- namespace {
- 
- inline bool MayHaveFlatTreeChildren(const Element& element) {
+ void StyleEngine::DetachDisplayLockedFlatTreeMovedNodesIfNeeded() {
+   if (flat_tree_moved_nodes_.empty()) {
+     return;
+   }
+   HeapHashSet<WeakMember<Node>> moved_nodes;
+   moved_nodes.swap(flat_tree_moved_nodes_);
+-  if (GetDocument().GetDisplayLockDocumentState().LockedDisplayLockCount() ==
+-      0) {
++  DisplayLockDocumentState& display_lock_state =
++      GetDocument().GetDisplayLockDocumentState();
++  if (!GetDocument().TopLayerElements().empty()) {
++    // Flat-tree moves via moveBefore() or slot reassignment keep open
++    // popovers/dialogs in the top layer without calling
++    // ElementAddedToTopLayer() or ElementRemovedFromTopLayer(). Recompute which
++    // display locks have top-layer descendants now that slot assignments are
++    // clean. This must happen even if no locks are currently locked (so
++    // unlocked locks update SubtreeHasTopLayerElement()) and before checking
++    // LockedAncestorPreventingStyle() below (as a moved top-layer descendant
++    // unlocks an off-screen content-visibility:auto ancestor).
++    display_lock_state.UpdateTopLayerElementAncestorLocks();
++  }
++  if (display_lock_state.LockedDisplayLockCount() == 0) {
+     return;
+   }
+   for (Node* node : moved_nodes) {
+@@ -5071,17 +5100,7 @@
+       {
+         DetachLayoutTreeScope detach_scope(*this);
+         node->DetachLayoutTree();
+-        if (Node* root_node = style_recalc_root_.GetRootNode();
+-            root_node && !root_node->IsDocumentNode() &&
+-            !root_node->IsDirtyForStyleRecalc() &&
+-            !root_node->ChildNeedsStyleRecalc()) {
+-          style_recalc_root_.Clear();
+-          if (Element* document_element = GetDocument().documentElement();
+-              document_element && (document_element->IsDirtyForStyleRecalc() ||
+-                                   document_element->ChildNeedsStyleRecalc())) {
+-            style_recalc_root_.Update(nullptr, &GetDocument());
+-          }
+-        }
++        UpdateStyleRecalcRootAfterDetach();
+       }
+       node->SetStyleChangeOnInsertion();
+       node->SetForceReattachLayoutTree();
 diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
-index cf23252..911b9fd 100644
+index df03286..713a59d 100644
 --- a/third_party/blink/renderer/core/css/style_engine.h
 +++ b/third_party/blink/renderer/core/css/style_engine.h
-@@ -599,6 +599,9 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
-   void FlatTreePositionChanged(Node& node) {
-     style_recalc_root_.FlatTreePositionChanged(node);
+@@ -623,6 +623,9 @@
    }
+   bool HasFlatTreeMovedNodes() const { return !flat_tree_moved_nodes_.empty(); }
+   void DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
 +  // Repairs `style_recalc_root_` if DetachLayoutTree() cleared dirty bits on
 +  // the current recalc root while ancestors still have ChildNeedsStyleRecalc().
 +  void UpdateStyleRecalcRootAfterDetach();
    void PseudoElementRemoved(Element& originating_element) {
      layout_tree_rebuild_root_.SubtreeModified(originating_element);
    }
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index 5d1ea91..0cd5066 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -4036,7 +4036,8 @@
+   const bool had_style_or_layout = IsDirtyForStyleRecalc() ||
+                                    ChildNeedsStyleRecalc() || style ||
+                                    GetLayoutObject();
+-  if (ShouldSkipMarkingStyleDirty()) {
++  const bool skip_marking_style_dirty = ShouldSkipMarkingStyleDirty();
++  if (skip_marking_style_dirty) {
+     // If we should not mark the node dirty in the new flat tree position,
+     // detach to make sure all computes styles, layout objects, and dirty
+     // flags are cleared.
+@@ -4046,12 +4047,10 @@
+       DetachLayoutTree();
+       engine.FlatTreePositionChanged(*this);
+     }
+-  }
+-
+-  // The node changed the flat tree position by being slotted to a new slot or
+-  // slotted for the first time. We need to recalc style since the inheritance
+-  // parent may have changed.
+-  if (!ShouldSkipMarkingStyleDirty()) {
++  } else {
++    // The node changed the flat tree position by being slotted to a new slot or
++    // slotted for the first time. We need to recalc style since the inheritance
++    // parent may have changed.
+     if (NeedsStyleRecalc()) {
+       // The ancestor chain may have changed. We need to make sure that the
+       // child-dirty flags are updated, but the SetNeedsStyleRecalc() call below
+@@ -4073,10 +4072,22 @@
+     // We also need to force a layout tree re-attach since the layout tree
+     // parent box may have changed.
+     SetForceReattachLayoutTree();
+-    if (had_style_or_layout) {
+-      GetDocument().GetStyleEngine().AddFlatTreeMovedNode(*this);
+-      GetDocument().ScheduleLayoutTreeUpdateIfNeeded();
+-    }
++  }
++
++  // Queue this node for
++  // StyleEngine::DetachDisplayLockedFlatTreeMovedNodesIfNeeded so moved layout
++  // trees under locked ancestors are detached once slot assignments are clean.
++  // Also queue when top-layer elements exist: moving a node via moveBefore() or
++  // slot reassignment preserves open popovers/dialogs in the top layer without
++  // calling ElementAddedToTopLayer() or ElementRemovedFromTopLayer(), so
++  // display-lock top-layer ancestor flags must be recomputed even if the
++  // destination skips style recalc (e.g. moving out of a lock into an unstyled
++  // subtree) or the node was previously detached.
++  if ((!skip_marking_style_dirty && had_style_or_layout) ||
++      (IsElementNode() && !GetDocument().TopLayerElements().empty() &&
++       GetDocument().GetDisplayLockDocumentState().DisplayLockCount() > 0)) {
++    GetDocument().GetStyleEngine().AddFlatTreeMovedNode(*this);
++    GetDocument().ScheduleLayoutTreeUpdateIfNeeded();
+   }
+   if (auto* element = DynamicTo<Element>(this)) {
+     bool is_in_canvas_subtree = false;
+@@ -4107,6 +4118,15 @@
+     DetachLayoutTree();
+   }
+   GetDocument().GetStyleEngine().FlatTreePositionChanged(*this);
++  // Removing a node from the flat tree (e.g. unslotting an open popover) does
++  // not remove it from the top layer, so ElementRemovedFromTopLayer() is not
++  // called. Queue a flat-tree move check so ancestor display locks update their
++  // top-layer state once slot assignments are clean.
++  if (IsElementNode() && !GetDocument().TopLayerElements().empty() &&
++      GetDocument().GetDisplayLockDocumentState().DisplayLockCount() > 0) {
++    engine.AddFlatTreeMovedNode(*this);
++    GetDocument().ScheduleLayoutTreeUpdateIfNeeded();
++  }
+ }
+ 
+ void Node::RegisterScrollTimeline(ScrollTimeline* timeline) {
 diff --git a/third_party/blink/renderer/core/display_lock/display_lock_context.cc b/third_party/blink/renderer/core/display_lock/display_lock_context.cc
 index 0853a69..c335170 100644
 --- a/third_party/blink/renderer/core/display_lock/display_lock_context.cc

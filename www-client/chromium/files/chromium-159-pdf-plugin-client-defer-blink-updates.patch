@@ -1,0 +1,141 @@
+Carried fix for restricted crbug 585383535 "[PDF] Defer Blink selection and
+text input updates in plugin client":
+PdfViewWebPluginClient::TextSelectionChanged(), UpdateTextInputState() and
+UpdateSelectionBounds() called into Blink selection and IME APIs synchronously,
+which can trigger a style and layout update that detaches the plugin element
+and destroys PdfViewWebPlugin while plugin and engine callers are still on the
+stack (use-after-free, renderer). They now post these notifications with a weak
+pointer, and GetFrame() null-checks the plugin container.
+
+From main 19fb1c70c7f4d8b68c4633969e0f31ab1a315577 (refs/heads/main@{#1763158},
+after 159's branch point), merged to 160 as d21d5ad7ce0b
+(refs/branch-heads/8195@{#775}). This is 159's pending cherry-pick (Gerrit
+change 8919025), the same lines as 160's. Without its test; applies to 159's
+files at 8154@{#2660} cleanly. Drop this patch once 159's branch has the fix.
+
+diff --git a/components/pdf/renderer/pdf_view_web_plugin_client.cc b/components/pdf/renderer/pdf_view_web_plugin_client.cc
+index 082c4fd..f8e9bc9f 100644
+--- a/components/pdf/renderer/pdf_view_web_plugin_client.cc
++++ b/components/pdf/renderer/pdf_view_web_plugin_client.cc
+@@ -10,6 +10,9 @@
+ #include <vector>
+ 
+ #include "base/check_op.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "base/values.h"
+ #include "components/pdf/renderer/pdf_accessibility_tree.h"
+ #include "content/public/renderer/render_frame.h"
+@@ -35,6 +38,7 @@
+ #include "ui/accessibility/ax_features.mojom-features.h"
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/range/range.h"
+ #include "v8/include/v8-context.h"
+ #include "v8/include/v8-isolate.h"
+ #include "v8/include/v8-local-handle.h"
+@@ -190,7 +194,11 @@
+     const blink::WebString& selection_text,
+     uint32_t offset,
+     const gfx::Range& range) {
+-  GetFrame()->TextSelectionChanged(selection_text, offset, range);
++  // Defer to avoid synchronously triggering layout and plugin destruction.
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&PdfViewWebPluginClient::DoTextSelectionChanged,
++                                weak_factory_.GetWeakPtr(), selection_text,
++                                offset, range));
+ }
+ 
+ std::unique_ptr<blink::WebAssociatedURLLoader>
+@@ -241,17 +249,18 @@
+ #endif  // BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
+ 
+ void PdfViewWebPluginClient::UpdateTextInputState() {
+-  // `widget` is null in Print Preview.
+-  auto* widget = GetFrame()->FrameWidget();
+-  if (widget)
+-    widget->UpdateTextInputState();
++  // Defer to avoid synchronously triggering layout and plugin destruction.
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&PdfViewWebPluginClient::DoUpdateTextInputState,
++                                weak_factory_.GetWeakPtr()));
+ }
+ 
+ void PdfViewWebPluginClient::UpdateSelectionBounds() {
+-  // `widget` is null in Print Preview.
+-  auto* widget = GetFrame()->FrameWidget();
+-  if (widget)
+-    widget->UpdateSelectionBounds();
++  // Defer to avoid synchronously triggering layout and plugin destruction.
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&PdfViewWebPluginClient::DoUpdateSelectionBounds,
++                     weak_factory_.GetWeakPtr()));
+ }
+ 
+ std::string PdfViewWebPluginClient::GetEmbedderOriginString() {
+@@ -267,11 +276,12 @@
+ }
+ 
+ bool PdfViewWebPluginClient::HasFrame() const {
+-  return plugin_container_ && GetFrame();
++  return GetFrame() != nullptr;
+ }
+ 
+ blink::WebLocalFrame* PdfViewWebPluginClient::GetFrame() const {
+-  return plugin_container_->GetDocument().GetFrame();
++  return plugin_container_ ? plugin_container_->GetDocument().GetFrame()
++                           : nullptr;
+ }
+ 
+ void PdfViewWebPluginClient::DidStartLoading() {
+@@ -310,4 +320,31 @@
+                                                 plugin_container);
+ }
+ 
++void PdfViewWebPluginClient::DoTextSelectionChanged(
++    const blink::WebString& selection_text,
++    uint32_t offset,
++    const gfx::Range& range) {
++  if (blink::WebLocalFrame* frame = GetFrame()) {
++    frame->TextSelectionChanged(selection_text, offset, range);
++  }
++}
++
++void PdfViewWebPluginClient::DoUpdateTextInputState() {
++  // `FrameWidget()` is null in Print Preview.
++  blink::WebLocalFrame* frame = GetFrame();
++  blink::WebFrameWidget* widget = frame ? frame->FrameWidget() : nullptr;
++  if (widget) {
++    widget->UpdateTextInputState();
++  }
++}
++
++void PdfViewWebPluginClient::DoUpdateSelectionBounds() {
++  // `FrameWidget()` is null in Print Preview.
++  blink::WebLocalFrame* frame = GetFrame();
++  blink::WebFrameWidget* widget = frame ? frame->FrameWidget() : nullptr;
++  if (widget) {
++    widget->UpdateSelectionBounds();
++  }
++}
++
+ }  // namespace pdf
+diff --git a/components/pdf/renderer/pdf_view_web_plugin_client.h b/components/pdf/renderer/pdf_view_web_plugin_client.h
+index e3c7396..4725a765 100644
+--- a/components/pdf/renderer/pdf_view_web_plugin_client.h
++++ b/components/pdf/renderer/pdf_view_web_plugin_client.h
+@@ -103,6 +103,12 @@
+   void ConnectOcrIfNeeded();
+ #endif
+ 
++  void DoTextSelectionChanged(const blink::WebString& selection_text,
++                              uint32_t offset,
++                              const gfx::Range& range);
++  void DoUpdateTextInputState();
++  void DoUpdateSelectionBounds();
++
+   const raw_ptr<content::RenderFrame> render_frame_;
+ 
+   const std::unique_ptr<content::V8ValueConverter> v8_value_converter_;

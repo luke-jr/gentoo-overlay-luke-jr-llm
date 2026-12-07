@@ -1,10 +1,10 @@
 Chromium 159.0.8154.79 + the later changes of its release branch, up to
-43592f99060928cdb820cae4edd680ab2189b93d (refs/branch-heads/8154@{#2638}), for the
+38bfe2440d0f06fb28261fba1e884b1530bfd8ed (refs/branch-heads/8154@{#2660}), for the
 159.0.8154.79 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.79.patch). The newest change it carries is
-8154@{#2638}.
+8154@{#2660}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..43592f990609 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..38bfe2440d0f and the
 dependencies whose DEPS revision changed: ANGLE be55a7fd498a..a7c669049dfa (under
 third_party/angle/), V8 2e3ba7cdbf81..b9b1968b93c6 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.79
@@ -42,6 +42,20 @@ Commits contributing to it (oldest first):
   fbba8c16ed6d [M159] Guard SSL interstitial lifetime across OpenInChrome() (8154@{#2634})
   854b804bf26f Roll commits from side projects in M159 (V8 c56036f4a51d..b9b1968b93c6, 8154@{#2637})
   43592f990609 [M159] Restrict ChromeOS manifest URL overrides to component extensions (8154@{#2638})
+  8582a43bd93e [M159] [Indigo] Show a toast when Web & App Activity is off (8154@{#2639})
+  1b22a858df5b [M159] [Presentation API] Fix UAF in PresentationAvailabilityState (8154@{#2640})
+  e549bbd11276 [M159] Synchronize file-logging state on all platforms (8154@{#2641})
+  b05530db5aa6 [M159] Guard LoginHandler lifetime during auth notification and teardown (8154@{#2643})
+  fc994536ddbe [M159] [Focus] Guard Focused Tab Group Restore to Whole-Window Restores (8154@{#2644})
+  c4c953be4b60 [M159] Take fullscreen WeakPtrs before focusing or activating the window (8154@{#2646})
+  87a4a0f462f3 [M159] Guard frame lifetime across multi-permission requests (8154@{#2649})
+  6fb74a8b8e02 [M159] [ntp][ogb] Only forward async and hl from paramsencoded (8154@{#2650})
+  34e2f79fa7d9 [M159] [webapps] Guard ManifestUrlChanged against host destruction (8154@{#2651})
+  b315cbd87b99 [M159] [blink] Widen TaskAttributionId to 64 bits (8154@{#2652})
+  99245f91d639 [M159] Ask WebContentsViewDelegate for top level window when detached (8154@{#2656})
+  d12ba1705d2a [M159] Postpone layout detach of moved elements until slot assignment is clean (8154@{#2658})
+  6012c1b84b36 [M159] Fix UAF in SafetyTipPageInfoBubbleView::RenderFrameDeleted (8154@{#2659})
+  38bfe2440d0f [M159] [frame] Prevent mutating `LocalFrameView::plugins_` while iterating (8154@{#2660})
 Dependency commits of those rolls that touch kept files:
   a7c669049dfa [M159] Vulkan: Fix VkImage acquire losing contents (ANGLE: src/libANGLE/renderer/vulkan/vk_helpers.cpp)
   ce695f89a8a8 [M159] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
@@ -55,10 +69,313 @@ Dependency commits of those rolls that touch kept files:
   b9b1968b93c6 Version 15.9.128.63 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.79 tree; every patched file is byte-identical to its
-version at 43592f990609 (or ANGLE's a7c669049dfa) (or V8's b9b1968b93c6).
+version at 38bfe2440d0f (or ANGLE's a7c669049dfa) (or V8's b9b1968b93c6).
 
 Apply with git apply.
 
+diff --git a/base/logging.cc b/base/logging.cc
+index b7221d7..83b049e6 100644
+--- a/base/logging.cc
++++ b/base/logging.cc
+@@ -50,6 +50,7 @@
+ #include "base/synchronization/lock.h"
+ #include "base/task/common/task_annotator.h"
+ #include "base/test/scoped_logging_settings.h"
++#include "base/thread_annotations.h"
+ #include "base/threading/platform_thread.h"
+ #include "base/trace_event/interned_args_helper.h"
+ #include "base/trace_event/typed_macros.h"
+@@ -68,6 +69,8 @@
+ 
+ #include <io.h>
+ 
++#include "base/containers/span.h"
++#include "base/strings/string_view_util.h"
+ #include "base/win/win_util.h"
+ 
+ typedef HANDLE FileHandle;
+@@ -221,14 +224,25 @@
+ // For LOGGING_ERROR and above, always print to stderr.
+ const int kAlwaysPrintErrorLevel = LOGGING_ERROR;
+ 
++// Provides a lock to synchronize initializing, closing, and appending to the
++// log file across threads. On POSIX/Fuchsia, synchronizing writes can also be
++// required for NFS filesystems even on OSes that provide atomic append
++// operations in most cases. Note that this lock is not shared across processes;
++// protection against clobbering between different processes is best-effort and
++// provided by the OS (see https://man7.org/linux/man-pages/man2/open.2.html).
++base::Lock& GetLoggingLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
+ // Which log file to use? This is initialized by InitLogging or
+ // will be lazily initialized to the default value when it is
+ // first needed.
+ using PathString = base::FilePath::StringType;
+-PathString* g_log_file_name = nullptr;
++PathString* g_log_file_name GUARDED_BY(GetLoggingLock()) = nullptr;
+ 
+-// This file is lazily opened and the handle may be nullptr
+-FileHandle g_log_file = nullptr;
++// This file is lazily opened and the handle may be nullptr.
++FileHandle g_log_file GUARDED_BY(GetLoggingLock()) = nullptr;
+ 
+ // What should be prepended to each message?
+ bool g_log_process_id = false;
+@@ -300,32 +314,10 @@
+ #endif
+ }
+ 
+-// We don't need locks on Windows for atomically appending to files. The OS
+-// provides this functionality.
+-#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+-
+-// Provides a lock to synchronize appending to the log file across
+-// threads. This can be required to support NFS file systems even on OSes that
+-// provide atomic append operations in most cases. It should be noted that this
+-// lock is not not shared across processes. When using NFS filesystems
+-// protection against clobbering between different processes will be best-effort
+-// and provided by the OS. See
+-// https://man7.org/linux/man-pages/man2/open.2.html.
+-//
+-// The lock also protects initializing and closing the log file which can
+-// happen concurrently with logging on some platforms like ChromeOS that need to
+-// redirect logging by calling BaseInitLoggingImpl() twice.
+-base::Lock& GetLoggingLock() {
+-  static base::NoDestructor<base::Lock> lock;
+-  return *lock;
+-}
+-
+-#endif  // BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+-
+ // Called by logging functions to ensure that |g_log_file| is initialized
+ // and can be used for writing. Returns false if the file could not be
+ // initialized. |g_log_file| will be nullptr in this case.
+-bool InitializeLogFileHandle() {
++bool InitializeLogFileHandle() EXCLUSIVE_LOCKS_REQUIRED(GetLoggingLock()) {
+   if (g_log_file) {
+     return true;
+   }
+@@ -342,41 +334,45 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+   // The FILE_APPEND_DATA access mask ensures that the file is atomically
+-  // appended to across accesses from multiple threads.
++  // appended to across accesses from multiple threads/processes; however,
++  // in-process logging is still synchronized through `GetLoggingLock()` to
++  // avoid races with `CloseLogFile()` at shutdown.
+   // https://msdn.microsoft.com/en-us/library/windows/desktop/aa364399(v=vs.85).aspx
+   // https://msdn.microsoft.com/en-us/library/windows/desktop/aa363858(v=vs.85).aspx
+-  g_log_file = CreateFile(g_log_file_name->c_str(), FILE_APPEND_DATA,
+-                          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+-                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+-  if (g_log_file == INVALID_HANDLE_VALUE || g_log_file == nullptr) {
++  FileHandle log_file = CreateFile(g_log_file_name->c_str(), FILE_APPEND_DATA,
++                                   FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
++                                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++  if (log_file == INVALID_HANDLE_VALUE || log_file == nullptr) {
+     // We are intentionally not using FilePath or FileUtil here to reduce the
+     // dependencies of the logging implementation. For e.g. FilePath and
+     // FileUtil depend on shell32 and user32.dll. This is not acceptable for
+     // some consumers of base logging like chrome_elf, etc.
+     // Please don't change the code below to use FilePath.
+     // try the current directory
+-    wchar_t system_buffer[MAX_PATH];
+-    system_buffer[0] = 0;
+-    DWORD len = ::GetCurrentDirectory(std::size(system_buffer), system_buffer);
+-    if (len == 0 || len > std::size(system_buffer)) {
++    std::array<wchar_t, MAX_PATH> system_buffer;
++    DWORD len =
++        ::GetCurrentDirectory(system_buffer.size(), system_buffer.data());
++    if (len == 0 || len >= system_buffer.size()) {
+       return false;
+     }
+ 
+-    *g_log_file_name = system_buffer;
++    PathString fallback_log_file_name(
++        base::as_string_view(base::span(system_buffer).first(len)));
+     // Append a trailing backslash if needed.
+-    if (g_log_file_name->back() != L'\\') {
+-      *g_log_file_name += FILE_PATH_LITERAL("\\");
++    if (fallback_log_file_name.back() != L'\\') {
++      fallback_log_file_name += FILE_PATH_LITERAL("\\");
+     }
+-    *g_log_file_name += FILE_PATH_LITERAL("debug.log");
++    fallback_log_file_name += FILE_PATH_LITERAL("debug.log");
+ 
+-    g_log_file = CreateFile(g_log_file_name->c_str(), FILE_APPEND_DATA,
+-                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+-                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+-    if (g_log_file == INVALID_HANDLE_VALUE || g_log_file == nullptr) {
+-      g_log_file = nullptr;
++    log_file = CreateFile(fallback_log_file_name.c_str(), FILE_APPEND_DATA,
++                          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
++                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++    if (log_file == INVALID_HANDLE_VALUE || log_file == nullptr) {
+       return false;
+     }
++    *g_log_file_name = std::move(fallback_log_file_name);
+   }
++  g_log_file = log_file;
+ #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+   g_log_file = fopen(g_log_file_name->c_str(), "a");
+   if (g_log_file == nullptr) {
+@@ -399,7 +395,7 @@
+ #endif
+ }
+ 
+-void CloseLogFileUnlocked() {
++void CloseLogFileUnlocked() EXCLUSIVE_LOCKS_REQUIRED(GetLoggingLock()) {
+   if (!g_log_file) {
+     return;
+   }
+@@ -517,9 +513,21 @@
+     return true;
+   }
+ 
+-#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
++  // Validate settings before acquiring `GetLoggingLock()` so a failing CHECK
++  // cannot self-deadlock when logging to a file.
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
++  if (settings.log_file) {
++    CHECK(settings.log_file_path.empty());
++  } else {
++    CHECK(!settings.log_file_path.empty())
++        << "LOG_TO_FILE set but no log_file_path!";
++  }
++#else
++  CHECK(!settings.log_file_path.empty())
++      << "LOG_TO_FILE set but no log_file_path!";
++#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
++
+   base::AutoLock guard(GetLoggingLock());
+-#endif
+ 
+   // Calling InitLogging twice or after some log call has already opened the
+   // default log file will re-initialize to the new options.
+@@ -527,15 +535,11 @@
+ 
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
+   if (settings.log_file) {
+-    CHECK(settings.log_file_path.empty());
+     g_log_file = settings.log_file;
+     return true;
+   }
+ #endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
+ 
+-  CHECK(!settings.log_file_path.empty())
+-      << "LOG_TO_FILE set but no log_file_path!";
+-
+   if (!g_log_file_name) {
+     g_log_file_name = new PathString();
+   }
+@@ -871,14 +875,7 @@
+   }
+ 
+   if ((g_logging_destination & LOG_TO_FILE) != 0) {
+-#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+-    // If the client app did not call InitLogging() and the lock has not
+-    // been created it will be done now on calling GetLoggingLock(). We do this
+-    // on demand, but if two threads try to do this at the same time, there will
+-    // be a race condition to create the lock. This is why InitLogging should be
+-    // called from the main thread at the beginning of execution.
+     base::AutoLock guard(GetLoggingLock());
+-#endif
+     if (InitializeLogFileHandle()) {
+ #if BUILDFLAG(IS_WIN)
+       DWORD num_written;
+@@ -1121,25 +1118,27 @@
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ void CloseLogFile() {
+-#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+   base::AutoLock guard(GetLoggingLock());
+-#endif
+   CloseLogFileUnlocked();
+ }
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ FILE* DuplicateLogFILE() {
+-  if ((g_logging_destination & LOG_TO_FILE) == 0 ||
+-      !InitializeLogFileHandle()) {
+-    return nullptr;
+-  }
++  base::ScopedFD dup_fd;
++  {
++    base::AutoLock guard(GetLoggingLock());
++    if ((g_logging_destination & LOG_TO_FILE) == 0 ||
++        !InitializeLogFileHandle()) {
++      return nullptr;
++    }
+ 
+-  int log_fd = fileno(g_log_file);
+-  if (log_fd == -1) {
+-    return nullptr;
++    int log_fd = fileno(g_log_file);
++    if (log_fd == -1) {
++      return nullptr;
++    }
++    dup_fd.reset(dup(log_fd));
+   }
+-  base::ScopedFD dup_fd(dup(log_fd));
+-  if (dup_fd == -1) {
++  if (!dup_fd.is_valid()) {
+     return nullptr;
+   }
+   FILE* duplicate = fdopen(dup_fd.get(), "a");
+@@ -1153,6 +1152,7 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+ HANDLE DuplicateLogFileHandle() {
++  base::AutoLock guard(GetLoggingLock());
+   // `g_log_file` should only be valid, or nullptr, but be very careful that we
+   // do not duplicate INVALID_HANDLE_VALUE as it aliases the process handle.
+   if (!(g_logging_destination & LOG_TO_FILE) || !g_log_file ||
+@@ -1182,17 +1182,23 @@
+       enable_tickcount_(g_log_tickcount),
+       log_prefix_(g_log_prefix),
+       message_handler_(g_log_message_handler) {
+-  if (g_log_file_name) {
+-    log_file_name_ = *g_log_file_name;
++  bool has_unnamed_log_file = false;
++  {
++    base::AutoLock guard(GetLoggingLock());
++    if (g_log_file_name) {
++      log_file_name_ = *g_log_file_name;
++      // Duplicating |g_log_file| is complex & unnecessary for this test
++      // helpers' use-cases, and so long as |g_log_file_name| is set, it will
++      // be re-opened automatically anyway, when required, so just close the
++      // existing one.
++      CloseLogFileUnlocked();
++    } else if (g_log_file) {
++      has_unnamed_log_file = true;
++    }
+   }
+-
+-  // Duplicating |g_log_file| is complex & unnecessary for this test helpers'
+-  // use-cases, and so long as |g_log_file_name| is set, it will be re-opened
+-  // automatically anyway, when required, so just close the existing one.
+-  if (g_log_file) {
+-    CHECK(g_log_file_name) << "Un-named |log_file| is not supported.";
+-    CloseLogFileUnlocked();
+-  }
++  // CHECK outside `GetLoggingLock()` so a failing CHECK cannot self-deadlock
++  // when logging to a file.
++  CHECK(!has_unnamed_log_file) << "Un-named |log_file| is not supported.";
+ }
+ 
+ ScopedLoggingSettings::~ScopedLoggingSettings() {
+@@ -1252,9 +1258,7 @@
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+ PathString GetLogFileFullPath() {
+-#if BUILDFLAG(IS_CHROMEOS)
+   base::AutoLock guard(GetLoggingLock());
+-#endif
+   if (g_log_file_name) {
+     return *g_log_file_name;
+   }
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
 index 5386c52..147d152e 100644
 --- a/chrome/browser/BUILD.gn
@@ -256,6 +573,90 @@ index a0fd1ae..eaf6ff29 100644
    static void ValidateChromeURLOverrides(Profile* profile);
  
    // Add new Chrome URL overrides. If an entry exists, it is marked as active.
+diff --git a/chrome/browser/indigo/BUILD.gn b/chrome/browser/indigo/BUILD.gn
+index 6bbff53..340cefe 100644
+--- a/chrome/browser/indigo/BUILD.gn
++++ b/chrome/browser/indigo/BUILD.gn
+@@ -176,6 +176,7 @@
+     "//chrome/browser/signin:test_support",
+     "//chrome/browser/skills",
+     "//chrome/browser/ui/side_panel:test_support",
++    "//chrome/browser/ui/toasts:test_support",
+     "//chrome/browser/ui/views/page_action:test_support",
+     "//chrome/common:chrome_features",
+     "//chrome/test:test_support",
+diff --git a/chrome/browser/indigo/indigo_page_action_controller.cc b/chrome/browser/indigo/indigo_page_action_controller.cc
+index 5ed9e57..75b5c169 100644
+--- a/chrome/browser/indigo/indigo_page_action_controller.cc
++++ b/chrome/browser/indigo/indigo_page_action_controller.cc
+@@ -297,11 +297,23 @@
+   }
+ 
+   if (!eligibility.CanGenerateImage()) {
+-    // TODO(b/505743640): Show a toast or something if we can't generate an
+-    // image and aren't ready to onboard.
++    RecordTransformationResultCannotGenerateImage(eligibility);
++    // The account isn't supported, which in practice means Web & App Activity
++    // is off.
++    if (eligibility.local_eligibility == LocalEligibility::kEligible &&
++        eligibility.remote_eligibility.has_value() &&
++        !eligibility.remote_eligibility->is_service_supported_for_account) {
++      if (ToastController* toast_controller =
++              ToastController::MaybeGetForTabInterface(&tab())) {
++        toast_controller->MaybeShowToast(
++            ToastParams(ToastId::kIndigoWebAndAppActivityOff));
++      }
++      return;
++    }
++    // TODO(b/505743640): Show a toast for the other reasons we can't generate
++    // an image.
+     LOG(WARNING)
+         << "Indigo not eligible for generation and not ready to onboard";
+-    RecordTransformationResultCannotGenerateImage(eligibility);
+     return;
+   }
+ 
+diff --git a/chrome/browser/indigo/resources/indigo_strings.grd b/chrome/browser/indigo/resources/indigo_strings.grd
+index 0fcd2ad..f18738b 100644
+--- a/chrome/browser/indigo/resources/indigo_strings.grd
++++ b/chrome/browser/indigo/resources/indigo_strings.grd
+@@ -184,6 +184,12 @@
+       <message name="IDS_INDIGO_INVOKE_ERROR_TOAST_TRY_AGAIN_BUTTON" desc="Text for the try again button on the Indigo invocation error toast notification." translateable="false">
+         Try again
+       </message>
++      <message name="IDS_INDIGO_WEB_AND_APP_ACTIVITY_TOAST_BODY" desc="Text on a toast notification that is shown when Indigo can't generate an image because Web &amp; App Activity is off for the user's account." translateable="false">
++        To continue, turn on Web &amp; App Activity
++      </message>
++      <message name="IDS_INDIGO_WEB_AND_APP_ACTIVITY_TOAST_MANAGE_BUTTON" desc="Text for the button on the Indigo Web &amp; App Activity toast notification that opens the Web &amp; App Activity controls page." translateable="false">
++        Manage
++      </message>
+ 
+       <!-- Delete Uploaded Photo Toasts -->
+       <message name="IDS_INDIGO_DELETE_SUCCESS_TOAST_BODY" desc="Text on a toast notification that is shown when the uploaded photo is successfully deleted." translateable="false">
+diff --git a/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc b/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
+index a6efd958..7c703ca 100644
+--- a/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
++++ b/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
+@@ -20,6 +20,7 @@
+ #include "components/security_state/core/security_state.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/common/page_visibility_state.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/metrics/public/cpp/ukm_source_id.h"
+@@ -168,8 +169,9 @@
+     ukm::SourceId navigation_source_id,
+     bool called_from_visibility_check,
+     bool record_ukm_if_tip_not_shown) {
+-  if (web_contents()->GetPrimaryMainFrame()->GetVisibilityState() !=
+-      content::PageVisibilityState::kVisible) {
++  if (!web_contents()->GetPrimaryMainFrame()->IsRenderFrameLive() ||
++      web_contents()->GetPrimaryMainFrame()->GetVisibilityState() !=
++          content::PageVisibilityState::kVisible) {
+     MaybeCallSafetyTipCheckCallback(false);
+     return;
+   }
 diff --git a/chrome/browser/password_manager/remote_actor/BUILD.gn b/chrome/browser/password_manager/remote_actor/BUILD.gn
 index 89f913a7..095a0baf 100644
 --- a/chrome/browser/password_manager/remote_actor/BUILD.gn
@@ -937,6 +1338,733 @@ index 7a7115e..5229f8d 100644
  };
  
  #endif  // CHROME_BROWSER_SSL_SSL_ERROR_CONTROLLER_CLIENT_H_
+diff --git a/chrome/browser/ui/login/BUILD.gn b/chrome/browser/ui/login/BUILD.gn
+index 21fa987..f00e508 100644
+--- a/chrome/browser/ui/login/BUILD.gn
++++ b/chrome/browser/ui/login/BUILD.gn
+@@ -99,6 +99,7 @@
+       "//net:test_support",
+       "//services/network/public/cpp",
+       "//services/network/public/mojom",
++      "//ui/base",
+       "//url",
+     ]
+   }
+@@ -109,6 +110,7 @@
+   sources = [ "login_handler_unittest.cc" ]
+   deps = [
+     ":login",
++    "//base/test:test_support",
+     "//chrome/test:test_support",
+     "//chrome/test/base:chrome_render_view_host_test_harness",
+     "//content/test:test_support",
+diff --git a/chrome/browser/ui/login/login_handler.cc b/chrome/browser/ui/login/login_handler.cc
+index a78de6e..b1d7986 100644
+--- a/chrome/browser/ui/login/login_handler.cc
++++ b/chrome/browser/ui/login/login_handler.cc
+@@ -74,23 +74,13 @@
+ }
+ 
+ LoginHandler::~LoginHandler() {
+-  auto& login_handlers = GetAllLoginHandlers();
+-  for (auto it = login_handlers.begin(); it != login_handlers.end(); ++it) {
+-    if (it->get() == this) {
+-      login_handlers.erase(it);
+-      break;
+-    }
+-  }
++  PrepareForDestruction();
+ 
+   password_manager::HttpAuthManager* http_auth_manager =
+       GetHttpAuthManagerForLogin();
+   if (http_auth_manager) {
+     http_auth_manager->OnPasswordFormDismissed();
+   }
+-
+-  if (!WasAuthHandled()) {
+-    auth_required_callback_.Reset();
+-  }
+ }
+ 
+ // static
+@@ -150,6 +140,11 @@
+     }
+   }
+ 
++  // Release `logger` before notifying other handlers or closing the dialog, as
++  // either may synchronously destroy `web_contents_` and its `LogManager`.
++  logger.reset();
++
++  base::WeakPtr<LoginHandler> weak_this = weak_factory_.GetWeakPtr();
+   content::LoginDelegate::LoginAuthRequiredCallback callback =
+       std::move(auth_required_callback_);
+ 
+@@ -158,25 +153,39 @@
+   // they were created avoids races where remaining dialogs in the same tab may
+   // be briefly displayed to the user before they are removed.
+   if (web_contents_) {
+-    NotifyAuthSupplied(username, password);
++    NotifyAuthSupplied(credentials.username(), credentials.password());
++    if (!weak_this) {
++      return;
++    }
+   }
+   CloseContents();
++  if (!weak_this) {
++    return;
++  }
+   std::move(callback).Run(std::move(credentials));
+ }
+ 
+ void LoginHandler::CancelAuth(bool notify_others) {
++  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+   if (WasAuthHandled()) {
+     return;
+   }
+ 
++  base::WeakPtr<LoginHandler> weak_this = weak_factory_.GetWeakPtr();
+   content::LoginDelegate::LoginAuthRequiredCallback callback =
+       std::move(auth_required_callback_);
+ 
+   if (notify_others) {
+     NotifyAuthCancelled();
++    if (!weak_this) {
++      return;
++    }
+   }
+ 
+   CloseContents();
++  if (!weak_this) {
++    return;
++  }
+   std::move(callback).Run(std::nullopt);
+ }
+ 
+@@ -199,54 +208,101 @@
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+   CHECK(WasAuthHandled(), base::NotFatalUntil::M162);
+ 
+-  // Intentionally make a copy to avoid issues with iterator invalidation.
+-  LoginHandlerVector vec = GetAllLoginHandlers();
+-  for (auto& weak_login_handler : vec) {
+-    if (weak_login_handler && weak_login_handler.get() != this) {
+-      weak_login_handler->OtherHandlerFinished(/*supplied=*/true, this,
+-                                               username, password);
+-    }
+-  }
++  NotifyOtherHandlers(/*supplied=*/true, weak_factory_.GetWeakPtr(),
++                      web_contents_, auth_info_, username, password);
+ }
+ 
+ void LoginHandler::NotifyAuthCancelled() {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+   CHECK(WasAuthHandled(), base::NotFatalUntil::M162);
+ 
++  NotifyOtherHandlers(/*supplied=*/false, weak_factory_.GetWeakPtr(),
++                      web_contents_, auth_info_, /*username=*/{},
++                      /*password=*/{});
++}
++
++void LoginHandler::PrepareForDestruction() {
++  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
++  std::erase_if(GetAllLoginHandlers(),
++                [this](const base::WeakPtr<LoginHandler>& handler) {
++                  return !handler || handler.get() == this;
++                });
++  weak_factory_.InvalidateWeakPtrs();
++  auth_required_callback_.Reset();
++}
++
++// static
++void LoginHandler::NotifyOtherHandlers(
++    bool supplied,
++    base::WeakPtr<LoginHandler> source_handler,
++    base::WeakPtr<content::WebContents> source_web_contents,
++    const net::AuthChallengeInfo& source_auth_info,
++    std::u16string_view username,
++    std::u16string_view password) {
++  if (!source_web_contents) {
++    return;
++  }
++  const LoginHandlerVector& all_handlers = GetAllLoginHandlers();
++  if (all_handlers.empty() ||
++      (all_handlers.size() == 1 &&
++       all_handlers.front().get() == source_handler.get())) {
++    return;
++  }
++
++  content::RenderFrameHost* source_main_frame =
++      source_web_contents->GetPrimaryMainFrame();
++  content::StoragePartition* source_partition =
++      source_main_frame ? source_main_frame->GetStoragePartition() : nullptr;
++  if (!source_partition) {
++    return;
++  }
++  content::BrowserContext* source_browser_context =
++      source_web_contents->GetBrowserContext();
++
++  // Snapshot source metadata, credentials, and the handler list onto the stack
++  // before notifying peers, since peer teardown may synchronously destroy
++  // `source_handler`, `source_web_contents`, or the view backing `username` and
++  // `password`. Keep notifying the remaining handlers even if that happens, so
++  // that matching prompts in other tabs are not left open.
++  // `source_browser_context` and `source_partition` are only compared by
++  // identity in OtherHandlerFinished() and are never dereferenced.
++  const net::AuthChallengeInfo auth_info_copy = source_auth_info;
++  const std::u16string username_copy(username);
++  const std::u16string password_copy(password);
+   // Intentionally make a copy to avoid issues with iterator invalidation.
+-  LoginHandlerVector vec = GetAllLoginHandlers();
++  LoginHandlerVector vec = all_handlers;
+   for (auto& weak_login_handler : vec) {
+-    if (weak_login_handler && weak_login_handler.get() != this) {
+-      weak_login_handler->OtherHandlerFinished(/*supplied=*/false, this,
+-                                               /*username=*/{},
+-                                               /*password=*/{});
++    if (weak_login_handler &&
++        weak_login_handler.get() != source_handler.get()) {
++      weak_login_handler->OtherHandlerFinished(supplied, source_browser_context,
++                                               source_partition, auth_info_copy,
++                                               username_copy, password_copy);
+     }
+   }
+ }
+ 
+-void LoginHandler::OtherHandlerFinished(bool supplied,
+-                                        LoginHandler* other_handler,
+-                                        std::u16string_view username,
+-                                        std::u16string_view password) {
++void LoginHandler::OtherHandlerFinished(
++    bool supplied,
++    content::BrowserContext* source_browser_context,
++    content::StoragePartition* source_partition,
++    const net::AuthChallengeInfo& source_auth_info,
++    std::u16string_view username,
++    std::u16string_view password) {
+   // Break out early if we aren't interested in the notification.
+-  if (!web_contents_ || WasAuthHandled()) {
++  if (!web_contents_ || !source_browser_context || !source_partition ||
++      WasAuthHandled()) {
+     return;
+   }
+ 
+   // Only listen to notifications within a single BrowserContext.
+-  if (other_handler->web_contents() &&
+-      other_handler->web_contents()->GetBrowserContext() !=
+-          web_contents_->GetBrowserContext()) {
++  if (source_browser_context != web_contents_->GetBrowserContext()) {
+     return;
+   }
+ 
+-  // We should never dispatch to self.
+-  CHECK(other_handler != this, base::NotFatalUntil::M162);
+-
+   // Only handle notification for the identical auth info. When comparing
+   // AuthChallengeInfos, ignore path because the same credentials can be used
+   // for different paths.
+-  if (!auth_info().MatchesExceptPath(other_handler->auth_info())) {
++  if (!auth_info().MatchesExceptPath(source_auth_info)) {
+     return;
+   }
+ 
+@@ -254,19 +310,14 @@
+   // TODO(crbug.com/40202416): Getting the StoragePartition from the WebContents
+   // is fine for now, but we'll need to plumb frame information to LoginHandler
+   // as part of removing the multi-WebContents architecture.
+-  content::StoragePartition* source_partition =
+-      other_handler->web_contents() ? other_handler->web_contents()
+-                                          ->GetPrimaryMainFrame()
+-                                          ->GetStoragePartition()
+-                                    : nullptr;
++  content::RenderFrameHost* main_frame = web_contents_->GetPrimaryMainFrame();
+   content::StoragePartition* partition =
+-      web_contents()->GetPrimaryMainFrame()->GetStoragePartition();
+-  if (!source_partition || source_partition != partition) {
++      main_frame ? main_frame->GetStoragePartition() : nullptr;
++  if (source_partition != partition) {
+     return;
+   }
+ 
+-  // Set or cancel the auth in this handler. Defer an event loop iteration to
+-  // avoid potential reentrancy issues.
++  // Set or cancel the auth in this handler.
+   if (supplied) {
+     SetAuth(username, password);
+   } else {
+diff --git a/chrome/browser/ui/login/login_handler.h b/chrome/browser/ui/login/login_handler.h
+index a34687bf..5e4e4bf 100644
+--- a/chrome/browser/ui/login/login_handler.h
++++ b/chrome/browser/ui/login/login_handler.h
+@@ -27,6 +27,11 @@
+ 
+ class GURL;
+ 
++namespace content {
++class BrowserContext;
++class StoragePartition;
++}  // namespace content
++
+ // This is the base implementation for the OS-specific classes that prompt for
+ // authentication information.
+ class LoginHandler : public content::LoginDelegate {
+@@ -64,12 +69,12 @@
+   static std::vector<LoginHandler*> GetAllLoginHandlersForTest();
+ 
+   // Resend the request with authentication credentials.
+-  // This function can be called from either thread.
++  // Must be called on the UI thread.
+   void SetAuth(std::u16string_view username, std::u16string_view password);
+ 
+   // Display the error page without asking for credentials again. Setting
+   // `notify_others` to `true` will close all other login handlers as well.
+-  // This function can be called from either thread.
++  // Must be called on the UI thread.
+   void CancelAuth(bool notify_others);
+ 
+   // Who/where/what asked for the authentication.
+@@ -92,19 +97,27 @@
+                              const std::u16string& explanation,
+                              LoginModelData* login_model_data) = 0;
+ 
+-  // Closes the native dialog.
++  // Closes the native dialog. May synchronously destroy `this`.
+   virtual void CloseDialog() = 0;
+ 
+   // Notify observers that authentication is needed.
+   virtual void NotifyAuthNeeded();
+ 
+-  // Notify observers that authentication is supplied.
++  // Notify observers that authentication is supplied. May synchronously destroy
++  // `this`.
+   virtual void NotifyAuthSupplied(std::u16string_view username,
+                                   std::u16string_view password);
+ 
+-  // Notify observers that authentication is cancelled.
++  // Notify observers that authentication is cancelled. May synchronously
++  // destroy `this`.
+   virtual void NotifyAuthCancelled();
+ 
++  // Unregisters this handler from the global handler list, invalidates weak
++  // pointers, and resets any pending auth callback. Subclasses that close
++  // native UI in their destructors should call this first to avoid re-entrancy
++  // while partially destroyed.
++  void PrepareForDestruction();
++
+   base::WeakPtr<LoginHandler> GetWeakPtr() {
+     return weak_factory_.GetWeakPtr();
+   }
+@@ -113,12 +126,26 @@
+   FRIEND_TEST_ALL_PREFIXES(LoginHandlerTest, DialogStringsAndRealm);
+   FRIEND_TEST_ALL_PREFIXES(LoginHandlerTest, MakeInputForPasswordManager);
+ 
++  // Notifies all other active handlers that a handler finished, snapshotting
++  // source state before iteration so traversal remains safe, and reaches every
++  // remaining handler, if `source_handler` or `source_web_contents` is
++  // synchronously destroyed.
++  static void NotifyOtherHandlers(
++      bool supplied,
++      base::WeakPtr<LoginHandler> source_handler,
++      base::WeakPtr<content::WebContents> source_web_contents,
++      const net::AuthChallengeInfo& source_auth_info,
++      std::u16string_view username,
++      std::u16string_view password);
++
+   // When any handler finishes, called on every other handler. |username| and
+   // |password| are only valid if |supplied| is true. If |supplied| is false
+   // then the handler was cancelled. This gives |this| handler the opportunity
+   // to dismiss itself if it was waiting for the same authentication.
+   void OtherHandlerFinished(bool supplied,
+-                            LoginHandler* other_handler,
++                            content::BrowserContext* source_browser_context,
++                            content::StoragePartition* source_partition,
++                            const net::AuthChallengeInfo& source_auth_info,
+                             std::u16string_view username,
+                             std::u16string_view password);
+ 
+diff --git a/chrome/browser/ui/login/login_tab_helper.cc b/chrome/browser/ui/login/login_tab_helper.cc
+index ee8c0418..0965b7f 100644
+--- a/chrome/browser/ui/login/login_tab_helper.cc
++++ b/chrome/browser/ui/login/login_tab_helper.cc
+@@ -115,23 +115,27 @@
+   challenge_ = navigation_handle->GetAuthChallengeInfo().value();
+   network_anonymization_key_ =
+       navigation_handle->GetIsolationInfo().network_anonymization_key();
++  const GURL url = navigation_handle->GetURL();
++
++  base::WeakPtr<LoginTabHelper> weak_this = weak_ptr_factory_.GetWeakPtr();
++  login_handler_.reset();
++  if (!weak_this) {
++    return;
++  }
+ 
+   login_handler_ = CreateLoginHandler(
+-      navigation_handle->GetAuthChallengeInfo().value(),
+-      navigation_handle->GetWebContents(),
+-      base::BindOnce(
+-          &LoginTabHelper::HandleCredentials,
+-          // Since the LoginTabHelper owns the |login_handler_| that calls this
+-          // callback, it's safe to use base::Unretained here; the
+-          // |login_handler_| cannot outlive its owning LoginTabHelper.
+-          base::Unretained(this)));
+-  login_handler_->ShowLoginPrompt(navigation_handle->GetURL());
++      challenge_, web_contents(),
++      base::BindOnce(&LoginTabHelper::HandleCredentials, weak_this));
++  login_handler_->ShowLoginPrompt(url);
++  if (!weak_this) {
++    return;
++  }
+ 
+   // If the challenge comes from a proxy, the URL should be hidden in the
+   // omnibox to avoid origin confusion. Call DidChangeVisibleSecurityState() to
+   // trigger the omnibox to update, picking up the result of ShouldDisplayURL().
+   if (challenge_.is_proxy) {
+-    navigation_handle->GetWebContents()->DidChangeVisibleSecurityState();
++    web_contents()->DidChangeVisibleSecurityState();
+   }
+ }
+ 
+@@ -226,7 +230,11 @@
+ 
+ void LoginTabHelper::HandleCredentials(
+     const std::optional<net::AuthCredentials>& credentials) {
++  base::WeakPtr<LoginTabHelper> weak_this = weak_ptr_factory_.GetWeakPtr();
+   login_handler_.reset();
++  if (!weak_this) {
++    return;
++  }
+ 
+   if (credentials.has_value()) {
+     content::StoragePartition* storage_partition =
+diff --git a/chrome/browser/ui/toasts/api/toast_id.cc b/chrome/browser/ui/toasts/api/toast_id.cc
+index 7ee44dc5..473de6a 100644
+--- a/chrome/browser/ui/toasts/api/toast_id.cc
++++ b/chrome/browser/ui/toasts/api/toast_id.cc
+@@ -139,6 +139,8 @@
+       return "TtcInactivityTimeout";
+     case ToastId::kGlic:
+       return "Glic";
++    case ToastId::kIndigoWebAndAppActivityOff:
++      return "IndigoWebAndAppActivityOff";
+   }
+ 
+   NOTREACHED();
+diff --git a/chrome/browser/ui/toasts/api/toast_id.h b/chrome/browser/ui/toasts/api/toast_id.h
+index a5391757..6a019e26 100644
+--- a/chrome/browser/ui/toasts/api/toast_id.h
++++ b/chrome/browser/ui/toasts/api/toast_id.h
+@@ -87,7 +87,8 @@
+   kEnterpriseCopyFailClosed = 64,
+   kTtcInactivityTimeout = 65,
+   kGlic = 66,
+-  kMaxValue = kGlic,
++  kIndigoWebAndAppActivityOff = 73,
++  kMaxValue = kIndigoWebAndAppActivityOff,
+ };
+ // LINT.ThenChange(/tools/metrics/histograms/metadata/toasts/enums.xml:ToastId)
+ 
+diff --git a/chrome/browser/ui/toasts/toast_service.cc b/chrome/browser/ui/toasts/toast_service.cc
+index fbcae255..8644192c 100644
+--- a/chrome/browser/ui/toasts/toast_service.cc
++++ b/chrome/browser/ui/toasts/toast_service.cc
+@@ -61,6 +61,7 @@
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/menus/simple_menu_model.h"
++#include "url/gurl.h"
+ 
+ #if BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS)
+ #include "chrome/browser/enterprise/connectors/analysis/copy_warning_delegate_tracker.h"
+@@ -674,6 +675,21 @@
+             features::IsRoundedIconsEnabled() ? kCheckSmallIcon : kCheckOldIcon,
+             IDS_INDIGO_DELETE_SUCCESS_TOAST_BODY)
+             .Build());
++    toast_registry_->RegisterToast(
++        ToastId::kIndigoWebAndAppActivityOff,
++        ToastSpecification::Builder(features::IsRoundedIconsEnabled()
++                                        ? vector_icons::kErrorIcon
++                                        : vector_icons::kErrorOutlineOldIcon,
++                                    IDS_INDIGO_WEB_AND_APP_ACTIVITY_TOAST_BODY)
++            .AddActionButton(
++                IDS_INDIGO_WEB_AND_APP_ACTIVITY_TOAST_MANAGE_BUTTON,
++                base::BindRepeating([](BrowserWindowInterface* window) {
++                  window->OpenGURL(
++                      GURL(features::kIndigoWebAndAppActivityUrl.Get()),
++                      ui::mojom::WindowOpenDisposition::kNewForegroundTab);
++                }))
++            .AddCloseButton()
++            .Build());
+   }
+ 
+   toast_registry_->RegisterToast(
+diff --git a/chrome/browser/ui/views/login_handler_views.cc b/chrome/browser/ui/views/login_handler_views.cc
+index f3becfac..7a372a0 100644
+--- a/chrome/browser/ui/views/login_handler_views.cc
++++ b/chrome/browser/ui/views/login_handler_views.cc
+@@ -2,9 +2,12 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <memory>
+ #include <string>
++#include <utility>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/ui/blocked_content/popunder_preventer.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+@@ -28,7 +31,7 @@
+ 
+ // This class prompts the user for credentials and returns the result to
+ // `auth_required_callback`.
+-class LoginHandlerViews : public LoginHandler {
++class LoginHandlerViews final : public LoginHandler {
+  public:
+   LoginHandlerViews(
+       const net::AuthChallengeInfo& auth_info,
+@@ -66,13 +69,13 @@
+   // one of these methods is called, whichever comes first, each object must
+   // release pointers to the other.
+   LoginHandlerViewsDialog(LoginHandlerViews* handler,
+-                          content::WebContents* web_contents,
+                           const std::u16string& authority,
+                           const std::u16string& explanation,
+                           LoginHandler::LoginModelData* login_model_data);
+   LoginHandlerViewsDialog(const LoginHandlerViewsDialog&) = delete;
+   LoginHandlerViewsDialog& operator=(const LoginHandlerViewsDialog&) = delete;
+ 
++  void Show(content::WebContents* web_contents);
+   void CloseDialog();
+ 
+   // views::DialogDelegate:
+@@ -103,6 +106,10 @@
+       popunder_preventer_(std::make_unique<PopunderPreventer>(web_contents)) {}
+ 
+ LoginHandlerViews::~LoginHandlerViews() {
++  // Unregister and invalidate weak pointers before closing the dialog so
++  // re-entrant callbacks cannot observe this handler while it is being
++  // destroyed.
++  PrepareForDestruction();
+   // LoginHandler cannot call CloseDialog because the subclass will already have
+   // been destructed.
+   CloseDialog();
+@@ -127,25 +134,30 @@
+   if (!manager || !manager->delegate()) {
+     return false;
+   }
+-  dialog_ = new LoginHandlerViewsDialog(this, web_contents(), authority,
+-                                        explanation, login_model_data);
+-  return true;
++  base::WeakPtr<LoginHandler> weak_this = GetWeakPtr();
++  dialog_ = new LoginHandlerViewsDialog(this, authority, explanation,
++                                        login_model_data);
++  dialog_->Show(web_contents());
++  return weak_this && dialog_ != nullptr;
+ }
+ 
+ void LoginHandlerViews::CloseDialog() {
++  // Detach members before closing the dialog or destroying
++  // `popunder_preventer_`, as either may synchronously re-enter or destroy
++  // `this`. Moving `popunder_preventer_` first preserves teardown order (close
++  // dialog before restoring any popunder).
++  std::unique_ptr<PopunderPreventer> popunder_preventer =
++      std::move(popunder_preventer_);
+   // The hosting widget may have been freed.
+-  if (dialog_) {
+-    dialog_->CloseDialog();
+-    dialog_ = nullptr;
++  if (LoginHandlerViewsDialog* dialog = std::exchange(dialog_, nullptr)) {
++    dialog->CloseDialog();
+   }
+-  popunder_preventer_ = nullptr;
+ }
+ 
+ }  // namespace
+ 
+ LoginHandlerViewsDialog::LoginHandlerViewsDialog(
+     LoginHandlerViews* handler,
+-    content::WebContents* web_contents,
+     const std::u16string& authority,
+     const std::u16string& explanation,
+     LoginHandler::LoginModelData* login_model_data)
+@@ -177,14 +189,28 @@
+   // browser window, so the view may be destroyed after the password manager.
+   // The view listens for model destruction and unobserves accordingly.
+   login_view_ = new LoginView(authority, explanation, login_model_data);
+-  widget_ = constrained_window::ShowWebModalDialogViews(this, web_contents);
++}
++
++void LoginHandlerViewsDialog::Show(content::WebContents* web_contents) {
++  views::Widget* widget =
++      constrained_window::ShowWebModalDialogViews(this, web_contents);
++  if (!handler_) {
++    // The dialog was closed or the LoginHandler was destroyed while showing.
++    if (!widget->IsClosed()) {
++      widget->Close();
++    }
++    return;
++  }
++  if (!widget->IsClosed()) {
++    widget_ = widget;
++  }
+ }
+ 
+ void LoginHandlerViewsDialog::CloseDialog() {
+   handler_ = nullptr;
+   // The hosting widget may have been freed.
+-  if (widget_) {
+-    widget_->Close();
++  if (views::Widget* widget = std::exchange(widget_, nullptr)) {
++    widget->Close();
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
+index 944a6ba2..c8324b2 100644
+--- a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
++++ b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
+@@ -121,11 +121,10 @@
+   }
+ }
+ 
+-void PageInfoBubbleViewBase::RenderFrameDeleted(
+-    content::RenderFrameHost* render_frame_host) {
+-  if (render_frame_host->IsInPrimaryMainFrame() &&
+-      !web_contents()->IsBeingDestroyed()) {
+-    GetWidget()->Close();
++void PageInfoBubbleViewBase::PrimaryMainFrameRenderProcessGone(
++    base::TerminationStatus status) {
++  if (views::Widget* widget = GetWidget()) {
++    widget->Close();
+   }
+ }
+ 
+@@ -141,6 +140,7 @@
+ }
+ 
+ void PageInfoBubbleViewBase::WebContentsDestroyed() {
++  OnWebContentsDestroyed();
+   if (PageInfoBubbleTracker::GetBubble(web_contents()) == this) {
+     PageInfoBubbleTracker::FromWebContents(web_contents())->SetBubble(nullptr);
+   }
+diff --git a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h
+index eed9e07..9f03ff3 100644
+--- a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h
++++ b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_PAGE_INFO_PAGE_INFO_BUBBLE_VIEW_BASE_H_
+ #define CHROME_BROWSER_UI_VIEWS_PAGE_INFO_PAGE_INFO_BUBBLE_VIEW_BASE_H_
+ 
++#include "base/process/kill.h"
+ #include "components/page_info/page_info_ui.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "ui/base/interaction/element_identifier.h"
+@@ -77,11 +78,16 @@
+   // WebContentsObserver:
+   void WebContentsDestroyed() final;
+ 
++  // Called from WebContentsDestroyed() before the bubble is synchronously
++  // closed. Subclasses may override this to record state prior to closure.
++  virtual void OnWebContentsDestroyed() {}
++
+  private:
+   friend class SafetyTipPageInfoBubbleViewBrowserTest;
+ 
+   // WebContentsObserver:
+-  void RenderFrameDeleted(content::RenderFrameHost* render_frame_host) override;
++  void PrimaryMainFrameRenderProcessGone(
++      base::TerminationStatus status) override;
+   void OnVisibilityChanged(content::Visibility visibility) override;
+   void PrimaryPageChanged(content::Page& page) override;
+ 
+diff --git a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
+index 67fa89c..7986b51 100644
+--- a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
++++ b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
+@@ -176,21 +176,10 @@
+   OpenHelpCenterFromSafetyTip(web_contents());
+ }
+ 
+-void SafetyTipPageInfoBubbleView::RenderFrameDeleted(
+-    content::RenderFrameHost* render_frame_host) {
+-  if (!render_frame_host->IsInPrimaryMainFrame()) {
+-    return;
+-  }
+-
++void SafetyTipPageInfoBubbleView::OnWebContentsDestroyed() {
+   if (action_taken_ == SafetyTipInteraction::kNoAction) {
+     action_taken_ = SafetyTipInteraction::kCloseTab;
+   }
+-
+-  if (!web_contents()->IsBeingDestroyed()) {
+-    // There's no great ClosedReason for this, so we use kUnspecified to signal
+-    // that a more specific action_taken_ may have already been set.
+-    GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
+-  }
+ }
+ 
+ void SafetyTipPageInfoBubbleView::OnVisibilityChanged(
+@@ -199,7 +188,8 @@
+     return;
+   }
+ 
+-  if (action_taken_ == SafetyTipInteraction::kNoAction) {
++  if (action_taken_ == SafetyTipInteraction::kNoAction &&
++      !web_contents()->IsCrashed()) {
+     action_taken_ = SafetyTipInteraction::kSwitchTab;
+   }
+ 
+diff --git a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h
+index 24f89b1e..5f73733 100644
+--- a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h
++++ b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h
+@@ -62,8 +62,10 @@
+ 
+   views::Button* GetLeaveButtonForTesting() { return leave_button_; }
+ 
++  // PageInfoBubbleViewBase:
++  void OnWebContentsDestroyed() override;
++
+   // WebContentsObserver:
+-  void RenderFrameDeleted(content::RenderFrameHost* render_frame_host) override;
+   void OnVisibilityChanged(content::Visibility visibility) override;
+   void PrimaryPageChanged(content::Page& page) override;
+ 
+diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
+index 3fdb521..b486175 100644
+--- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
++++ b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
+@@ -1650,11 +1650,14 @@
+     drag_data_.tab_drag_data_[i].attached_view = views[i];
+   }
+ 
++  auto ref = weak_factory_.GetWeakPtr();
+   ResetSelection(attached_context_->GetTabStripModel());
++  CHECK(ref);
+ 
+   // This should be called after ResetSelection() in order to generate
+   // bounds correctly. http://crbug.com/40573140
+   OnContextStartedDragging(views);
++  CHECK(ref);
+ 
+   // Make sure the window has capture. This is important so that if activation
+   // changes the drag isn't prematurely canceled.
+@@ -3415,12 +3418,15 @@
+ void TabDragController::UpdateDragTarget(TabDragTarget* new_target,
+                                          const gfx::Point& point_in_screen) {
+   if (current_drag_target_ != new_target) {
++    auto ref = weak_factory_.GetWeakPtr();
+     if (current_drag_target_) {
+       current_drag_target_->OnTabDragExited(point_in_screen);
++      CHECK(ref);
+     }
+     current_drag_target_ = new_target;
+     if (current_drag_target_) {
+       current_drag_target_->OnTabDragEntered();
++      CHECK(ref);
+       drag_target_destroyed_subscription_ =
+           current_drag_target_->RegisterWillDestroyCallback(base::BindOnce(
+               &TabDragController::ResetDragTarget, base::Unretained(this)));
 diff --git a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc b/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
 index 9ee7a8b9..a76fe415 100644
 --- a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
@@ -968,6 +2096,29 @@ index 9ee7a8b9..a76fe415 100644
    // Record usage for customize chrome promo.
  #if !BUILDFLAG(IS_ANDROID)
    if (feature_promo_helper_) {
+diff --git a/chrome/browser/ui/webui/new_tab_page/untrusted_source.cc b/chrome/browser/ui/webui/new_tab_page/untrusted_source.cc
+index 51506a34..0beb21de 100644
+--- a/chrome/browser/ui/webui/new_tab_page/untrusted_source.cc
++++ b/chrome/browser/ui/webui/new_tab_page/untrusted_source.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/webui/new_tab_page/untrusted_source.h"
+ 
++#include <map>
+ #include <numeric>
+ #include <optional>
+ #include <string>
+@@ -179,6 +180,10 @@
+       base::Base64Decode(query_params, &query_params);
+       if (!query_params.empty() && query_params.starts_with("&")) {
+         params = ExtractQueryParams(query_params.substr(1));
++        // Limit which keys the frame can add to the credentialed request.
++        std::erase_if(params, [](const auto& param) {
++          return param.first != "async" && param.first != "hl";
++        });
+       }
+     }
+ 
 diff --git a/chrome/browser/web_applications/proto/web_app_url_pattern.proto b/chrome/browser/web_applications/proto/web_app_url_pattern.proto
 index 92e4799..da946550 100644
 --- a/chrome/browser/web_applications/proto/web_app_url_pattern.proto
@@ -1190,6 +2341,33 @@ index a41dd82..46cb61d3 100644
    return url_pattern_proto;
  }
  
+diff --git a/chrome/common/chrome_features.cc b/chrome/common/chrome_features.cc
+index 208db5d..cae451c 100644
+--- a/chrome/common/chrome_features.cc
++++ b/chrome/common/chrome_features.cc
+@@ -1297,6 +1297,9 @@
+     &kIndigo, "indigo_onboarding_url", ""};
+ const base::FeatureParam<std::string> kIndigoSavedUrl{
+     &kIndigo, "indigo_saved_url", "about:blank"};
++const base::FeatureParam<std::string> kIndigoWebAndAppActivityUrl{
++    &kIndigo, "indigo_web_and_app_activity_url",
++    "https://myactivity.google.com/personalization/settings/waa"};
+ const base::FeatureParam<std::string> kIndigoScopes{
+     &kIndigo, "indigo_scopes",
+     "https://www.googleapis.com/auth/userinfo.email"};
+diff --git a/chrome/common/chrome_features.h b/chrome/common/chrome_features.h
+index 4d45fa4..9aa3f55 100644
+--- a/chrome/common/chrome_features.h
++++ b/chrome/common/chrome_features.h
+@@ -885,6 +885,8 @@
+ COMPONENT_EXPORT(CHROME_FEATURES)
+ extern const base::FeatureParam<std::string> kIndigoSavedUrl;
+ COMPONENT_EXPORT(CHROME_FEATURES)
++extern const base::FeatureParam<std::string> kIndigoWebAndAppActivityUrl;
++COMPONENT_EXPORT(CHROME_FEATURES)
+ extern const base::FeatureParam<std::string> kIndigoScopes;
+ 
+ COMPONENT_EXPORT(CHROME_FEATURES)
 diff --git a/chrome/common/password_manager/remote_actor_credential_sharing.mojom b/chrome/common/password_manager/remote_actor_credential_sharing.mojom
 index 8f2f63d6..76844df 100644
 --- a/chrome/common/password_manager/remote_actor_credential_sharing.mojom
@@ -1927,6 +3105,107 @@ index 4d8282ad..032cdfb 100644
  }  // namespace password_manager::features
  
  #endif  // COMPONENTS_PASSWORD_MANAGER_CORE_COMMON_REMOTE_ACTOR_REMOTE_ACTOR_FEATURES_H_
+diff --git a/components/permissions/permission_manager.cc b/components/permissions/permission_manager.cc
+index 341975c..e4dba64 100644
+--- a/components/permissions/permission_manager.cc
++++ b/components/permissions/permission_manager.cc
+@@ -33,6 +33,7 @@
+ #include "content/public/browser/permission_result.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/permissions/permission_utils.h"
+ #include "third_party/blink/public/mojom/permissions/permission_status.mojom.h"
+@@ -218,6 +219,8 @@
+     }
+   }
+   subscription_type_counts_.clear();
++  weak_factory_.InvalidateWeakPtrs();
++  pending_requests_.Clear();
+   permission_contexts_.clear();
+ 
+   auto* autoblocker =
+@@ -251,6 +254,10 @@
+     const content::PermissionRequestDescription& request_description,
+     base::OnceCallback<void(const std::vector<content::PermissionResult>&)>
+         permission_status_callback) {
++  if (is_shutting_down_) {
++    return;
++  }
++
+   std::vector<blink::mojom::PermissionDescriptorPtr> permissions;
+   permissions.reserve(request_description.permissions.size());
+   for (const auto& permission : request_description.permissions) {
+@@ -274,7 +281,30 @@
+       render_frame_host->GetLastCommittedOrigin().GetURL();
+   const GURL embedding_origin =
+       GetEmbeddingOrigin(render_frame_host, requesting_origin);
++  const content::WeakDocumentPtr weak_document =
++      render_frame_host->GetWeakDocumentPtr();
++  const base::WeakPtr<PermissionManager> weak_this = weak_factory_.GetWeakPtr();
+   for (size_t i = 0; i < request_description.permissions.size(); ++i) {
++    // Prior iterations can trigger synchronous UI, observer, or re-entrant side
++    // effects that destroy, navigate, or deactivate the requesting frame. Check
++    // `weak_this` defensively in case they also shut down or destroy `this`
++    // (Shutdown() invalidates `weak_factory_` and clears `pending_requests_`),
++    // and re-validate the requesting document before using it.
++    if (!weak_this) {
++      return;
++    }
++
++    content::RenderFrameHost* validated_rfh =
++        weak_document.AsRenderFrameHostIfValid();
++    if (!validated_rfh || !validated_rfh->IsActive()) {
++      OnPermissionsRequestResponse(
++          request_local_id, i,
++          content::PermissionResult(
++              PermissionStatus::ASK,
++              content::PermissionStatusSource::UNSPECIFIED));
++      continue;
++    }
++
+     const ContentSettingsType permission =
+         PermissionUtil::PermissionTypeToContentSettingsType(
+             blink::PermissionDescriptorToPermissionType(
+@@ -283,10 +313,10 @@
+         permission, requesting_origin, embedding_origin);
+ 
+     auto response_callback = std::make_unique<PermissionResponseCallback>(
+-        weak_factory_.GetWeakPtr(), request_local_id, i);
++        weak_this, request_local_id, i);
+ 
+     if (auto override_result = GetPermissionResultOverride(
+-            render_frame_host, requesting_origin, permission)) {
++            validated_rfh, requesting_origin, permission)) {
+       if (override_result->status != blink::mojom::PermissionStatus::GRANTED) {
+         response_callback->OnPermissionsRequestResponse(*override_result);
+         continue;
+@@ -309,7 +339,7 @@
+     PermissionContextBase* context = GetPermissionContext(permission);
+     if (!context ||
+         PermissionUtil::IsPermissionBlockedInPartition(
+-            permission, requesting_origin, render_frame_host->GetProcess())) {
++            permission, requesting_origin, validated_rfh->GetProcess())) {
+       response_callback->OnPermissionsRequestResponse(content::PermissionResult(
+           PermissionStatus::DENIED,
+           content::PermissionStatusSource::FEATURE_POLICY));
+@@ -648,8 +678,14 @@
+     return;
+   }
+ 
+-  pending_request->TakeCallback().Run(pending_request->results());
++  // Remove the pending request before invoking the callback because the
++  // callback can synchronously destroy `this`, which would fail the
++  // `pending_requests_.IsEmpty()` DCHECK in ~PermissionManager() and access
++  // freed memory if Remove() ran afterward.
++  auto callback = pending_request->TakeCallback();
++  std::vector<content::PermissionResult> results = pending_request->results();
+   pending_requests_.Remove(request_local_id);
++  std::move(callback).Run(results);
+ }
+ 
+ void PermissionManager::OnPermissionChanged(
 diff --git a/components/security_interstitials/core/blocked_interception_ui.cc b/components/security_interstitials/core/blocked_interception_ui.cc
 index a4b7bf2f..5e601b0d 100644
 --- a/components/security_interstitials/core/blocked_interception_ui.cc
@@ -1990,6 +3269,56 @@ index ffbec483..ab370a4 100644
  }
  
  }  // namespace security_interstitials
+diff --git a/components/sessions/core/tab_restore_service_helper.cc b/components/sessions/core/tab_restore_service_helper.cc
+index 8d8dca48..67b5e76 100644
+--- a/components/sessions/core/tab_restore_service_helper.cc
++++ b/components/sessions/core/tab_restore_service_helper.cc
+@@ -1092,6 +1092,7 @@
+       // single tab within it. If the entry's ID matches the one to restore, or
+       // the entry corresponds to an application, then the entire window will be
+       // restored.
++      std::optional<tab_groups::TabGroupId> focused_group_to_restore;
+       if (entry_id_matches_restore_id || !window.app_name.empty()) {
+         context = client_->CreateLiveTabContext(
+             context, window.window_type, window.app_name, window.bounds,
+@@ -1143,6 +1144,17 @@
+         if (auto browser_id = window.tabs[0]->browser_id) {
+           UpdateTabBrowserIDs(browser_id, context->GetSessionID());
+         }
++
++        if (std::optional<tab_groups::TabGroupId> focused_group =
++                context->GetInitialFocusedTabGroup()) {
++          auto it = window.tab_groups.find(*focused_group);
++          if (it != window.tab_groups.end() &&
++              it->second->saved_group_id.has_value()) {
++            focused_group =
++                context->GetGroupIdForSavedGroup(*it->second->saved_group_id);
++          }
++          focused_group_to_restore = focused_group;
++        }
+       } else {
+         // Restore a single entry from the window. It could be a single tab, or
+         // an entire group.
+@@ -1166,17 +1178,8 @@
+         }
+       }
+ 
+-      if (std::optional<tab_groups::TabGroupId> focused_group =
+-              context->GetInitialFocusedTabGroup()) {
+-        auto it = window.tab_groups.find(*focused_group);
+-        if (it != window.tab_groups.end() &&
+-            it->second->saved_group_id.has_value()) {
+-          focused_group =
+-              context->GetGroupIdForSavedGroup(*it->second->saved_group_id);
+-        }
+-        if (focused_group.has_value()) {
+-          context->SetFocusedTabGroup(*focused_group);
+-        }
++      if (focused_group_to_restore.has_value()) {
++        context->SetFocusedTabGroup(*focused_group_to_restore);
+       }
+ 
+       context->ShowBrowserWindow();
 diff --git a/content/browser/devtools/protocol/preload_handler.cc b/content/browser/devtools/protocol/preload_handler.cc
 index fcdaea54..afd354be 100644
 --- a/content/browser/devtools/protocol/preload_handler.cc
@@ -2003,6 +3332,24 @@ index fcdaea54..afd354be 100644
    }
  }
  
+diff --git a/content/browser/manifest/manifest_manager_host.cc b/content/browser/manifest/manifest_manager_host.cc
+index 84cbe68a..b09b2da7 100644
+--- a/content/browser/manifest/manifest_manager_host.cc
++++ b/content/browser/manifest/manifest_manager_host.cc
+@@ -369,7 +369,13 @@
+ 
+ void ManifestManagerHost::ManifestUrlChanged(const GURL& manifest_url) {
+   last_manifest_success_result_ = std::nullopt;
++  base::WeakPtr<ManifestManagerHost> weak_this = weak_factory_.GetWeakPtr();
+   static_cast<PageImpl&>(page()).UpdateManifestUrl(manifest_url);
++  // Updating the manifest URL synchronously notifies WebContentsObservers,
++  // which may replace or destroy the Page and this host.
++  if (!weak_this) {
++    return;
++  }
+   if (HasManifestSubscriptions()) {
+     MaybeFetchManifestForSubscriptions();
+   }
 diff --git a/content/browser/media/media_devices_util.cc b/content/browser/media/media_devices_util.cc
 index f087f32..8576650 100644
 --- a/content/browser/media/media_devices_util.cc
@@ -2357,6 +3704,35 @@ index 562995aa..f6120c69f 100644
      return CANCEL;
    }
  
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index e1e301c6..b4b7ab6 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -9948,13 +9948,21 @@
+     }
+   }
+ 
++  // Focusing the window and entering fullscreen mode below run embedder code
++  // that can destroy this object. For example, focusing the window
++  // synchronously notifies window activation observers, which can end up
++  // closing this WebContents (see crbug.com/591405838). See also
++  // crbug.com/1506535 and crbug.com/498752242.
++  base::WeakPtr<RenderFrameHostImpl> weak_ptr = GetWeakPtr();
++
+   // Focus the window if another frame may have delegated the capability.
+   if (had_fullscreen_token && !GetView()->HasFocus()) {
+     GetView()->Focus();
++    if (!weak_ptr) {
++      return;
++    }
+   }
+-  // This may spin the message loop and destroy this object.
+-  // See crbug.com/1506535, crbug.com/498752242.
+-  base::WeakPtr<RenderFrameHostImpl> weak_ptr = GetWeakPtr();
++
+   delegate_->EnterFullscreenMode(this, *options);
+   if (!weak_ptr) {
+     return;
 diff --git a/content/browser/service_worker/service_worker_client_utils.cc b/content/browser/service_worker/service_worker_client_utils.cc
 index b98bb3c..4bcbf43 100644
 --- a/content/browser/service_worker/service_worker_client_utils.cc
@@ -2454,6 +3830,131 @@ index b98bb3c..4bcbf43 100644
    auto result = blink::mojom::FocusResult::NewClient(std::move(info));
    std::move(callback).Run(std::move(result));
  }
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index bffb45c..cc09f29d 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -1224,6 +1224,22 @@
+   }
+ }
+ 
++void WebContentsImpl::WebContentsObserverList::NotifyDidUpdateWebManifestURL(
++    PageImpl& page,
++    GURL manifest_url) {
++  TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
++               "WebContentsObserverList::NotifyDidUpdateWebManifestURL");
++  base::AutoReset<bool> scope(&is_notifying_observers_, true);
++  base::WeakPtr<PageImpl> weak_page = page.GetWeakPtrImpl();
++  for (WebContentsObserver& observer : observers_) {
++    if (!weak_page || !weak_page->IsPrimary()) {
++      return;
++    }
++    observer.DidUpdateWebManifestURL(&weak_page->GetMainDocument(),
++                                     manifest_url);
++  }
++}
++
+ // WebContentsImpl -------------------------------------------------------------
+ 
+ namespace {
+@@ -2572,8 +2588,7 @@
+   OPTIONAL_TRACE_EVENT2("content", "WebContentsImpl::NotifyManifestUrlChanged",
+                         "render_frame_host", &page.GetMainDocument(),
+                         "manifest_url", manifest_url);
+-  observers_.NotifyObservers(&WebContentsObserver::DidUpdateWebManifestURL,
+-                             &page.GetMainDocument(), *manifest_url);
++  observers_.NotifyDidUpdateWebManifestURL(page, std::move(*manifest_url));
+ }
+ 
+ WebUI* WebContentsImpl::GetWebUI() {
+@@ -5087,12 +5102,23 @@
+       ContainsOrIsFocusedWebContents() ||
+       GetContentClient()->browser()->IsFullscreenAllowedForUnfocusedWebContents(
+           this));
++
++  // Activating the window and entering fullscreen mode below run embedder code
++  // that can destroy this object. For example, activating the window
++  // synchronously notifies window activation observers, which can end up
++  // closing this WebContents (see crbug.com/591405838). See also
++  // crbug.com/1506535 and crbug.com/498752242.
++  base::WeakPtr<WebContents> weak_ptr = GetWeakPtr();
++
+   // Ensure the window is made active to take input focus. The window may be
+   // inactive when sites request fullscreen via capability delegation, consume
+   // transient activation from a gesture made before another window was focused,
+   // or if the site has been granted the Automatic Fullscreen content setting.
+   // Note: requests by inactive tabs of multi-tab windows are rejected earlier.
+   Activate();
++  if (!weak_ptr) {
++    return;
++  }
+ 
+   // When WebView is the `delegate_` we can end up with VisualProperties changes
+   // synchronously. Notify the view ahead so it can handle the transition.
+@@ -5101,9 +5127,6 @@
+   }
+ 
+   if (delegate_) {
+-    // This may spin the message loop and destroy this object.
+-    // See crbug.com/1506535, crbug.com/498752242.
+-    base::WeakPtr<WebContents> weak_ptr = GetWeakPtr();
+     delegate_->EnterFullscreenModeForTab(requesting_frame, options);
+     if (!weak_ptr) {
+       return;
+@@ -5135,8 +5158,8 @@
+                          base::TimeTicks::Now());
+ 
+   if (delegate_) {
+-    // This may spin the message loop and destroy this object.
+-    // See crbug.com/1506535, crbug.com/498752242.
++    // ExitFullscreenModeForTab() runs embedder code that can destroy this
++    // object. See crbug.com/1506535.
+     base::WeakPtr<WebContents> weak_ptr = GetWeakPtr();
+     delegate_->ExitFullscreenModeForTab(this);
+     if (!weak_ptr) {
+diff --git a/content/browser/web_contents/web_contents_impl.h b/content/browser/web_contents/web_contents_impl.h
+index 48c57ca..846fffa 100644
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -1960,6 +1960,13 @@
+         NavigationObserverMethod observer_method,
+         NavigationHandle* navigation_handle);
+ 
++    // Notifies observers via DidUpdateWebManifestURL() while `page` remains
++    // alive and primary. Stops immediately if an observer destroys `page` or
++    // causes it to stop being the primary page (for example, via a synchronous
++    // navigation or early RenderFrameHost swap), preventing subsequent
++    // observers from receiving a dangling RenderFrameHost*.
++    void NotifyDidUpdateWebManifestURL(PageImpl& page, GURL manifest_url);
++
+     // Exposed to deal with IPC message handlers which need to stop iteration
+     // early.
+     const base::ObserverList<
+diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
+index cca6a287..1a39200 100644
+--- a/content/browser/web_contents/web_contents_view_aura.cc
++++ b/content/browser/web_contents/web_contents_view_aura.cc
+@@ -950,11 +950,16 @@
+ 
+ gfx::NativeWindow WebContentsViewAura::GetTopLevelNativeWindow() const {
+   gfx::NativeWindow window = window_->GetToplevelWindow();
+-  if (window)
++  if (window && window != window_.get()) {
+     return window;
+-  if (delegate_)
+-    return delegate_->GetNativeWindow();
+-  return nullptr;
++  }
++
++  if (delegate_) {
++    if (gfx::NativeWindow delegate_window = delegate_->GetNativeWindow()) {
++      return delegate_window;
++    }
++  }
++  return window;
+ }
+ 
+ gfx::Rect WebContentsViewAura::GetContainerBounds() const {
 diff --git a/content/browser/worker_host/shared_worker_service_impl.cc b/content/browser/worker_host/shared_worker_service_impl.cc
 index a12aab6..e54f1e6 100644
 --- a/content/browser/worker_host/shared_worker_service_impl.cc
@@ -2618,6 +4119,101 @@ index 6bd2684..5d5b29031 100644
      "platforms": ["chromeos"]
    },
    "commands": {
+diff --git a/third_party/blink/common/BUILD.gn b/third_party/blink/common/BUILD.gn
+index debd85e..1ee8ee0 100644
+--- a/third_party/blink/common/BUILD.gn
++++ b/third_party/blink/common/BUILD.gn
+@@ -404,6 +404,7 @@
+     "mediastream/media_devices_unittest.cc",
+     "mediastream/media_stream_mojom_traits_unittest.cc",
+     "messaging/message_port_descriptor_unittest.cc",
++    "messaging/task_attribution_id_mojom_traits_unittest.cc",
+     "mime_util/mime_util_unittest.cc",
+     "navigation/preloading_headers_unittest.cc",
+     "notifications/notification_mojom_traits_unittest.cc",
+diff --git a/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc b/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc
+index fc2362e..4f33e81 100644
+--- a/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc
++++ b/third_party/blink/common/messaging/task_attribution_id_mojom_traits.cc
+@@ -12,6 +12,9 @@
+                   blink::scheduler::TaskAttributionId>::
+     Read(blink::mojom::TaskAttributionId::DataView data,
+          blink::scheduler::TaskAttributionId* out) {
++  if (!blink::scheduler::TaskAttributionId::IsValidValue(data.value())) {
++    return false;
++  }
+   *out = blink::scheduler::TaskAttributionId(data.value());
+   return true;
+ }
+diff --git a/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h b/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h
+index 7960678d..444bbef0 100644
+--- a/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h
++++ b/third_party/blink/public/common/messaging/task_attribution_id_mojom_traits.h
+@@ -16,7 +16,7 @@
+ struct BLINK_COMMON_EXPORT
+     StructTraits<blink::mojom::TaskAttributionId::DataView,
+                  blink::scheduler::TaskAttributionId> {
+-  static uint32_t value(const blink::scheduler::TaskAttributionId& input) {
++  static uint64_t value(const blink::scheduler::TaskAttributionId& input) {
+     return input.value();
+   }
+ 
+diff --git a/third_party/blink/public/common/scheduler/task_attribution_id.h b/third_party/blink/public/common/scheduler/task_attribution_id.h
+index 252127d..8451bfd 100644
+--- a/third_party/blink/public/common/scheduler/task_attribution_id.h
++++ b/third_party/blink/public/common/scheduler/task_attribution_id.h
+@@ -8,21 +8,35 @@
+ #include <atomic>
+ #include <compare>
+ #include <cstdint>
++#include <limits>
++
++#include "base/check.h"
+ 
+ namespace blink::scheduler {
+ 
+-using TaskAttributionIdType = uint32_t;
++using TaskAttributionIdType = uint64_t;
+ 
+ // TaskAttributionId represents the ID of a task scope, encompassing a task and
+ // its continuations. It enables comparison and incrementation operations on it,
+ // while abstracting the underlying value from callers.
+ class TaskAttributionId {
+  public:
++  // Reserve 0 and values above int64_t::max() so IDs never collide with
++  // HashTraits empty/deleted sentinels (0 and UINT64_MAX), stay non-negative
++  // in signed 64-bit tracing fields, and leave a large guard band against wrap.
++  static constexpr TaskAttributionIdType kMaxValidId =
++      std::numeric_limits<int64_t>::max();
++
++  static constexpr bool IsValidValue(TaskAttributionIdType value) {
++    return value > 0 && value <= kMaxValidId;
++  }
++
+   TaskAttributionId() = default;
+   explicit TaskAttributionId(TaskAttributionIdType value) : value_(value) {}
+   TaskAttributionId(const TaskAttributionId&) = default;
+   TaskAttributionId& operator=(const TaskAttributionId&) = default;
+   TaskAttributionIdType value() const { return value_; }
++  bool IsValid() const { return IsValidValue(value_); }
+ 
+   bool operator==(const TaskAttributionId& id) const {
+     return value_ == id.value_;
+@@ -33,11 +47,12 @@
+ 
+   static TaskAttributionId NextId() {
+     static std::atomic<TaskAttributionIdType> next_id(1);
+-    return TaskAttributionId(next_id.fetch_add(1, std::memory_order_relaxed));
++    TaskAttributionIdType id = next_id.fetch_add(1, std::memory_order_relaxed);
++    CHECK(IsValidValue(id));
++    return TaskAttributionId(id);
+   }
+ 
+  private:
+-
+   TaskAttributionIdType value_ = {0};
+ };
+ 
 diff --git a/third_party/blink/public/devtools_protocol/domains/Preload.pdl b/third_party/blink/public/devtools_protocol/domains/Preload.pdl
 index 6ebbad4..bcd5a4d 100644
 --- a/third_party/blink/public/devtools_protocol/domains/Preload.pdl
@@ -2630,6 +4226,239 @@ index 6ebbad4..bcd5a4d 100644
  
    # Fired when a preload enabled state is updated.
    event preloadEnabledStateUpdated
+diff --git a/third_party/blink/public/mojom/messaging/task_attribution_id.mojom b/third_party/blink/public/mojom/messaging/task_attribution_id.mojom
+index 26230e2f..6023dfc 100644
+--- a/third_party/blink/public/mojom/messaging/task_attribution_id.mojom
++++ b/third_party/blink/public/mojom/messaging/task_attribution_id.mojom
+@@ -4,7 +4,9 @@
+ 
+ module blink.mojom;
+ 
+-// This struct represents a TaskAttributionTracker ID.
++// This struct represents a TaskAttributionTracker ID. Valid values are
++// strictly positive signed 64-bit integers ([1, INT64_MAX]), enforced by
++// the C++ StructTraits.
+ struct TaskAttributionId {
+-  uint32 value;
++  uint64 value;
+ };
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index f36114d9..2e5b2cb 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -79,6 +79,7 @@
+ #include "third_party/blink/renderer/core/css/style_sheet_collection.h"
+ #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
+ #include "third_party/blink/renderer/core/css/vision_deficiency.h"
++#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/document_lifecycle.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+@@ -1135,6 +1136,7 @@
+   style_invalidation_root_.Clear();
+   style_recalc_root_.Clear();
+   layout_tree_rebuild_root_.Clear();
++  flat_tree_moved_nodes_.clear();
+   if (font_selector_) {
+     font_selector_->GetFontFaceCache()->ClearAll();
+   }
+@@ -4521,6 +4523,9 @@
+   if (IsRootOrSibling(style_invalidation_root_.GetRootNode(), node)) {
+     return AncestorAnalysis::kStyleRoot;
+   }
++  if (flat_tree_moved_nodes_.Contains(const_cast<Node*>(&node))) {
++    return AncestorAnalysis::kStyleRoot;
++  }
+   if (auto* element = DynamicTo<Element>(node)) {
+     if (ComputedStyle::IsInterleavingRoot(element->GetComputedStyle())) {
+       return AncestorAnalysis::kInterleavingRoot;
+@@ -4995,9 +5000,52 @@
+   visitor->Trace(random_base_value_cache_);
+   visitor->Trace(element_keeps_random_caching_key_alive_);
+   visitor->Trace(navigation_locations_);
++  visitor->Trace(flat_tree_moved_nodes_);
+   FontSelectorClient::Trace(visitor);
+ }
+ 
++void StyleEngine::DetachDisplayLockedFlatTreeMovedNodesIfNeeded() {
++  if (flat_tree_moved_nodes_.empty()) {
++    return;
++  }
++  HeapHashSet<WeakMember<Node>> moved_nodes;
++  moved_nodes.swap(flat_tree_moved_nodes_);
++  if (GetDocument().GetDisplayLockDocumentState().LockedDisplayLockCount() ==
++      0) {
++    return;
++  }
++  for (Node* node : moved_nodes) {
++    if (!node || !node->isConnected()) {
++      continue;
++    }
++    const ComputedStyle* style =
++        node->IsElementNode() ? To<Element>(node)->GetComputedStyle() : nullptr;
++    if (!node->IsDirtyForStyleRecalc() && !node->ChildNeedsStyleRecalc() &&
++        !style && !node->GetLayoutObject()) {
++      continue;
++    }
++    if (DisplayLockUtilities::LockedAncestorPreventingStyle(*node)) {
++      {
++        DetachLayoutTreeScope detach_scope(*this);
++        node->DetachLayoutTree();
++        if (Node* root_node = style_recalc_root_.GetRootNode();
++            root_node && !root_node->IsDocumentNode() &&
++            !root_node->IsDirtyForStyleRecalc() &&
++            !root_node->ChildNeedsStyleRecalc()) {
++          style_recalc_root_.Clear();
++          if (Element* document_element = GetDocument().documentElement();
++              document_element && (document_element->IsDirtyForStyleRecalc() ||
++                                   document_element->ChildNeedsStyleRecalc())) {
++            style_recalc_root_.Update(nullptr, &GetDocument());
++          }
++        }
++      }
++      node->SetStyleChangeOnInsertion();
++      node->SetForceReattachLayoutTree();
++    }
++  }
++}
++
+ namespace {
+ 
+ inline bool MayHaveFlatTreeChildren(const Element& element) {
+diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
+index 41d86ad..4607a5a 100644
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -605,6 +605,11 @@
+   void FlatTreePositionChanged(Node& node) {
+     style_recalc_root_.FlatTreePositionChanged(node);
+   }
++  void AddFlatTreeMovedNode(Node& node) {
++    flat_tree_moved_nodes_.insert(&node);
++  }
++  bool HasFlatTreeMovedNodes() const { return !flat_tree_moved_nodes_.empty(); }
++  void DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
+   void PseudoElementRemoved(Element& originating_element) {
+     layout_tree_rebuild_root_.SubtreeModified(originating_element);
+   }
+@@ -1336,6 +1341,11 @@
+ 
+   // URLPattern entries defined by @location rules.
+   HeapHashMap<AtomicString, Member<URLPattern>> navigation_locations_;
++
++  // Nodes whose flat-tree parent changed while retaining style or layout state.
++  // Drained in DetachDisplayLockedFlatTreeMovedNodesIfNeeded() once slot
++  // assignments are clean.
++  HeapHashSet<WeakMember<Node>> flat_tree_moved_nodes_;
+ };
+ 
+ void PossiblyScheduleNthPseudoInvalidations(Node& node);
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 4be41b3..5776388 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -2511,6 +2511,9 @@
+   if (style_engine_->NeedsStyleRecalc()) {
+     return StyleAndLayoutTreeUpdate::kAnalyzed;
+   }
++  if (style_engine_->HasFlatTreeMovedNodes()) {
++    return StyleAndLayoutTreeUpdate::kAnalyzed;
++  }
+   if (style_engine_->NeedsStyleInvalidation()) {
+     return StyleAndLayoutTreeUpdate::kAnalyzed;
+   }
+@@ -2834,6 +2837,8 @@
+ 
+   UpdateOverscrollCommandTargets();
+ 
++  style_engine.DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
++
+   style_engine.UpdateActiveStyle();
+   style_engine.UpdateCounterStyles();
+   style_engine.InvalidatePositionTryStyles();
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 82bf537..2feaec9 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -5226,6 +5226,7 @@
+     // subtree is no longer skipped.
+     if (child->GetForceReattachLayoutTree()) {
+       child->DetachLayoutTree();
++      child->SetStyleChangeOnInsertion();
+       child->SetForceReattachLayoutTree();
+     } else if (child->ChildNeedsStyleRecalc()) {
+       if (auto* child_element = DynamicTo<Element>(child)) {
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index 8290949..ef74da8 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -3946,12 +3946,14 @@
+   }
+   const ComputedStyle* style =
+       IsElementNode() ? To<Element>(this)->GetComputedStyle() : nullptr;
++  const bool had_style_or_layout = IsDirtyForStyleRecalc() ||
++                                   ChildNeedsStyleRecalc() || style ||
++                                   GetLayoutObject();
+   if (ShouldSkipMarkingStyleDirty()) {
+     // If we should not mark the node dirty in the new flat tree position,
+     // detach to make sure all computes styles, layout objects, and dirty
+     // flags are cleared.
+-    if (IsDirtyForStyleRecalc() || ChildNeedsStyleRecalc() || style ||
+-        GetLayoutObject()) {
++    if (had_style_or_layout) {
+       StyleEngine& engine = GetDocument().GetStyleEngine();
+       StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+       DetachLayoutTree();
+@@ -3984,6 +3986,10 @@
+     // We also need to force a layout tree re-attach since the layout tree
+     // parent box may have changed.
+     SetForceReattachLayoutTree();
++    if (had_style_or_layout) {
++      GetDocument().GetStyleEngine().AddFlatTreeMovedNode(*this);
++      GetDocument().ScheduleLayoutTreeUpdateIfNeeded();
++    }
+   }
+   if (auto* element = DynamicTo<Element>(this)) {
+     bool is_in_canvas_subtree = false;
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment.cc b/third_party/blink/renderer/core/dom/slot_assignment.cc
+index 461acee..b08621d 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment.cc
++++ b/third_party/blink/renderer/core/dom/slot_assignment.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/auto_reset.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
++#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/flat_tree_traversal_forbidden_scope.h"
+@@ -346,22 +347,15 @@
+     // Defense in depth: script is not supposed to run here, but
+     // DidRecalcAssignedNodes() still can (crbug.com/574469802) and add or
+     // remove slots. Iterate over a copy and skip slots that left this root.
++    const bool has_display_locks = owner_->GetDocument()
++                                       .GetDisplayLockDocumentState()
++                                       .LockedDisplayLockCount() > 0;
+     const HeapVector<Member<HTMLSlotElement>> slots = Slots();
+     for (auto& slot : slots) {
+       if (slot->ContainingShadowRoot() != owner_) {
+         continue;
+       }
+-      // TODO(crbug.com/1208573): Consider if we really need to be using
+-      // IsInLockedSubtreeCrossingFrames, or if
+-      // LockedInclusiveAncestorPreventingStyleWithinTreeScope is good enough
+-      // as-is.
+-      //
+-      // If we have an ancestor that blocks style recalc, we should let
+-      // DidRecalcAssignNodes know this, since we may need to do work that
+-      // would otherwise be done in layout tree building.
+-      slot->DidRecalcAssignedNodes(
+-          !!DisplayLockUtilities::
+-               LockedInclusiveAncestorPreventingStyleWithinTreeScope(*slot));
++      slot->DidRecalcAssignedNodes(has_display_locks);
+     }
+   }
+ 
 diff --git a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
 index b49336b0..0c79e8c 100644
 --- a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
@@ -2728,6 +4557,199 @@ index 6317af7..1ea366c 100644
 +        ScriptValue(isolate, parsed));
    }
  };
+ 
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 3b0fcbae..49ee6cb 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -31,11 +31,13 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/function_ref.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/field_trial_params.h"
++#include "base/numerics/checked_math.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/timer/lap_timer.h"
+ #include "base/trace_event/typed_macros.h"
+@@ -432,6 +434,30 @@
+   visitor->Trace(pending_scroll_marker_selection_updates_);
+ }
+ 
++void LocalFrameView::ForAllPlugins(
++    base::FunctionRef<void(WebPluginContainerImpl&)> function) {
++  if (plugins_.empty()) {
++    return;
++  }
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    base::AutoReset<int> iterating_plugins(
++        &plugins_iteration_count_,
++        base::CheckAdd(plugins_iteration_count_, 1).ValueOrDie());
++    for (const auto& plugin : plugins_) {
++      function(*plugin);
++    }
++    return;
++  }
++  // Kill-switch fallback: iterate a snapshot so mutating `plugins_` does not
++  // invalidate active iterators.
++  HeapVector<Member<WebPluginContainerImpl>, 4> plugins(plugins_);
++  for (const auto& plugin : plugins) {
++    if (plugins_.Contains(plugin)) {
++      function(*plugin);
++    }
++  }
++}
++
+ void LocalFrameView::ForAllChildViewsAndPlugins(
+     base::FunctionRef<void(EmbeddedContentView&)> function) {
+ #if DCHECK_IS_ON()
+@@ -451,9 +477,8 @@
+ #endif
+   }
+ 
+-  for (const auto& plugin : plugins_) {
+-    function(*plugin);
+-  }
++  ForAllPlugins(
++      [&function](WebPluginContainerImpl& plugin) { function(plugin); });
+ }
+ 
+ void LocalFrameView::ForAllChildLocalFrameViews(
+@@ -3698,9 +3723,9 @@
+   // TODO(rendering-core) This currently runs the entire lifecycle on plugin
+   // WebViews. We should have a way to only run these other Documents to the
+   // same lifecycle stage as this frame.
+-  for (const auto& plugin : plugins_) {
+-    plugin->UpdateAllLifecyclePhases();
+-  }
++  ForAllPlugins([](WebPluginContainerImpl& plugin) {
++    plugin.UpdateAllLifecyclePhases();
++  });
+   CheckDoesNotNeedLayout();
+ 
+   // FIXME: Calling layout() shouldn't trigger script execution or have any
+@@ -4353,6 +4378,12 @@
+ }
+ 
+ void LocalFrameView::AddPlugin(WebPluginContainerImpl* plugin) {
++  // Mutating `plugins_` while iterating it (e.g., via lazy slot assignment
++  // recalc detaching a plugin during lifecycle updates) can rehash the set and
++  // invalidate active iterators.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(!plugins_.Contains(plugin));
+   plugins_.insert(plugin);
+   plugin->UpdateRenderThrottlingStatus(IsHiddenForThrottling(),
+@@ -4360,6 +4391,10 @@
+ }
+ 
+ void LocalFrameView::RemovePlugin(WebPluginContainerImpl* plugin) {
++  // See comment in `AddPlugin()`.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(plugins_.Contains(plugin));
+   plugins_.erase(plugin);
+ }
+@@ -5374,10 +5409,10 @@
+   if (was_hidden != IsHiddenForThrottling() ||
+       was_subtree_throttled != IsSubtreeThrottled() ||
+       was_display_locked != IsDisplayLocked()) {
+-    for (const auto& plugin : plugins_) {
+-      plugin->UpdateRenderThrottlingStatus(
++    ForAllPlugins([this](WebPluginContainerImpl& plugin) {
++      plugin.UpdateRenderThrottlingStatus(
+           IsHiddenForThrottling(), IsSubtreeThrottled(), IsDisplayLocked());
+-    }
++    });
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.h b/third_party/blink/renderer/core/frame/local_frame_view.h
+index 8859e129..ec3487f2 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.h
++++ b/third_party/blink/renderer/core/frame/local_frame_view.h
+@@ -1120,6 +1120,7 @@
+   static bool CollectDraggableRegions(LayoutObject&,
+                                       Vector<DraggableRegionValue>&);
+ 
++  void ForAllPlugins(base::FunctionRef<void(WebPluginContainerImpl&)>);
+   void ForAllChildViewsAndPlugins(
+       base::FunctionRef<void(EmbeddedContentView&)>);
+ 
+@@ -1272,6 +1273,7 @@
+ #endif
+ 
+   PluginSet plugins_;
++  int plugins_iteration_count_ = 0;
+   HeapHashSet<Member<Scrollbar>> scrollbars_;
+ 
+   // TODO(bokan): This is unneeded when root-layer-scrolls is turned on.
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
+index 688b381..1166316 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.cc
++++ b/third_party/blink/renderer/core/html/html_slot_element.cc
+@@ -330,22 +330,19 @@
+   }
+ }
+ 
+-void HTMLSlotElement::DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded() {
+-  // If the assigned node is now under a display locked subtree and its layout
+-  // is in 'forced reattach' mode, it means that this node potentially changed
+-  // slots into a display locked subtree. We would normally update its layout
++void HTMLSlotElement::MarkAssignedNodesForDisplayLockDetachCheck() {
++  // If an assigned node is now under a display locked subtree and its layout is
++  // in 'forced reattach' mode, it means that this node potentially changed
++  // slots into a display locked subtree.  We would normally update its layout
+   // tree during a layout tree update phase, but that is skipped in display
+   // locked subtrees. In order to avoid a corrupt layout tree as a result, we
+-  // detach the node's layout tree.
++  // need to detach the node's layout tree.  We don't know authoritatively
++  // whether this slot is in a display-locked subtree until style recalc, so we
++  // register the assigned nodes to be reexamined at that time.
+   StyleEngine& style_engine = GetDocument().GetStyleEngine();
+-  StyleEngine::DetachLayoutTreeScope detach_scope(style_engine);
+-  const HeapVector<Member<Node>> assigned_nodes = assigned_nodes_;
+-  for (auto& current : assigned_nodes) {
++  for (auto& current : assigned_nodes_) {
+     if (current->GetForceReattachLayoutTree()) {
+-      current->DetachLayoutTree();
+-      // Restore the force-reattach state for when it's no longer display
+-      // locked.
+-      current->SetForceReattachLayoutTree();
++      style_engine.AddFlatTreeMovedNode(*current);
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.h b/third_party/blink/renderer/core/html/html_slot_element.h
+index dc67a64c..ecf13b8 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.h
++++ b/third_party/blink/renderer/core/html/html_slot_element.h
+@@ -85,8 +85,9 @@
+   void DidRecalcAssignedNodes(bool display_locked_subtree) {
+     UpdateFlatTreeNodeDataForAssignedNodes();
+     RecalcFlatTreeChildren();
+-    if (display_locked_subtree)
+-      DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded();
++    if (display_locked_subtree) {
++      MarkAssignedNodesForDisplayLockDetachCheck();
++    }
+   }
+ 
+   void AttachLayoutTreeForSlotChildren(AttachContext&);
+@@ -170,7 +171,7 @@
+   void RecalcFlatTreeChildren();
+   void UpdateFlatTreeNodeDataForAssignedNodes();
+   void ClearAssignedNodesAndFlatTreeChildren();
+-  void DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded();
++  void MarkAssignedNodesForDisplayLockDetachCheck();
+ 
+   void UpdateDirAutoAncestorsForSupportsAssignmentChange();
  
 diff --git a/third_party/blink/renderer/core/html/parser/fragment_parser.cc b/third_party/blink/renderer/core/html/parser/fragment_parser.cc
 index e388e642..aeb3fcf 100644
@@ -2842,6 +4864,52 @@ index 1450048..43d687b 100644
    if (CanBreakAfterLast(*item_results)) {
      state_ = LineBreakState::kTrailing;
      return;
+diff --git a/third_party/blink/renderer/core/messaging/message_port.cc b/third_party/blink/renderer/core/messaging/message_port.cc
+index bb0f9234..747ee27 100644
+--- a/third_party/blink/renderer/core/messaging/message_port.cc
++++ b/third_party/blink/renderer/core/messaging/message_port.cc
+@@ -509,9 +509,16 @@
+ void MessagePort::PostMessageTaskContainer::AddPostMessageTask(
+     scheduler::TaskAttributionInfo* task) {
+   CHECK(task);
+-  auto it = post_message_tasks_.find(task->Id().value());
++  using KeyTraits = HashTraits<scheduler::TaskAttributionIdType>;
++  static_assert(
++      !scheduler::TaskAttributionId::IsValidValue(KeyTraits::EmptyValue()));
++  static_assert(
++      !scheduler::TaskAttributionId::IsValidValue(KeyTraits::DeletedValue()));
++  const scheduler::TaskAttributionId id = task->Id();
++  CHECK(id.IsValid());
++  auto it = post_message_tasks_.find(id.value());
+   if (it == post_message_tasks_.end()) {
+-    post_message_tasks_.insert(task->Id().value(),
++    post_message_tasks_.insert(id.value(),
+                                MakeGarbageCollected<PostMessageTask>(task));
+   } else {
+     it->value->IncrementCounter();
+@@ -524,7 +531,8 @@
+   if (!id) {
+     return nullptr;
+   }
+-  auto it = post_message_tasks_.find(id.value().value());
++  CHECK(id->IsValid());
++  auto it = post_message_tasks_.find(id->value());
+   CHECK(it != post_message_tasks_.end());
+   CHECK(it->value);
+   scheduler::TaskAttributionInfo* task = it->value->GetTask();
+diff --git a/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc b/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc
+index 7cd840d..6ef073bf 100644
+--- a/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc
++++ b/third_party/blink/renderer/core/scheduler/task_attribution_tracker_impl.cc
+@@ -73,7 +73,7 @@
+ 
+ int64_t TaskStateIdForTracing(TaskAttributionTaskState* state) {
+   TaskAttributionInfo* info = state ? state->GetTaskAttributionInfo() : nullptr;
+-  return info ? info->Id().value() : 0;
++  return info ? static_cast<int64_t>(info->Id().value()) : 0;
+ }
+ 
+ void BeginBlinkTaskStateTrace(TaskAttributionTaskState* task_state,
 diff --git a/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc b/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
 index 92f15e6..2c6a06b9 100644
 --- a/third_party/blink/renderer/core/view_transition/view_transition_style_tracker.cc
@@ -3621,6 +5689,335 @@ index b6c46ba..a848c8f0 100644
    // The `PauseHandle` needs to be destroyed before the scheduler is destroyed
    // otherwise we will hit a DCHECK.
    std::unique_ptr<scheduler::WorkerScheduler::PauseHandle> pause_handle_;
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc b/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc
+index 9786f71..871ef91 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc
++++ b/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc
+@@ -7,17 +7,23 @@
+ #include <algorithm>
+ 
+ #include "third_party/blink/renderer/modules/presentation/presentation_availability_observer.h"
++#include "third_party/blink/renderer/modules/presentation/presentation_controller.h"
+ 
+ namespace blink {
+ 
+ PresentationAvailabilityState::PresentationAvailabilityState(
+-    mojom::blink::PresentationService* presentation_service)
+-    : presentation_service_(presentation_service) {}
++    PresentationController& controller)
++    : controller_(&controller) {}
+ 
+ PresentationAvailabilityState::~PresentationAvailabilityState() = default;
+ 
+ void PresentationAvailabilityState::RequestAvailability(
+     PresentationAvailability* availability) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   const auto& urls = availability->Urls();
+   auto* listener = GetAvailabilityListener(urls);
+   if (!listener) {
+@@ -34,6 +40,11 @@
+ 
+ void PresentationAvailabilityState::AddObserver(
+     PresentationAvailabilityObserver* observer) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   const auto& urls = observer->Urls();
+   auto* listener = GetAvailabilityListener(urls);
+   if (!listener) {
+@@ -53,6 +64,11 @@
+ 
+ void PresentationAvailabilityState::RemoveObserver(
+     PresentationAvailabilityObserver* observer) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   const auto& urls = observer->Urls();
+   auto* listener = GetAvailabilityListener(urls);
+   if (!listener) {
+@@ -74,6 +90,11 @@
+ void PresentationAvailabilityState::UpdateAvailability(
+     const KURL& url,
+     mojom::blink::ScreenAvailability availability) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   auto* listening_status = GetListeningStatus(url);
+   if (!listening_status) {
+     return;
+@@ -91,16 +112,44 @@
+ 
+   HeapVector<Member<AvailabilityListener>> listeners = availability_listeners_;
+   for (auto& listener : listeners) {
+-    if (!listener->urls.Contains<KURL>(url)) {
++    // Event listeners or promise settlement in an earlier iteration may have
++    // removed `listener`.
++    if (!availability_listeners_.Contains(listener) ||
++        !listener->urls.Contains<KURL>(url)) {
++      continue;
++    }
++    if (listener->availabilities.empty() &&
++        listener->availability_observers.empty()) {
++      for (const auto& availability_url : listener->urls) {
++        if (GetListeningStatus(availability_url)) {
++          MaybeStopListeningToURL(availability_url);
++        }
++      }
++      TryRemoveAvailabilityListener(listener);
+       continue;
+     }
+ 
+     auto screen_availability = GetScreenAvailability(listener->urls);
+-    DCHECK(screen_availability != mojom::blink::ScreenAvailability::UNKNOWN);
++    if (screen_availability == mojom::blink::ScreenAvailability::UNKNOWN) {
++      continue;
++    }
+     HeapVector<Member<PresentationAvailabilityObserver>> observers =
+         listener->availability_observers;
+     for (auto& observer : observers) {
++      // Earlier callbacks on the same listener may have removed `observer`.
++      if (!listener->availability_observers.Contains(observer)) {
++        continue;
++      }
+       observer->AvailabilityChanged(screen_availability);
++      // Event listeners may synchronously detach the frame.
++      if (controller_->IsContextDestroyed()) {
++        ClearListeners();
++        return;
++      }
++    }
++
++    if (!availability_listeners_.Contains(listener)) {
++      continue;
+     }
+ 
+     HeapVector<Member<PresentationAvailability>> availabilities;
+@@ -111,18 +160,27 @@
+     }
+     listener->availabilities.clear();
+ 
+-    if (screen_availability == mojom::blink::ScreenAvailability::DISABLED) {
+-      for (auto& availability_ptr : availabilities) {
++    for (auto& availability_ptr : availabilities) {
++      if (screen_availability == mojom::blink::ScreenAvailability::DISABLED) {
+         availability_ptr->RejectPendingPromises();
+-      }
+-    } else {
+-      for (auto& availability_ptr : availabilities) {
++      } else {
+         availability_ptr->ResolvePendingPromises();
+       }
++      // Promise settlement may synchronously run script and detach the frame.
++      if (controller_->IsContextDestroyed()) {
++        ClearListeners();
++        return;
++      }
+     }
+ 
++    if (!availability_listeners_.Contains(listener)) {
++      continue;
++    }
++
+     for (const auto& availability_url : listener->urls) {
+-      MaybeStopListeningToURL(availability_url);
++      if (GetListeningStatus(availability_url)) {
++        MaybeStopListeningToURL(availability_url);
++      }
+     }
+ 
+     TryRemoveAvailabilityListener(listener);
+@@ -171,22 +229,30 @@
+ 
+ void PresentationAvailabilityState::Trace(Visitor* visitor) const {
+   visitor->Trace(availability_listeners_);
++  visitor->Trace(controller_);
+ }
+ 
+ void PresentationAvailabilityState::StartListeningToURL(const KURL& url) {
+   auto* listening_status = GetListeningStatus(url);
+-  if (!listening_status) {
+-    listening_status = new ListeningStatus(url);
+-    availability_listening_status_.emplace_back(listening_status);
+-  }
+-
+   // Already listening.
+-  if (listening_status->listening_state != ListeningState::kInactive) {
++  if (listening_status &&
++      listening_status->listening_state != ListeningState::kInactive) {
+     return;
+   }
+ 
++  auto* service = controller_->GetPresentationServicePtr();
++  if (!service) {
++    return;
++  }
++
++  if (!listening_status) {
++    availability_listening_status_.push_back(
++        std::make_unique<ListeningStatus>(url));
++    listening_status = availability_listening_status_.back().get();
++  }
++
+   listening_status->listening_state = ListeningState::kWaiting;
+-  presentation_service_->ListenForScreenAvailability(url);
++  service->ListenForScreenAvailability(url);
+ }
+ 
+ void PresentationAvailabilityState::MaybeStopListeningToURL(const KURL& url) {
+@@ -210,10 +276,19 @@
+     // Delete ListeningStatus object if there are no availability objects
+     // associated with the URL.
+     availability_listening_status_.erase(status_it);
+-    presentation_service_->StopListeningForScreenAvailability(url);
++    // Event listeners or promise settlement may have synchronously detached the
++    // context and reset the Mojo remote.
++    if (auto* service = controller_->GetPresentationServicePtr()) {
++      service->StopListeningForScreenAvailability(url);
++    }
+   }
+ }
+ 
++void PresentationAvailabilityState::ClearListeners() {
++  availability_listening_status_.clear();
++  availability_listeners_.clear();
++}
++
+ PresentationAvailabilityState::AvailabilityListener*
+ PresentationAvailabilityState::GetAvailabilityListener(
+     const Vector<KURL>& urls) {
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_availability_state.h b/third_party/blink/renderer/modules/presentation/presentation_availability_state.h
+index 4ac599af..4be290a 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_availability_state.h
++++ b/third_party/blink/renderer/modules/presentation/presentation_availability_state.h
+@@ -7,18 +7,19 @@
+ 
+ #include <memory>
+ 
+-#include "base/memory/raw_ptr.h"
+ #include "third_party/blink/public/mojom/presentation/presentation.mojom-blink.h"
+ #include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/modules/presentation/presentation_availability.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/heap/member.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+ namespace blink {
+ 
+ class PresentationAvailabilityObserver;
++class PresentationController;
+ 
+ // Maintains the states of PresentationAvailability objects in a frame. It is
+ // also responsible for querying the availability values from
+@@ -32,7 +33,7 @@
+ class MODULES_EXPORT PresentationAvailabilityState final
+     : public GarbageCollected<PresentationAvailabilityState> {
+  public:
+-  explicit PresentationAvailabilityState(mojom::blink::PresentationService*);
++  explicit PresentationAvailabilityState(PresentationController& controller);
+ 
+   PresentationAvailabilityState(const PresentationAvailabilityState&) = delete;
+   PresentationAvailabilityState& operator=(
+@@ -112,6 +113,10 @@
+   // PresentationService if needed.
+   void MaybeStopListeningToURL(const KURL&);
+ 
++  // Drops all listening state. Called once the associated ExecutionContext has
++  // been destroyed, after which no further availability updates are expected.
++  void ClearListeners();
++
+   // Returns nullptr if there is no AvailabilityListener for the given URLs.
+   AvailabilityListener* GetAvailabilityListener(const Vector<KURL>&);
+ 
+@@ -128,9 +133,8 @@
+   // Set of AvailabilityListener for known PresentationRequests.
+   HeapVector<Member<AvailabilityListener>> availability_listeners_;
+ 
+-  // A pointer to PresentationService owned by PresentationController.
+-  const raw_ptr<mojom::blink::PresentationService, DanglingUntriaged>
+-      presentation_service_;
++  // Owning PresentationController in the same frame.
++  const Member<PresentationController> controller_;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_controller.cc b/third_party/blink/renderer/modules/presentation/presentation_controller.cc
+index fa9fd28a..8a4a4a1 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_controller.cc
++++ b/third_party/blink/renderer/modules/presentation/presentation_controller.cc
+@@ -66,8 +66,8 @@
+ 
+ PresentationAvailabilityState* PresentationController::GetAvailabilityState() {
+   if (!availability_state_) {
+-    availability_state_ = MakeGarbageCollected<PresentationAvailabilityState>(
+-        GetPresentationService().get());
++    availability_state_ =
++        MakeGarbageCollected<PresentationAvailabilityState>(*this);
+   }
+ 
+   return availability_state_.Get();
+@@ -146,6 +146,10 @@
+   return nullptr;
+ }
+ 
++bool PresentationController::IsContextDestroyed() const {
++  return !GetSupplementable() || GetSupplementable()->IsContextDestroyed();
++}
++
+ HeapMojoRemote<mojom::blink::PresentationService>&
+ PresentationController::GetPresentationService() {
+   if (!presentation_service_remote_ && GetSupplementable()) {
+@@ -167,6 +171,15 @@
+   return presentation_service_remote_;
+ }
+ 
++mojom::blink::PresentationService*
++PresentationController::GetPresentationServicePtr() {
++  if (IsContextDestroyed()) {
++    return nullptr;
++  }
++  auto& service = GetPresentationService();
++  return service.is_bound() ? service.get() : nullptr;
++}
++
+ ControllerPresentationConnection* PresentationController::FindConnection(
+     const mojom::blink::PresentationInfo& presentation_info) const {
+   for (const auto& connection : connections_) {
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_controller.h b/third_party/blink/renderer/modules/presentation/presentation_controller.h
+index be1d4ef..d6d8ebb 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_controller.h
++++ b/third_party/blink/renderer/modules/presentation/presentation_controller.h
+@@ -63,11 +63,19 @@
+       const std::vector<blink::WebURL>& presentation_urls,
+       const WebString& presentation_id);
+ 
++  // Returns true if the associated ExecutionContext has been destroyed.
++  bool IsContextDestroyed() const;
++
+   // Returns a reference to the PresentationService remote, requesting the
+   // remote service if needed. May return an invalid remote if the associated
+   // Document is detached.
+   HeapMojoRemote<mojom::blink::PresentationService>& GetPresentationService();
+ 
++  // Returns a pointer to the PresentationService remote, requesting the remote
++  // service if needed. Returns nullptr if the associated ExecutionContext is
++  // detached. Marked virtual for testing.
++  virtual mojom::blink::PresentationService* GetPresentationServicePtr();
++
+   // Returns the PresentationAvailabilityState owned by |this|, creating it if
+   // needed. Always non-null.
+   PresentationAvailabilityState* GetAvailabilityState();
 diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
 index 3fb7d0f..5458b70 100644
 --- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
@@ -4064,10 +6461,24 @@ index 8b851967..6ea454c 100644
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 03e1d6d..8aefcca 100644
+index 03e1d6d..620fdbf7 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5836,6 +5836,11 @@
+@@ -4265,6 +4265,13 @@
+       status: "stable",
+     },
+     {
++      // CHECKs that LocalFrameView::plugins_ is not mutated during iteration.
++      // When disabled, falls back to iterating a snapshot.
++      // https://crbug.com/591965513
++      name: "LocalFrameViewCheckPluginsIteration",
++      status: "stable",
++    },
++    {
+       // Reverse origin trial allowing sites to opt out of Local Network Access
+       // restrictions for WebRTC.
+       name: "LocalNetworkAccessForWebRTCOptOut",
+@@ -5836,6 +5843,11 @@
        status: "stable",
      },
      {
@@ -4079,6 +6490,32 @@ index 03e1d6d..8aefcca 100644
        // Prevents PositionLeadingFloats from positioning floats inside ruby
        // columns, and verifies leading float item indices match in
        // LineBreaker::HandleFloat. https://crbug.com/589800513
+diff --git a/tools/metrics/actions/actions.xml b/tools/metrics/actions/actions.xml
+index 75fff65d..28ddf9bb 100644
+--- a/tools/metrics/actions/actions.xml
++++ b/tools/metrics/actions/actions.xml
+@@ -1106,6 +1106,8 @@
+   <variant name=".Glic" summary="Glic toast"/>
+   <variant name=".GlicSelectionHiddenForSite"
+       summary="Glic selection hidden for site"/>
++  <variant name=".IndigoWebAndAppActivityOff"
++      summary="Indigo Web &amp; App Activity off"/>
+   <variant name=".MultistepFilterSuggestion" summary="Filter suggested"/>
+   <variant name=".SkillDeleted" summary="Skill deleted"/>
+   <variant name=".SkillSaved" summary="Skill saved"/>
+diff --git a/tools/metrics/histograms/metadata/toasts/histograms.xml b/tools/metrics/histograms/metadata/toasts/histograms.xml
+index bf4e3cb..637ebd14 100644
+--- a/tools/metrics/histograms/metadata/toasts/histograms.xml
++++ b/tools/metrics/histograms/metadata/toasts/histograms.xml
+@@ -61,6 +61,8 @@
+         summary="enhanced protection user migrated"/>
+     <variant name="Glic" summary="Glic toast"/>
+     <variant name="ImageCopied" summary="image copied"/>
++    <variant name="IndigoWebAndAppActivityOff"
++        summary="Indigo Web &amp; App Activity off"/>
+     <variant name="LensOverlay" summary="lens overlay"/>
+     <variant name="LinkCopied" summary="link copied"/>
+     <variant name="LinkToHighlightCopied" summary="link to highlight"/>
 diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.cpp
 index 089190a..5ebcf35 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.cpp
