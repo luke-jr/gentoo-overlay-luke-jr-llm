@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.79 tag, up to #2615 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.79 tag, up to #2625 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -222,12 +222,12 @@ KEYWORDS="~amd64 ~arm64"
 # navigations owned by the tab (merged to 160), InputStateModel's duplicated notify and rebuild
 # calls (crbugs 591866023 and 587465818; merged to 160), contextual tasks' tab context lost on
 # title mismatches (crbug 586546098; merged to 160), TurboFan's ReduceJSToObject() widening the
-# receiver type (crbug 592586831; in V8's 16.0 branch), workers torn down while frozen inside a V8
-# interrupt (crbug 575891843; merged to 160), its follow-up terminating the frozen script right
-# away (crbug 592893701; merged to 160), ruby annotations laid out twice after a dropped break
-# token on line overflow (crbug 591937782; merged to 160), and the new tab page's customize
-# buttons handler used after opening or closing the side panel destroyed it (crbug 589895018;
-# merged to 160).
+# receiver type (crbug 592586831; in V8's 16.0 branch), view transitions kept by the old document
+# after SkipTransition() moved their element to another document (crbug 591887568; merged to 160),
+# ORB stripping the headers of blocked responses in place, shared with cached signed exchanges
+# (crbug 584002294; merged to 160), Turboshaft's instruction selector covering a load it also
+# materialized (crbug 585625637; in V8's 16.0 branch), and the media device ID salt lookup using a
+# RenderFrameHost destroyed by browsing data notifications (crbug 592700902; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -260,10 +260,10 @@ CHROMIUM_FIXES=(
 	chromium-159-input-state-model-dedupe-notify.patch
 	chromium-159-contextual-tab-context-title-mismatch.patch
 	chromium-159-v8-js-to-object-type-guard.patch
-	chromium-159-worker-frozen-interrupt-teardown.patch
-	chromium-159-worker-frozen-interrupt-terminate.patch
-	chromium-159-ruby-overflow-break-token.patch
-	chromium-159-customize-buttons-side-panel-destruction.patch
+	chromium-159-view-transition-owning-document-after-skip.patch
+	chromium-159-orb-blocked-headers-no-in-place-mutation.patch
+	chromium-159-v8-turboshaft-can-cover-exclusive-use.patch
+	chromium-159-media-device-salt-rfh-lifetime.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
