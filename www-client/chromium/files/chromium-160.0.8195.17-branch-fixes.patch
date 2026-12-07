@@ -1,9 +1,9 @@
 Chromium 160.0.8195.17 + the later changes of its release branch, up to
-97c33ec4e4b0e0dbfae53f03e213adca8d111fe7 (refs/branch-heads/8195@{#720}), for the
+b080cacb9ce12e00955cb464d0713e80d416109b (refs/branch-heads/8195@{#721}), for the
 160.0.8195.17 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
-chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#718}.
+chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#721}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..97c33ec4e4b0 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..b080cacb9ce1 and the
 dependency whose DEPS revision changed: V8 78d78b521506..e3107fd29d31 (under v8/), as served
 by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against
 the 160.0.8195.17 tree's files): left out are files not in the release tarball,
@@ -41,6 +41,7 @@ Commits contributing to it (oldest first):
   fa1f8a0a3252 [M160] [Blink] Avoid ParserSetAttributes after custom element constructor (8195@{#714})
   0440cd3789d6 [M160] [ViewTransition] Re-evaluate owning document after SkipTransition (8195@{#717})
   bdc20fe368da [M160] Disallow fast-path parser in Range::createContextualFragment (8195@{#718})
+  b080cacb9ce1 [M160] Avoid in-place header mutation in ORB SanitizeBlockedResponseHeaders (8195@{#721})
 Dependency commits of those rolls that touch kept files:
   ab903f8f8033 [M160] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
   7cd33f2b154d [M160] [turbofan] Add TypeGuard on ReduceJSToObject true arm (V8: src/compiler/js-typed-lowering.cc)
@@ -50,7 +51,7 @@ Dependency commits of those rolls that touch kept files:
   e3107fd29d31 Version 16.0.141.10 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.17 tree; every patched file is byte-identical to its
-version at 97c33ec4e4b0 (or V8's e3107fd29d31).
+version at b080cacb9ce1 (or V8's e3107fd29d31).
 
 Apply with git apply.
 
@@ -612,6 +613,122 @@ index 979a3bb6..54c003c 100644
    auto result = blink::mojom::FocusResult::NewClient(std::move(info));
    std::move(callback).Run(std::move(result));
  }
+diff --git a/content/browser/web_package/prefetched_signed_exchange_cache.cc b/content/browser/web_package/prefetched_signed_exchange_cache.cc
+index 059a2a1e..84e4bab3 100644
+--- a/content/browser/web_package/prefetched_signed_exchange_cache.cc
++++ b/content/browser/web_package/prefetched_signed_exchange_cache.cc
+@@ -261,7 +261,7 @@
+ 
+     mojo::MakeSelfOwnedReceiver(
+         std::make_unique<SignedExchangeInnerResponseURLLoader>(
+-            resource_request, exchange_->inner_response().Clone(),
++            resource_request, exchange_->CloneInnerResponse(),
+             std::make_unique<const storage::BlobDataHandle>(
+                 *exchange_->blob_data_handle()),
+             *exchange_->completion_status(), std::move(client),
+@@ -543,7 +543,7 @@
+         exchange->Clone(), request_initiator_origin_lock);
+     info_list.emplace_back(blink::mojom::PrefetchedSignedExchangeInfo::New(
+         exchange->outer_url(), *exchange->header_integrity(),
+-        exchange->inner_url(), exchange->inner_response().Clone(),
++        exchange->inner_url(), exchange->CloneInnerResponse(),
+         std::move(pending_loader_factory)));
+     ++exchanges_it;
+   }
+diff --git a/content/browser/web_package/prefetched_signed_exchange_cache_entry.cc b/content/browser/web_package/prefetched_signed_exchange_cache_entry.cc
+index 2fc09cd..ada9638 100644
+--- a/content/browser/web_package/prefetched_signed_exchange_cache_entry.cc
++++ b/content/browser/web_package/prefetched_signed_exchange_cache_entry.cc
+@@ -4,12 +4,33 @@
+ 
+ #include "content/browser/web_package/prefetched_signed_exchange_cache_entry.h"
+ 
++#include "base/memory/scoped_refptr.h"
++#include "base/pickle.h"
+ #include "net/base/hash_value.h"
+ #include "net/http/http_response_headers.h"
+ #include "storage/browser/blob/blob_data_handle.h"
+ 
+ namespace content {
+ 
++namespace {
++
++network::mojom::URLResponseHeadPtr CloneResponseHeadWithDeepCopiedHeaders(
++    const network::mojom::URLResponseHeadPtr& response) {
++  auto clone = response.Clone();
++  if (clone && clone->headers) {
++    // URLResponseHead::Clone() shallow-copies `headers` (`scoped_refptr`), so
++    // deep-copy via Pickle to insulate cached entries from in-place mutations
++    // without re-recording Net.HttpResponseCode2.
++    base::Pickle pickle;
++    clone->headers->Persist(&pickle, net::HttpResponseHeaders::PERSIST_RAW);
++    base::PickleIterator iter(pickle);
++    clone->headers = base::MakeRefCounted<net::HttpResponseHeaders>(&iter);
++  }
++  return clone;
++}
++
++}  // namespace
++
+ PrefetchedSignedExchangeCacheEntry::PrefetchedSignedExchangeCacheEntry() =
+     default;
+ PrefetchedSignedExchangeCacheEntry::~PrefetchedSignedExchangeCacheEntry() =
+@@ -68,11 +89,13 @@
+   std::unique_ptr<PrefetchedSignedExchangeCacheEntry> clone =
+       std::make_unique<PrefetchedSignedExchangeCacheEntry>();
+   clone->SetOuterUrl(outer_url_);
+-  clone->SetOuterResponse(outer_response_.Clone());
++  clone->SetOuterResponse(
++      CloneResponseHeadWithDeepCopiedHeaders(outer_response_));
+   clone->SetHeaderIntegrity(
+       std::make_unique<const net::SHA256HashValue>(*header_integrity_));
+   clone->SetInnerUrl(inner_url_);
+-  clone->SetInnerResponse(inner_response_.Clone());
++  clone->SetInnerResponse(
++      CloneResponseHeadWithDeepCopiedHeaders(inner_response_));
+   clone->SetCompletionStatus(
+       std::make_unique<const network::URLLoaderCompletionStatus>(
+           *completion_status_));
+@@ -86,4 +109,9 @@
+   return clone;
+ }
+ 
++network::mojom::URLResponseHeadPtr
++PrefetchedSignedExchangeCacheEntry::CloneInnerResponse() const {
++  return CloneResponseHeadWithDeepCopiedHeaders(inner_response_);
++}
++
+ }  // namespace content
+\ No newline at end of file
+diff --git a/content/browser/web_package/prefetched_signed_exchange_cache_entry.h b/content/browser/web_package/prefetched_signed_exchange_cache_entry.h
+index 2b781af56..f91eabfc 100644
+--- a/content/browser/web_package/prefetched_signed_exchange_cache_entry.h
++++ b/content/browser/web_package/prefetched_signed_exchange_cache_entry.h
+@@ -71,6 +71,11 @@
+ 
+   std::unique_ptr<const PrefetchedSignedExchangeCacheEntry> Clone() const;
+ 
++  // Returns a deep copy of `inner_response_` (including its
++  // `net::HttpResponseHeaders`, which `URLResponseHead::Clone()` only
++  // shallow-copies).
++  network::mojom::URLResponseHeadPtr CloneInnerResponse() const;
++
+  private:
+   GURL outer_url_;
+   network::mojom::URLResponseHeadPtr outer_response_;
+diff --git a/content/browser/web_package/subresource_signed_exchange_url_loader_factory.cc b/content/browser/web_package/subresource_signed_exchange_url_loader_factory.cc
+index a5abe67..818b129b 100644
+--- a/content/browser/web_package/subresource_signed_exchange_url_loader_factory.cc
++++ b/content/browser/web_package/subresource_signed_exchange_url_loader_factory.cc
+@@ -110,7 +110,7 @@
+ 
+   mojo::MakeSelfOwnedReceiver(
+       std::make_unique<SignedExchangeInnerResponseURLLoader>(
+-          request, entry_->inner_response().Clone(),
++          request, entry_->CloneInnerResponse(),
+           std::make_unique<const storage::BlobDataHandle>(
+               *entry_->blob_data_handle()),
+           *entry_->completion_status(), std::move(client),
 diff --git a/content/browser/worker_host/dedicated_worker_host.cc b/content/browser/worker_host/dedicated_worker_host.cc
 index 7916036..c0311ab 100644
 --- a/content/browser/worker_host/dedicated_worker_host.cc
@@ -994,6 +1111,101 @@ index feba1fb..c8efe75 100644
  #if BUILDFLAG(IS_ANDROID)
  CONTENT_EXPORT BASE_DECLARE_FEATURE(kWarmUpNetworkProcess);
  #endif
+diff --git a/services/network/public/cpp/orb/orb_api.cc b/services/network/public/cpp/orb/orb_api.cc
+index 43a7f6b..bf25b04 100644
+--- a/services/network/public/cpp/orb/orb_api.cc
++++ b/services/network/public/cpp/orb/orb_api.cc
+@@ -4,11 +4,14 @@
+ 
+ #include "services/network/public/cpp/orb/orb_api.h"
+ 
++#include <memory>
+ #include <string>
+-#include <vector>
++#include <string_view>
+ 
+-#include "base/strings/string_util.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/pickle.h"
+ #include "net/http/http_response_headers.h"
++#include "net/http/http_version.h"
+ #include "services/network/public/cpp/orb/orb_impl.h"
+ #include "services/network/public/mojom/url_response_head.mojom.h"
+ 
+@@ -16,19 +19,27 @@
+ 
+ namespace {
+ 
+-void RemoveAllHttpResponseHeaders(
+-    const scoped_refptr<net::HttpResponseHeaders>& headers) {
+-  DCHECK(headers);
+-  std::vector<std::string> names_of_headers_to_remove;
+-
+-  size_t it = 0;
+-  std::string name;
+-  std::string value;
+-  while (headers->EnumerateHeaderLines(&it, &name, &value)) {
+-    names_of_headers_to_remove.push_back(name);
++scoped_refptr<net::HttpResponseHeaders> CopyStatusLineOnly(
++    const net::HttpResponseHeaders& headers) {
++  const std::string status_line = headers.GetStatusLine();
++  const net::HttpVersion version = headers.GetHttpVersion();
++  // Prefer HttpResponseHeaders::Builder when supported (HTTP/1.0, 1.1, 2.0) to
++  // avoid re-parsing and re-recording the Net.HttpResponseCode2 UMA histogram.
++  if (version == net::HttpVersion(1, 0) || version == net::HttpVersion(1, 1) ||
++      version == net::HttpVersion(2, 0)) {
++    const size_t space = status_line.find(' ');
++    if (space != std::string::npos) {
++      return net::HttpResponseHeaders::Builder(
++                 version, std::string_view(status_line).substr(space + 1))
++          .Build();
++    }
+   }
+-
+-  headers->RemoveHeaders(names_of_headers_to_remove);
++  // Fall back to the Pickle constructor (e.g., for HTTP/0.9, which Builder does
++  // not accept) so Net.HttpResponseCode2 is not recorded a second time.
++  base::Pickle pickle;
++  pickle.WriteString(status_line);
++  base::PickleIterator iter(pickle);
++  return base::MakeRefCounted<net::HttpResponseHeaders>(&iter);
+ }
+ 
+ }  // namespace
+@@ -44,7 +55,7 @@
+ void SanitizeBlockedResponseHeaders(network::mojom::URLResponseHead& response) {
+   response.content_length = 0;
+   if (response.headers) {
+-    RemoveAllHttpResponseHeaders(response.headers);
++    response.headers = CopyStatusLineOnly(*response.headers);
+   }
+ }
+ 
+diff --git a/services/network/public/cpp/orb/orb_api.h b/services/network/public/cpp/orb/orb_api.h
+index f8e7f86..11f4966 100644
+--- a/services/network/public/cpp/orb/orb_api.h
++++ b/services/network/public/cpp/orb/orb_api.h
+@@ -5,6 +5,7 @@
+ #ifndef SERVICES_NETWORK_PUBLIC_CPP_ORB_ORB_API_H_
+ #define SERVICES_NETWORK_PUBLIC_CPP_ORB_ORB_API_H_
+ 
++#include <memory>
+ #include <optional>
+ #include <set>
+ #include <string_view>
+@@ -21,7 +22,11 @@
+ 
+ namespace network::orb {
+ 
+-// Used to strip response headers if CORB made a decision to block the response.
++// Strips HTTP response headers and resets `content_length` to 0 when ORB
++// blocks a response. Replaces `response.headers` with a new status-line-only
++// `net::HttpResponseHeaders` instance rather than mutating the existing
++// ref-counted object in place, as `response.headers` may be shared across
++// `URLResponseHead::Clone()` copies or `net::URLRequest`.
+ COMPONENT_EXPORT(NETWORK_CPP)
+ void SanitizeBlockedResponseHeaders(network::mojom::URLResponseHead& response);
+ 
 diff --git a/third_party/blink/renderer/core/fetch/body.cc b/third_party/blink/renderer/core/fetch/body.cc
 index 6317af7..1ea366c 100644
 --- a/third_party/blink/renderer/core/fetch/body.cc
