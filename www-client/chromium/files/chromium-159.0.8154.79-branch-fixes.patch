@@ -1,10 +1,10 @@
 Chromium 159.0.8154.79 + the later changes of its release branch, up to
-d86e6ee897d89530e9a4534b12ce39d6f8167226 (refs/branch-heads/8154@{#2619}), for the
+7564cf0425fef93121089ec994705aa1585037dc (refs/branch-heads/8154@{#2620}), for the
 159.0.8154.79 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.79.patch). The newest change it carries is
-8154@{#2618}.
+8154@{#2620}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..d86e6ee897d8 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..7564cf0425fe and the
 dependency whose DEPS revision changed: V8 2e3ba7cdbf81..d4050b93db87 (under v8/), as served
 by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against
 the 159.0.8154.79 tree's files): left out are files not in the release tarball,
@@ -26,6 +26,7 @@ Commits contributing to it (oldest first):
   b7c044ee697a [M159] ruby: Preserve ruby break token on overflow (8154@{#2616})
   0932d59b0cf7 [M159] Protect CustomizeButtonsHandler against synchronous destruction when (8154@{#2617})
   126534cb3888 [M159] Disallow fast-path parser in Range::createContextualFragment (8154@{#2618})
+  7564cf0425fe [M159] [RPS] Support options dictionary in JS API (8154@{#2620})
 Dependency commits of those rolls that touch kept files:
   ce695f89a8a8 [M159] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
   a21fb4b9fc19 Version 15.9.128.60 (V8: include/v8-version.h)
@@ -34,10 +35,42 @@ Dependency commits of those rolls that touch kept files:
   d4050b93db87 Version 15.9.128.61 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.79 tree; every patched file is byte-identical to its
-version at d86e6ee897d8 (or V8's d4050b93db87).
+version at 7564cf0425fe (or V8's d4050b93db87).
 
 Apply with git apply.
 
+diff --git a/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.cc b/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.cc
+index 5024abe..6b85fff 100644
+--- a/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.cc
++++ b/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.cc
+@@ -22,6 +22,7 @@
+ #include "chrome/browser/signin/identity_manager_factory.h"
+ #include "chrome/browser/sync/sync_service_factory.h"
+ #include "chrome/browser/ui/passwords/remote_actor_selection_dialog_controller.h"
++#include "chrome/common/password_manager/remote_actor_credential_sharing.mojom.h"
+ #include "components/keyed_service/core/service_access_type.h"
+ #include "components/omnibox/browser/aim_eligibility_service.h"
+ #include "components/password_manager/core/browser/password_form.h"
+@@ -144,6 +145,7 @@
+     const std::string& gaia_id,
+     const std::string& domain,
+     const std::string& task_id,
++    chrome::mojom::RequestAgentAuthenticationOptionsPtr /*options*/,
+     RequestAgentAuthenticationCallback callback) {
+   if (!ValidateRequestPreconditions(gaia_id, domain, task_id)) {
+     RespondWithError(std::move(callback));
+diff --git a/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.h b/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.h
+index fe126d7fa..9c4515cb 100644
+--- a/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.h
++++ b/chrome/browser/password_manager/remote_actor/remote_actor_credential_sharing_impl.h
+@@ -65,6 +65,7 @@
+       const std::string& gaia_id,
+       const std::string& domain,
+       const std::string& task_id,
++      chrome::mojom::RequestAgentAuthenticationOptionsPtr options,
+       RequestAgentAuthenticationCallback callback) override;
+ 
+  private:
 diff --git a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc b/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
 index 9ee7a8b9..a76fe415 100644
 --- a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
@@ -291,6 +324,191 @@ index a41dd82..46cb61d3 100644
    return url_pattern_proto;
  }
  
+diff --git a/chrome/common/password_manager/remote_actor_credential_sharing.mojom b/chrome/common/password_manager/remote_actor_credential_sharing.mojom
+index 8f2f63d6..fe3a35f 100644
+--- a/chrome/common/password_manager/remote_actor_credential_sharing.mojom
++++ b/chrome/common/password_manager/remote_actor_credential_sharing.mojom
+@@ -4,6 +4,19 @@
+ 
+ module chrome.mojom;
+ 
++// Optional parameters for `RequestAgentAuthentication`.
++// All fields are untrusted hints from the renderer and are validated and gated
++// in the browser process.
++struct RequestAgentAuthenticationOptions {
++  // If true, requests skipping the credential selection dialog when exactly
++  // one deduplicated credential matches the target origin, because the user
++  // has already consented in the calling surface. Enforced in the browser
++  // process: ignored unless `kRemoteActorCredentialSharingAlreadyConsented` is
++  // enabled and exactly one credential matches. OS biometric/device
++  // re-authentication is intentionally NOT skipped on Desktop if enabled.
++  bool user_has_already_consented = false;
++};
++
+ // Interface for sharing remote actor credentials.
+ // This interface is called by the renderer process (specifically the private V8
+ // JS API binding exposed on authorized origins like https://gemini.google.com)
+@@ -13,5 +26,7 @@
+   // Initiates remote actor credential sharing authentication flow.
+   RequestAgentAuthentication(string gaia_id,
+                              string domain,
+-                             string task_id) => (bool success);
++                             string task_id,
++                             RequestAgentAuthenticationOptions options)
++      => (bool success);
+ };
+diff --git a/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.cc b/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.cc
+index b8036ac4..91c014b9 100644
+--- a/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.cc
++++ b/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.cc
+@@ -9,12 +9,15 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
++#include "chrome/common/password_manager/remote_actor_credential_sharing.mojom.h"
+ #include "components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.h"
++#include "components/password_manager/core/common/remote_actor/remote_actor_features.h"
+ #include "content/public/common/isolated_world_ids.h"
+ #include "content/public/renderer/chrome_object_extensions_utils.h"
+ #include "content/public/renderer/render_frame.h"
+ #include "content/public/renderer/render_thread.h"
+ #include "gin/arguments.h"
++#include "gin/converter.h"
+ #include "gin/function_template.h"
+ #include "net/base/schemeful_site.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+@@ -122,13 +125,89 @@
+ }
+ 
+ void RemoteActorCredentialSharingExtension::RequestAgentAuthentication(
+-    const std::string& gaia_id,
+-    const std::string& domain,
+-    const std::string& task_id,
+-    v8::Local<v8::Function> callback_function) {
+-  blink::WebLocalFrame* web_frame = render_frame()->GetWebFrame();
+-  v8::Isolate* isolate = web_frame->GetAgentGroupScheduler()->Isolate();
++    gin::Arguments* args) {
++  v8::Isolate* isolate = args->isolate();
+   v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  blink::WebLocalFrame* web_frame = render_frame()->GetWebFrame();
++  if (!web_frame || context.IsEmpty() ||
++      context != web_frame->MainWorldScriptContext()) {
++    if (!context.IsEmpty()) {
++      args->ThrowTypeError("Invalid execution context.");
++    }
++    return;
++  }
++
++  // Parse and validate all arguments before consuming transient or popup user
++  // activation so malformed calls throw without burning activation.
++  const int arg_count = args->Length();
++  if (arg_count != 4 && arg_count != 5) {
++    args->ThrowTypeError("Invalid number of arguments.");
++    return;
++  }
++
++  std::string gaia_id;
++  std::string domain;
++  std::string task_id;
++  if (!args->GetNext(&gaia_id) || !args->GetNext(&domain) ||
++      !args->GetNext(&task_id)) {
++    args->ThrowTypeError("gaiaId, domain, and taskId must be strings.");
++    return;
++  }
++
++  v8::Local<v8::Object> options_obj;
++  if (arg_count == 5 && (!args->GetNext(&options_obj) ||
++                         options_obj->IsArray() || options_obj->IsFunction())) {
++    args->ThrowTypeError("options must be an object.");
++    return;
++  }
++
++  v8::Local<v8::Function> callback_function;
++  if (!args->GetNext(&callback_function)) {
++    args->ThrowTypeError("callback must be a function.");
++    return;
++  }
++
++  auto options = chrome::mojom::RequestAgentAuthenticationOptions::New();
++  // Query `kRemoteActorCredentialSharingAlreadyConsented` only when an options
++  // object is provided so 4-arg calls do not activate the field trial
++  // prematurely. When disabled, 5-arg calls still succeed as 4-arg calls with
++  // default options (i.e., `options` fields are ignored).
++  if (!options_obj.IsEmpty() &&
++      password_manager::features::
++          RemoteActorCredentialSharingAlreadyConsentedEnabled()) {
++    base::WeakPtr<RemoteActorCredentialSharingExtension> weak_self =
++        weak_ptr_factory_.GetWeakPtr();
++    v8::Local<v8::Value> user_has_already_consented_val;
++    if (!options_obj
++             ->Get(context, gin::StringToV8(isolate, "userHasAlreadyConsented"))
++             .ToLocal(&user_has_already_consented_val)) {
++      // Property getter threw a JS exception; let V8 propagate it.
++      return;
++    }
++
++    // Re-verify extension, frame, and context liveness in case a JS getter or
++    // Proxy trap synchronously detached or navigated the frame.
++    if (!weak_self || !render_frame()) {
++      args->ThrowTypeError("Invalid execution context.");
++      return;
++    }
++    web_frame = render_frame()->GetWebFrame();
++    if (!web_frame || web_frame->MainWorldScriptContext() != context) {
++      args->ThrowTypeError("Invalid execution context.");
++      return;
++    }
++
++    if (!user_has_already_consented_val->IsUndefined()) {
++      if (!user_has_already_consented_val->IsBoolean()) {
++        args->ThrowTypeError(
++            "options.userHasAlreadyConsented must be a boolean.");
++        return;
++      }
++      options->user_has_already_consented =
++          user_has_already_consented_val.As<v8::Boolean>()->Value();
++    }
++  }
+ 
+   auto global_callback =
+       std::make_unique<v8::Global<v8::Function>>(isolate, callback_function);
+@@ -148,7 +227,7 @@
+   }
+ 
+   GetRemoteInterface().RequestAgentAuthentication(
+-      gaia_id, domain, task_id,
++      gaia_id, domain, task_id, std::move(options),
+       base::BindOnce(
+           &RemoteActorCredentialSharingExtension::RunCompletionCallback,
+           weak_ptr_factory_.GetWeakPtr(), std::move(global_callback)));
+diff --git a/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h b/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h
+index 8c275e3..fa63e5f 100644
+--- a/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h
++++ b/chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h
+@@ -15,6 +15,10 @@
+ class RenderFrame;
+ }  // namespace content
+ 
++namespace gin {
++class Arguments;
++}  // namespace gin
++
+ // Exposes the `chrome.requestAgentAuthentication` JavaScript API to
+ // authorized main frame origins.
+ class RemoteActorCredentialSharingExtension
+@@ -41,10 +45,7 @@
+   void Install(v8::Local<v8::Context> context);
+ 
+   // Handles the Javascript call to requestAgentAuthentication.
+-  void RequestAgentAuthentication(const std::string& gaia_id,
+-                                  const std::string& domain,
+-                                  const std::string& task_id,
+-                                  v8::Local<v8::Function> callback_function);
++  void RequestAgentAuthentication(gin::Arguments* args);
+ 
+   // Runs the Javascript callback on completion.
+   void RunCompletionCallback(std::unique_ptr<v8::Global<v8::Function>> callback,
 diff --git a/content/browser/devtools/protocol/preload_handler.cc b/content/browser/devtools/protocol/preload_handler.cc
 index fcdaea54..afd354be 100644
 --- a/content/browser/devtools/protocol/preload_handler.cc
