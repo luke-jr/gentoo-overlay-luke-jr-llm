@@ -1,9 +1,9 @@
 Chromium 160.0.8195.17 + the later changes of its release branch, up to
-aabc9bfb5621c4c8ae16184c5df8d0f7ea149987 (refs/branch-heads/8195@{#756}), for the
+2c142f3e3129c17d97e2b33c291dd5f9f43f8073 (refs/branch-heads/8195@{#761}), for the
 160.0.8195.17 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
-chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#756}.
+chromium-160.0.8195.11-to-160.0.8195.17.patch). The newest change it carries is 8195@{#761}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..aabc9bfb5621 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.17..2c142f3e3129 and the
 dependencies whose DEPS revision changed: ANGLE 13e18177627e..fa492ecc750f (under
 third_party/angle/), V8 78d78b521506..01c711b58b41 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.17
@@ -61,6 +61,11 @@ Commits contributing to it (oldest first):
   5a352807423c [M160] [Signin] Record account switch sign-in/sign-out metrics during batch (8195@{#754})
   e75e54249bb0 [M160] [loomnibox] Guard unbounded menu races and polish open/close UX (8195@{#755})
   aabc9bfb5621 [M160] [frame] Prevent mutating `LocalFrameView::plugins_` while iterating (8195@{#756})
+  1e2e022e6118 [M160] [Presentation API] Fix UAF in PresentationAvailabilityState (8195@{#757})
+  cf0039c4be82 [M160] [iOS] Skip FRE segmentation wait when Sync cannot run (8195@{#758})
+  ade15e42dd73 [M160] Synchronize file-logging state on all platforms (8195@{#759})
+  5e61bd4d20b6 [M160] [Widget] Add widget platform onboarding banner (8195@{#760})
+  2c142f3e3129 [M160] Guard LoginHandler lifetime during auth notification and teardown (8195@{#761})
 Dependency commits of those rolls that touch kept files:
   fa492ecc750f [M160] Vulkan: Fix VkImage acquire losing contents (ANGLE: src/libANGLE/renderer/vulkan/vk_helpers.cpp)
   ab903f8f8033 [M160] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
@@ -75,10 +80,313 @@ Dependency commits of those rolls that touch kept files:
   01c711b58b41 Version 16.0.141.12 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.17 tree; every patched file is byte-identical to its
-version at aabc9bfb5621 (or ANGLE's fa492ecc750f) (or V8's 01c711b58b41).
+version at 2c142f3e3129 (or ANGLE's fa492ecc750f) (or V8's 01c711b58b41).
 
 Apply with git apply.
 
+diff --git a/base/logging.cc b/base/logging.cc
+index e2506e2..c5dc530 100644
+--- a/base/logging.cc
++++ b/base/logging.cc
+@@ -50,6 +50,7 @@
+ #include "base/synchronization/lock.h"
+ #include "base/task/common/task_annotator.h"
+ #include "base/test/scoped_logging_settings.h"
++#include "base/thread_annotations.h"
+ #include "base/threading/platform_thread.h"
+ #include "base/trace_event/interned_args_helper.h"
+ #include "base/trace_event/typed_macros.h"
+@@ -68,6 +69,8 @@
+ 
+ #include <io.h>
+ 
++#include "base/containers/span.h"
++#include "base/strings/string_view_util.h"
+ #include "base/win/win_util.h"
+ 
+ typedef HANDLE FileHandle;
+@@ -221,14 +224,25 @@
+ // For LOGGING_ERROR and above, always print to stderr.
+ const int kAlwaysPrintErrorLevel = LOGGING_ERROR;
+ 
++// Provides a lock to synchronize initializing, closing, and appending to the
++// log file across threads. On POSIX/Fuchsia, synchronizing writes can also be
++// required for NFS filesystems even on OSes that provide atomic append
++// operations in most cases. Note that this lock is not shared across processes;
++// protection against clobbering between different processes is best-effort and
++// provided by the OS (see https://man7.org/linux/man-pages/man2/open.2.html).
++base::Lock& GetLoggingLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
+ // Which log file to use? This is initialized by InitLogging or
+ // will be lazily initialized to the default value when it is
+ // first needed.
+ using PathString = base::FilePath::StringType;
+-PathString* g_log_file_name = nullptr;
++PathString* g_log_file_name GUARDED_BY(GetLoggingLock()) = nullptr;
+ 
+-// This file is lazily opened and the handle may be nullptr
+-FileHandle g_log_file = nullptr;
++// This file is lazily opened and the handle may be nullptr.
++FileHandle g_log_file GUARDED_BY(GetLoggingLock()) = nullptr;
+ 
+ // What should be prepended to each message?
+ bool g_log_process_id = false;
+@@ -300,32 +314,10 @@
+ #endif
+ }
+ 
+-// We don't need locks on Windows for atomically appending to files. The OS
+-// provides this functionality.
+-#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+-
+-// Provides a lock to synchronize appending to the log file across
+-// threads. This can be required to support NFS file systems even on OSes that
+-// provide atomic append operations in most cases. It should be noted that this
+-// lock is not not shared across processes. When using NFS filesystems
+-// protection against clobbering between different processes will be best-effort
+-// and provided by the OS. See
+-// https://man7.org/linux/man-pages/man2/open.2.html.
+-//
+-// The lock also protects initializing and closing the log file which can
+-// happen concurrently with logging on some platforms like ChromeOS that need to
+-// redirect logging by calling BaseInitLoggingImpl() twice.
+-base::Lock& GetLoggingLock() {
+-  static base::NoDestructor<base::Lock> lock;
+-  return *lock;
+-}
+-
+-#endif  // BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+-
+ // Called by logging functions to ensure that |g_log_file| is initialized
+ // and can be used for writing. Returns false if the file could not be
+ // initialized. |g_log_file| will be nullptr in this case.
+-bool InitializeLogFileHandle() {
++bool InitializeLogFileHandle() EXCLUSIVE_LOCKS_REQUIRED(GetLoggingLock()) {
+   if (g_log_file) {
+     return true;
+   }
+@@ -342,41 +334,45 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+   // The FILE_APPEND_DATA access mask ensures that the file is atomically
+-  // appended to across accesses from multiple threads.
++  // appended to across accesses from multiple threads/processes; however,
++  // in-process logging is still synchronized through `GetLoggingLock()` to
++  // avoid races with `CloseLogFile()` at shutdown.
+   // https://msdn.microsoft.com/en-us/library/windows/desktop/aa364399(v=vs.85).aspx
+   // https://msdn.microsoft.com/en-us/library/windows/desktop/aa363858(v=vs.85).aspx
+-  g_log_file = CreateFile(g_log_file_name->c_str(), FILE_APPEND_DATA,
+-                          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+-                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+-  if (g_log_file == INVALID_HANDLE_VALUE || g_log_file == nullptr) {
++  FileHandle log_file = CreateFile(g_log_file_name->c_str(), FILE_APPEND_DATA,
++                                   FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
++                                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++  if (log_file == INVALID_HANDLE_VALUE || log_file == nullptr) {
+     // We are intentionally not using FilePath or FileUtil here to reduce the
+     // dependencies of the logging implementation. For e.g. FilePath and
+     // FileUtil depend on shell32 and user32.dll. This is not acceptable for
+     // some consumers of base logging like chrome_elf, etc.
+     // Please don't change the code below to use FilePath.
+     // try the current directory
+-    wchar_t system_buffer[MAX_PATH];
+-    system_buffer[0] = 0;
+-    DWORD len = ::GetCurrentDirectory(std::size(system_buffer), system_buffer);
+-    if (len == 0 || len > std::size(system_buffer)) {
++    std::array<wchar_t, MAX_PATH> system_buffer;
++    DWORD len =
++        ::GetCurrentDirectory(system_buffer.size(), system_buffer.data());
++    if (len == 0 || len >= system_buffer.size()) {
+       return false;
+     }
+ 
+-    *g_log_file_name = system_buffer;
++    PathString fallback_log_file_name(
++        base::as_string_view(base::span(system_buffer).first(len)));
+     // Append a trailing backslash if needed.
+-    if (g_log_file_name->back() != L'\\') {
+-      *g_log_file_name += FILE_PATH_LITERAL("\\");
++    if (fallback_log_file_name.back() != L'\\') {
++      fallback_log_file_name += FILE_PATH_LITERAL("\\");
+     }
+-    *g_log_file_name += FILE_PATH_LITERAL("debug.log");
++    fallback_log_file_name += FILE_PATH_LITERAL("debug.log");
+ 
+-    g_log_file = CreateFile(g_log_file_name->c_str(), FILE_APPEND_DATA,
+-                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+-                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+-    if (g_log_file == INVALID_HANDLE_VALUE || g_log_file == nullptr) {
+-      g_log_file = nullptr;
++    log_file = CreateFile(fallback_log_file_name.c_str(), FILE_APPEND_DATA,
++                          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
++                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++    if (log_file == INVALID_HANDLE_VALUE || log_file == nullptr) {
+       return false;
+     }
++    *g_log_file_name = std::move(fallback_log_file_name);
+   }
++  g_log_file = log_file;
+ #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+   g_log_file = fopen(g_log_file_name->c_str(), "a");
+   if (g_log_file == nullptr) {
+@@ -399,7 +395,7 @@
+ #endif
+ }
+ 
+-void CloseLogFileUnlocked() {
++void CloseLogFileUnlocked() EXCLUSIVE_LOCKS_REQUIRED(GetLoggingLock()) {
+   if (!g_log_file) {
+     return;
+   }
+@@ -517,9 +513,21 @@
+     return true;
+   }
+ 
+-#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
++  // Validate settings before acquiring `GetLoggingLock()` so a failing CHECK
++  // cannot self-deadlock when logging to a file.
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
++  if (settings.log_file) {
++    CHECK(settings.log_file_path.empty());
++  } else {
++    CHECK(!settings.log_file_path.empty())
++        << "LOG_TO_FILE set but no log_file_path!";
++  }
++#else
++  CHECK(!settings.log_file_path.empty())
++      << "LOG_TO_FILE set but no log_file_path!";
++#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
++
+   base::AutoLock guard(GetLoggingLock());
+-#endif
+ 
+   // Calling InitLogging twice or after some log call has already opened the
+   // default log file will re-initialize to the new options.
+@@ -527,15 +535,11 @@
+ 
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
+   if (settings.log_file) {
+-    CHECK(settings.log_file_path.empty());
+     g_log_file = settings.log_file;
+     return true;
+   }
+ #endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
+ 
+-  CHECK(!settings.log_file_path.empty())
+-      << "LOG_TO_FILE set but no log_file_path!";
+-
+   if (!g_log_file_name) {
+     g_log_file_name = new PathString();
+   }
+@@ -871,14 +875,7 @@
+   }
+ 
+   if ((g_logging_destination & LOG_TO_FILE) != 0) {
+-#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+-    // If the client app did not call InitLogging() and the lock has not
+-    // been created it will be done now on calling GetLoggingLock(). We do this
+-    // on demand, but if two threads try to do this at the same time, there will
+-    // be a race condition to create the lock. This is why InitLogging should be
+-    // called from the main thread at the beginning of execution.
+     base::AutoLock guard(GetLoggingLock());
+-#endif
+     if (InitializeLogFileHandle()) {
+ #if BUILDFLAG(IS_WIN)
+       DWORD num_written;
+@@ -1121,25 +1118,27 @@
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ void CloseLogFile() {
+-#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+   base::AutoLock guard(GetLoggingLock());
+-#endif
+   CloseLogFileUnlocked();
+ }
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ FILE* DuplicateLogFILE() {
+-  if ((g_logging_destination & LOG_TO_FILE) == 0 ||
+-      !InitializeLogFileHandle()) {
+-    return nullptr;
+-  }
++  base::ScopedFD dup_fd;
++  {
++    base::AutoLock guard(GetLoggingLock());
++    if ((g_logging_destination & LOG_TO_FILE) == 0 ||
++        !InitializeLogFileHandle()) {
++      return nullptr;
++    }
+ 
+-  int log_fd = fileno(g_log_file);
+-  if (log_fd == -1) {
+-    return nullptr;
++    int log_fd = fileno(g_log_file);
++    if (log_fd == -1) {
++      return nullptr;
++    }
++    dup_fd.reset(dup(log_fd));
+   }
+-  base::ScopedFD dup_fd(dup(log_fd));
+-  if (dup_fd == -1) {
++  if (!dup_fd.is_valid()) {
+     return nullptr;
+   }
+   FILE* duplicate = fdopen(dup_fd.get(), "a");
+@@ -1153,6 +1152,7 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+ HANDLE DuplicateLogFileHandle() {
++  base::AutoLock guard(GetLoggingLock());
+   // `g_log_file` should only be valid, or nullptr, but be very careful that we
+   // do not duplicate INVALID_HANDLE_VALUE as it aliases the process handle.
+   if (!(g_logging_destination & LOG_TO_FILE) || !g_log_file ||
+@@ -1182,17 +1182,23 @@
+       enable_tickcount_(g_log_tickcount),
+       log_prefix_(g_log_prefix),
+       message_handler_(g_log_message_handler) {
+-  if (g_log_file_name) {
+-    log_file_name_ = *g_log_file_name;
++  bool has_unnamed_log_file = false;
++  {
++    base::AutoLock guard(GetLoggingLock());
++    if (g_log_file_name) {
++      log_file_name_ = *g_log_file_name;
++      // Duplicating |g_log_file| is complex & unnecessary for this test
++      // helpers' use-cases, and so long as |g_log_file_name| is set, it will
++      // be re-opened automatically anyway, when required, so just close the
++      // existing one.
++      CloseLogFileUnlocked();
++    } else if (g_log_file) {
++      has_unnamed_log_file = true;
++    }
+   }
+-
+-  // Duplicating |g_log_file| is complex & unnecessary for this test helpers'
+-  // use-cases, and so long as |g_log_file_name| is set, it will be re-opened
+-  // automatically anyway, when required, so just close the existing one.
+-  if (g_log_file) {
+-    CHECK(g_log_file_name) << "Un-named |log_file| is not supported.";
+-    CloseLogFileUnlocked();
+-  }
++  // CHECK outside `GetLoggingLock()` so a failing CHECK cannot self-deadlock
++  // when logging to a file.
++  CHECK(!has_unnamed_log_file) << "Un-named |log_file| is not supported.";
+ }
+ 
+ ScopedLoggingSettings::~ScopedLoggingSettings() {
+@@ -1252,9 +1258,7 @@
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+ PathString GetLogFileFullPath() {
+-#if BUILDFLAG(IS_CHROMEOS)
+   base::AutoLock guard(GetLoggingLock());
+-#endif
+   if (g_log_file_name) {
+     return *g_log_file_name;
+   }
 diff --git a/chrome/android/javatests/BUILD.gn b/chrome/android/javatests/BUILD.gn
 index 0e9d0f5..db64209 100644
 --- a/chrome/android/javatests/BUILD.gn
@@ -91,6 +399,43 @@ index 0e9d0f5..db64209 100644
      "//chrome/browser/ui/android/actions:java",
      "//chrome/browser/ui/android/bars_common:java",
      "//chrome/browser/ui/android/toolbar:adaptive_features_java",
+diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
+index b994159a..87edd70 100644
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -8596,6 +8596,32 @@
+         Manage presets…
+       </message>
+ 
++      <!-- NTP Widget Platform Onboarding -->
++      <message name="IDS_NTP_WIDGET_PLATFORM_ONBOARDING_EYEBROW" translateable="false" desc="Short label shown above the title of the onboarding banner on the New Tab Page. The banner introduces presets, which are predefined layouts of cards for the page.">
++        New on your New Tab
++      </message>
++      <message name="IDS_NTP_WIDGET_PLATFORM_ONBOARDING_TITLE" translateable="false" desc="Title of the onboarding banner on the New Tab Page that invites the user to try a preset, which is a predefined layout of cards for the page.">
++        Make this page yours
++      </message>
++      <message name="IDS_NTP_WIDGET_PLATFORM_ONBOARDING_DESCRIPTION" translateable="false" desc="Body text of the onboarding banner on the New Tab Page that invites the user to try a preset, which is a predefined layout of cards for the page. 'Widgets' refers to the cards that are shown right below the banner.">
++        New looks and cards for this page, in your theme. Your widgets stay right below, just as they are.
++      </message>
++      <message name="IDS_NTP_WIDGET_PLATFORM_ONBOARDING_TRY_PRESET_BUTTON" translateable="false" desc="Label of the button in the New Tab Page onboarding banner that switches the page to a preset so that the user can try it.">
++        Try <ph name="PRESET_NAME">$1<ex>Productivity</ex></ph> preset
++      </message>
++      <message name="IDS_NTP_WIDGET_PLATFORM_ONBOARDING_DISMISS_BUTTON" translateable="false" desc="Label of the button in the New Tab Page onboarding banner that dismisses the banner without changing the page.">
++        Keep my page as it is
++      </message>
++      <message name="IDS_NTP_WIDGET_PLATFORM_ONBOARDING_KEEP_PRESET_BUTTON" translateable="false" desc="Label of the button in the New Tab Page onboarding banner that keeps the preset the user is currently trying and dismisses the banner.">
++        Keep <ph name="PRESET_NAME">$1<ex>Productivity</ex></ph>
++      </message>
++      <message name="IDS_NTP_WIDGET_PLATFORM_ONBOARDING_SWITCH_BACK_BUTTON" translateable="false" desc="Label of the button in the New Tab Page onboarding banner that stops trying a preset and switches the page back to the preset it used before.">
++        Switch back to <ph name="PRESET_NAME">$1<ex>Classic</ex></ph>
++      </message>
++      <message name="IDS_NTP_WIDGET_PLATFORM_ONBOARDING_CURRENT_PRESET" translateable="false" desc="Text shown on a preset card in the New Tab Page onboarding banner to indicate that the page currently uses that preset.">
++        Current page
++      </message>
++
+       <!-- Mobile NTP Middle Slot Promo -->
+       <message name="IDS_NTP_MOBILE_PROMO_HEADER" desc="Header for a promo that shows on the Desktop NTP prompting user to scan a QR code with their mobile device">
+         Get Chrome on your mobile device
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
 index 26eb6e8..60e1bfcf 100644
 --- a/chrome/browser/BUILD.gn
@@ -604,6 +949,537 @@ index 8e73e7f2..508e2af6 100644
  }
  
  void PrinterQuery::GetSettingsDone(base::OnceClosure callback,
+diff --git a/chrome/browser/resources/new_tab_page/lazy_load.ts b/chrome/browser/resources/new_tab_page/lazy_load.ts
+index d17c144..2ea5e51 100644
+--- a/chrome/browser/resources/new_tab_page/lazy_load.ts
++++ b/chrome/browser/resources/new_tab_page/lazy_load.ts
+@@ -17,6 +17,7 @@
+ import './lens_upload_dialog.js';
+ import './modules/module_descriptors.js';
+ import './modules/modules.js';
++import './modules/widget_platform/onboarding_banner.js';
+ import './ntp_composebox.js';
+ import './ntp_promo/individual_promos.js';
+ import './preset_chip/preset_chip.js';
+@@ -89,6 +90,8 @@
+ export {IconContainerElement} from './modules/tab_groups/icon_container.js';
+ export {COLOR_NEW_TAB_PAGE_MODULE_TAB_GROUPS_DOT_PREFIX, COLOR_NEW_TAB_PAGE_MODULE_TAB_GROUPS_PREFIX, colorIdToString, tabGroupsDescriptor, TabGroupsModuleElement} from './modules/tab_groups/module.js';
+ export {TabGroupsProxyImpl} from './modules/tab_groups/tab_groups_proxy.js';
++export type {OnboardingPreset, OnboardingPresetClickDetail} from './modules/widget_platform/onboarding_banner.js';
++export {OnboardingBannerElement} from './modules/widget_platform/onboarding_banner.js';
+ export {NtpComposeboxElement} from './ntp_composebox.js';
+ export {IndividualPromosElement} from './ntp_promo/individual_promos.js';
+ export type {PresetItem} from './preset_chip/preset_chip.js';
+diff --git a/chrome/browser/resources/new_tab_page/modules/modules.gni b/chrome/browser/resources/new_tab_page/modules/modules.gni
+index f2eccda..20b582f 100644
+--- a/chrome/browser/resources/new_tab_page/modules/modules.gni
++++ b/chrome/browser/resources/new_tab_page/modules/modules.gni
+@@ -8,20 +8,21 @@
+ import("./launchpad/launchpad.gni")
+ import("./most_relevant_tab_resumption/most_relevant_tab_resumption.gni")
+ import("./tab_groups/tab_groups.gni")
++import("./widget_platform/widget_platform.gni")
+ 
+ if (!is_official_build) {
+   import("./dummy/dummy.gni")
+ }
+ 
+ # List of files that don't need to be passed to html_to_wrapper().
+-modules_ts_files =
+-    [
+-      "modules/module_descriptor.ts",
+-      "modules/module_descriptors.ts",
+-      "modules/module_registry.ts",
+-      "modules/microsoft_auth_frame_connector.ts",
+-    ] + calendar_ts_files + file_suggestion_ts_files + launchpad_ts_files +
+-    most_relevant_tab_resumption_ts_files + tab_groups_ts_files
++modules_ts_files = [
++                     "modules/module_descriptor.ts",
++                     "modules/module_descriptors.ts",
++                     "modules/module_registry.ts",
++                     "modules/microsoft_auth_frame_connector.ts",
++                   ] + calendar_ts_files + file_suggestion_ts_files +
++                   launchpad_ts_files + most_relevant_tab_resumption_ts_files +
++                   tab_groups_ts_files + widget_platform_ts_files
+ 
+ if (!is_official_build) {
+   modules_ts_files += dummy_ts_files
+@@ -39,15 +40,15 @@
+     most_relevant_tab_resumption_web_component_files +
+     tab_groups_web_component_files
+ 
+-modules_css_files =
+-    [
+-      "modules/info_dialog.css",
+-      "modules/module_wrapper.css",
+-      "modules/module_header.css",
+-      "modules/modules.css",
+-    ] + authentication_css_files + calendar_css_files +
+-    file_suggestion_css_files + launchpad_css_files +
+-    most_relevant_tab_resumption_css_files + tab_groups_css_files
++modules_css_files = [
++                      "modules/info_dialog.css",
++                      "modules/module_wrapper.css",
++                      "modules/module_header.css",
++                      "modules/modules.css",
++                    ] + authentication_css_files + calendar_css_files +
++                    file_suggestion_css_files + launchpad_css_files +
++                    most_relevant_tab_resumption_css_files +
++                    tab_groups_css_files + widget_platform_css_files
+ 
+ if (!is_official_build) {
+   modules_web_component_files += dummy_web_component_files
+diff --git a/chrome/browser/resources/new_tab_page/modules/widget_platform/onboarding_banner.css b/chrome/browser/resources/new_tab_page/modules/widget_platform/onboarding_banner.css
+new file mode 100644
+index 0000000..8861dc0
+--- /dev/null
++++ b/chrome/browser/resources/new_tab_page/modules/widget_platform/onboarding_banner.css
+@@ -0,0 +1,199 @@
++/* Copyright 2026 The Chromium Authors
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file. */
++
++/* #css_wrapper_metadata_start
++ * #type=style-lit
++ * #css_wrapper_metadata_end */
++
++:host {
++  /* The layout adapts to the width of the banner rather than of the window.
++   * As this keeps the banner from taking its width from its content, it fills
++   * its parent instead. */
++  container-type: inline-size;
++  display: block;
++  width: 100%;
++}
++
++#container {
++  align-items: center;
++  background-color: var(--color-sys-base-container);
++  border-radius: 24px;
++  display: flex;
++  gap: 32px;
++  overflow: hidden;
++  padding-block: 24px;
++  padding-inline: 32px 24px;
++}
++
++#text {
++  display: flex;
++  flex: 1;
++  flex-direction: column;
++  gap: 8px;
++  min-width: 0;
++}
++
++#eyebrow {
++  color: var(--color-sys-primary);
++  font-size: 13px;
++  font-weight: 500;
++  line-height: 20px;
++}
++
++#title {
++  color: var(--color-sys-on-surface);
++  font-size: 24px;
++  font-weight: 400;
++  letter-spacing: -0.24px;
++  line-height: 30px;
++  margin: 0;
++}
++
++#description {
++  color: var(--color-sys-on-surface-subtle);
++  font-size: 13px;
++  line-height: 20px;
++}
++
++#buttons {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 12px;
++}
++
++#presets {
++  display: flex;
++  flex: none;
++  gap: 8px;
++}
++
++.preset {
++  background-color: var(--color-sys-surface);
++  border: none;
++  border-radius: 12px;
++  box-sizing: border-box;
++  cursor: pointer;
++  display: flex;
++  flex-direction: column;
++  font: inherit;
++  gap: 6px;
++  padding: 4px 4px 8px;
++  text-align: start;
++  transition: box-shadow 150ms, transform 150ms;
++  width: 132px;
++}
++
++/* The outlines of the cards are inset shadows rather than borders so that
++ * showing an outline changes neither the size of a card nor of its thumbnail.
++ */
++.preset[aria-disabled='false']:hover {
++  box-shadow: inset 0 0 0 1px var(--color-sys-primary);
++  transform: translateY(-1px);
++}
++
++.preset[aria-disabled='true'] {
++  box-shadow: inset 0 0 0 1px var(--color-sys-tonal-outline);
++  cursor: default;
++}
++
++.preset:focus-visible {
++  outline: 2px solid var(--color-new-tab-page-focus-ring);
++  outline-offset: 2px;
++}
++
++/* The thumbnails only exist for light mode, so they get a white backdrop in
++ * every color scheme. It shows through their transparent pixels.
++ */
++.thumbnail {
++  aspect-ratio: 124 / 78;
++  background-color: white;
++  border-radius: 8px;
++  object-fit: cover;
++  width: 100%;
++}
++
++.label {
++  display: flex;
++  flex-direction: column;
++  padding-inline: 4px;
++}
++
++.name {
++  color: var(--color-sys-on-surface);
++  font-size: 13px;
++  font-weight: 500;
++  line-height: 20px;
++}
++
++.description {
++  color: var(--color-sys-on-surface-subtle);
++  font-size: 12px;
++  line-height: 18px;
++}
++
++.preset[aria-disabled='true'] .description {
++  color: var(--color-sys-primary);
++}
++
++@container (max-width: 760px) {
++  #container {
++    align-items: stretch;
++    flex-direction: column;
++    gap: 16px;
++  }
++
++  .preset {
++    flex: 1;
++    min-width: 0;
++    width: auto;
++  }
++}
++
++@container (max-width: 640px) {
++  #container {
++    border-radius: 20px;
++    padding: 16px;
++  }
++}
++
++@container (max-width: 460px) {
++  .thumbnail {
++    aspect-ratio: auto;
++    height: 48px;
++  }
++}
++
++@container (max-width: 300px) {
++  #presets {
++    flex-direction: column;
++  }
++
++  .preset {
++    align-items: center;
++    flex: none;
++    flex-direction: row;
++    gap: 10px;
++  }
++
++  .thumbnail {
++    flex: none;
++    height: 40px;
++    width: 64px;
++  }
++}
++
++@media (forced-colors: active) {
++  #container {
++    border: 1px solid CanvasText;
++  }
++
++  .preset {
++    border: 1px solid ButtonBorder;
++  }
++
++  .preset[aria-disabled='false']:hover,
++  .preset[aria-disabled='true'] {
++    border-color: Highlight;
++  }
++}
+diff --git a/chrome/browser/resources/new_tab_page/modules/widget_platform/onboarding_banner.html.ts b/chrome/browser/resources/new_tab_page/modules/widget_platform/onboarding_banner.html.ts
+new file mode 100644
+index 0000000..c21398782
+--- /dev/null
++++ b/chrome/browser/resources/new_tab_page/modules/widget_platform/onboarding_banner.html.ts
+@@ -0,0 +1,47 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import type {OnboardingBannerElement} from './onboarding_banner.js';
++
++export function getHtml(this: OnboardingBannerElement) {
++  // clang-format off
++  return html`<!--_html_template_start_-->
++<div id="container">
++  <div id="text">
++    <div id="eyebrow">${this.i18n('widgetPlatformOnboardingEyebrow')}</div>
++    <h2 id="title">${this.i18n('widgetPlatformOnboardingTitle')}</h2>
++    <div id="description">
++      ${this.i18n('widgetPlatformOnboardingDescription')}
++    </div>
++    <div id="buttons">
++      ${this.showPrimaryButton_() ? html`
++        <cr-button id="primaryButton" class="action-button"
++            @click="${this.onPrimaryButtonClick_}">
++          ${this.getPrimaryButtonText_()}
++        </cr-button>
++      ` : ''}
++      <cr-button id="secondaryButton" @click="${this.onSecondaryButtonClick_}">
++        ${this.getSecondaryButtonText_()}
++      </cr-button>
++    </div>
++  </div>
++  <div id="presets">
++    ${this.presets.map(item => html`
++      <button class="preset" data-preset-id="${item.id}"
++          aria-disabled="${this.isActivePreset_(item)}"
++          @click="${this.onPresetClick_}">
++        <img class="thumbnail" src="${item.thumbnailUrl}" alt="">
++        <span class="label">
++          <span class="name">${item.label}</span>
++          <span class="description">${this.getPresetDescription_(item)}</span>
++        </span>
++      </button>
++    `)}
++  </div>
++</div>
++<!--_html_template_end_-->`;
++  // clang-format on
++}
+diff --git a/chrome/browser/resources/new_tab_page/modules/widget_platform/onboarding_banner.ts b/chrome/browser/resources/new_tab_page/modules/widget_platform/onboarding_banner.ts
+new file mode 100644
+index 0000000..16661fc
+--- /dev/null
++++ b/chrome/browser/resources/new_tab_page/modules/widget_platform/onboarding_banner.ts
+@@ -0,0 +1,171 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++
++import type {CrButtonElement} from 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import {assert} from 'chrome://resources/js/assert.js';
++import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import {I18nMixinLit} from '../../i18n_setup.js';
++
++import {getCss} from './onboarding_banner.css.js';
++import {getHtml} from './onboarding_banner.html.js';
++
++export interface OnboardingPresetClickDetail {
++  presetId: string;
++}
++
++// A preset the banner can show. Its label and description are localized.
++export interface OnboardingPreset {
++  id: string;
++  label: string;
++  description: string;
++  thumbnailUrl: string;
++}
++
++export interface OnboardingBannerElement {
++  $: {
++    presets: HTMLElement,
++    secondaryButton: CrButtonElement,
++  };
++}
++
++const OnboardingBannerElementBase = I18nMixinLit(CrLitElement);
++
++/**
++ * Banner that introduces the widget platform presets to users starting on the
++ * default preset and lets them try other presets. It holds no state of its own:
++ * it renders the preset state it is given and fires an event for each choice
++ * the user makes, leaving it to its parent to hide the banner or apply that
++ * choice:
++ *   - 'preset-click': the user picked a preset to switch to.
++ *   - 'keep-click': the user wants to keep the preset they are trying.
++ *   - 'switch-back-click': the user wants to go back to the default preset.
++ *   - 'dismiss-click': the user wants to keep the page as it is.
++ */
++export class OnboardingBannerElement extends OnboardingBannerElementBase {
++  static get is() {
++    return 'ntp-onboarding-banner';
++  }
++
++  static override get styles() {
++    return getCss();
++  }
++
++  override render() {
++    return getHtml.bind(this)();
++  }
++
++  static override get properties() {
++    return {
++      presets: {type: Array},
++      activePresetId: {type: String},
++      defaultPresetId: {type: String},
++    };
++  }
++
++  // The presets the user can choose from, in the order they are shown in.
++  accessor presets: OnboardingPreset[] = [];
++  // Null is treated as the default preset.
++  accessor activePresetId: string|null = null;
++  // ID of the preset users start on. Null is treated as the first preset.
++  accessor defaultPresetId: string|null = null;
++
++  // IDs that match none of the presets are treated like null.
++  private getDefaultPreset_(): OnboardingPreset|undefined {
++    return this.presets.find(preset => preset.id === this.defaultPresetId) ??
++        this.presets[0];
++  }
++
++  private getActivePreset_(): OnboardingPreset|undefined {
++    return this.presets.find(preset => preset.id === this.activePresetId) ??
++        this.getDefaultPreset_();
++  }
++
++  // Since the banner is only shown when starting from the default preset, any
++  // other active preset is a trial.
++  private getTrialPreset_(): OnboardingPreset|undefined {
++    const activePreset = this.getActivePreset_();
++    return activePreset === this.getDefaultPreset_() ? undefined : activePreset;
++  }
++
++  // The preset the primary button offers to try: the first one that is not the
++  // default preset.
++  private getSuggestedPreset_(): OnboardingPreset|undefined {
++    const defaultPreset = this.getDefaultPreset_();
++    return this.presets.find(preset => preset !== defaultPreset);
++  }
++
++  protected isActivePreset_(preset: OnboardingPreset): boolean {
++    return preset === this.getActivePreset_();
++  }
++
++  protected getPresetDescription_(preset: OnboardingPreset): string {
++    return this.isActivePreset_(preset) ?
++        this.i18n('widgetPlatformOnboardingCurrentPreset') :
++        preset.description;
++  }
++
++  protected showPrimaryButton_(): boolean {
++    return !!this.getSuggestedPreset_();
++  }
++
++  protected getPrimaryButtonText_(): string {
++    const trialPreset = this.getTrialPreset_();
++    if (trialPreset) {
++      return this.i18n(
++          'widgetPlatformOnboardingKeepPresetButton', trialPreset.label);
++    }
++    const suggestedPreset = this.getSuggestedPreset_();
++    assert(suggestedPreset);
++    return this.i18n(
++        'widgetPlatformOnboardingTryPresetButton', suggestedPreset.label);
++  }
++
++  protected getSecondaryButtonText_(): string {
++    if (!this.getTrialPreset_()) {
++      return this.i18n('widgetPlatformOnboardingDismissButton');
++    }
++    const defaultPreset = this.getDefaultPreset_();
++    assert(defaultPreset);
++    return this.i18n(
++        'widgetPlatformOnboardingSwitchBackButton', defaultPreset.label);
++  }
++
++  protected onPrimaryButtonClick_() {
++    if (this.getTrialPreset_()) {
++      this.fire('keep-click');
++      return;
++    }
++    const suggestedPreset = this.getSuggestedPreset_();
++    assert(suggestedPreset);
++    this.firePresetClick_(suggestedPreset.id);
++  }
++
++  protected onSecondaryButtonClick_() {
++    this.fire(this.getTrialPreset_() ? 'switch-back-click' : 'dismiss-click');
++  }
++
++  protected onPresetClick_(e: Event) {
++    const presetId = (e.currentTarget as HTMLElement).dataset['presetId'];
++    assert(presetId);
++    // The card of the active preset is shown as disabled.
++    if (presetId !== this.getActivePreset_()?.id) {
++      this.firePresetClick_(presetId);
++    }
++  }
++
++  private firePresetClick_(presetId: string) {
++    this.fire<OnboardingPresetClickDetail>('preset-click', {presetId});
++  }
++}
++
++declare global {
++  interface HTMLElementTagNameMap {
++    'ntp-onboarding-banner': OnboardingBannerElement;
++  }
++}
++
++customElements.define(OnboardingBannerElement.is, OnboardingBannerElement);
+diff --git a/chrome/browser/resources/new_tab_page/modules/widget_platform/widget_platform.gni b/chrome/browser/resources/new_tab_page/modules/widget_platform/widget_platform.gni
+new file mode 100644
+index 0000000..391a421
+--- /dev/null
++++ b/chrome/browser/resources/new_tab_page/modules/widget_platform/widget_platform.gni
+@@ -0,0 +1,10 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++widget_platform_ts_files = [
++  "modules/widget_platform/onboarding_banner.html.ts",
++  "modules/widget_platform/onboarding_banner.ts",
++]
++
++widget_platform_css_files = [ "modules/widget_platform/onboarding_banner.css" ]
 diff --git a/chrome/browser/resources/omnibox_everywhere/BUILD.gn b/chrome/browser/resources/omnibox_everywhere/BUILD.gn
 index 4d37d5ca..efa40f3 100644
 --- a/chrome/browser/resources/omnibox_everywhere/BUILD.gn
@@ -1350,6 +2226,403 @@ index c9bf751b..3ca3091c 100644
  
    // To prevent misbehaving sites from constantly re-locking the pointer, the
    // lock-requesting frame must have transient user activation and it must not
+diff --git a/chrome/browser/ui/login/BUILD.gn b/chrome/browser/ui/login/BUILD.gn
+index 21fa987..f00e508 100644
+--- a/chrome/browser/ui/login/BUILD.gn
++++ b/chrome/browser/ui/login/BUILD.gn
+@@ -99,6 +99,7 @@
+       "//net:test_support",
+       "//services/network/public/cpp",
+       "//services/network/public/mojom",
++      "//ui/base",
+       "//url",
+     ]
+   }
+@@ -109,6 +110,7 @@
+   sources = [ "login_handler_unittest.cc" ]
+   deps = [
+     ":login",
++    "//base/test:test_support",
+     "//chrome/test:test_support",
+     "//chrome/test/base:chrome_render_view_host_test_harness",
+     "//content/test:test_support",
+diff --git a/chrome/browser/ui/login/login_handler.cc b/chrome/browser/ui/login/login_handler.cc
+index a78de6e..b1d7986 100644
+--- a/chrome/browser/ui/login/login_handler.cc
++++ b/chrome/browser/ui/login/login_handler.cc
+@@ -74,23 +74,13 @@
+ }
+ 
+ LoginHandler::~LoginHandler() {
+-  auto& login_handlers = GetAllLoginHandlers();
+-  for (auto it = login_handlers.begin(); it != login_handlers.end(); ++it) {
+-    if (it->get() == this) {
+-      login_handlers.erase(it);
+-      break;
+-    }
+-  }
++  PrepareForDestruction();
+ 
+   password_manager::HttpAuthManager* http_auth_manager =
+       GetHttpAuthManagerForLogin();
+   if (http_auth_manager) {
+     http_auth_manager->OnPasswordFormDismissed();
+   }
+-
+-  if (!WasAuthHandled()) {
+-    auth_required_callback_.Reset();
+-  }
+ }
+ 
+ // static
+@@ -150,6 +140,11 @@
+     }
+   }
+ 
++  // Release `logger` before notifying other handlers or closing the dialog, as
++  // either may synchronously destroy `web_contents_` and its `LogManager`.
++  logger.reset();
++
++  base::WeakPtr<LoginHandler> weak_this = weak_factory_.GetWeakPtr();
+   content::LoginDelegate::LoginAuthRequiredCallback callback =
+       std::move(auth_required_callback_);
+ 
+@@ -158,25 +153,39 @@
+   // they were created avoids races where remaining dialogs in the same tab may
+   // be briefly displayed to the user before they are removed.
+   if (web_contents_) {
+-    NotifyAuthSupplied(username, password);
++    NotifyAuthSupplied(credentials.username(), credentials.password());
++    if (!weak_this) {
++      return;
++    }
+   }
+   CloseContents();
++  if (!weak_this) {
++    return;
++  }
+   std::move(callback).Run(std::move(credentials));
+ }
+ 
+ void LoginHandler::CancelAuth(bool notify_others) {
++  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+   if (WasAuthHandled()) {
+     return;
+   }
+ 
++  base::WeakPtr<LoginHandler> weak_this = weak_factory_.GetWeakPtr();
+   content::LoginDelegate::LoginAuthRequiredCallback callback =
+       std::move(auth_required_callback_);
+ 
+   if (notify_others) {
+     NotifyAuthCancelled();
++    if (!weak_this) {
++      return;
++    }
+   }
+ 
+   CloseContents();
++  if (!weak_this) {
++    return;
++  }
+   std::move(callback).Run(std::nullopt);
+ }
+ 
+@@ -199,54 +208,101 @@
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+   CHECK(WasAuthHandled(), base::NotFatalUntil::M162);
+ 
+-  // Intentionally make a copy to avoid issues with iterator invalidation.
+-  LoginHandlerVector vec = GetAllLoginHandlers();
+-  for (auto& weak_login_handler : vec) {
+-    if (weak_login_handler && weak_login_handler.get() != this) {
+-      weak_login_handler->OtherHandlerFinished(/*supplied=*/true, this,
+-                                               username, password);
+-    }
+-  }
++  NotifyOtherHandlers(/*supplied=*/true, weak_factory_.GetWeakPtr(),
++                      web_contents_, auth_info_, username, password);
+ }
+ 
+ void LoginHandler::NotifyAuthCancelled() {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+   CHECK(WasAuthHandled(), base::NotFatalUntil::M162);
+ 
++  NotifyOtherHandlers(/*supplied=*/false, weak_factory_.GetWeakPtr(),
++                      web_contents_, auth_info_, /*username=*/{},
++                      /*password=*/{});
++}
++
++void LoginHandler::PrepareForDestruction() {
++  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
++  std::erase_if(GetAllLoginHandlers(),
++                [this](const base::WeakPtr<LoginHandler>& handler) {
++                  return !handler || handler.get() == this;
++                });
++  weak_factory_.InvalidateWeakPtrs();
++  auth_required_callback_.Reset();
++}
++
++// static
++void LoginHandler::NotifyOtherHandlers(
++    bool supplied,
++    base::WeakPtr<LoginHandler> source_handler,
++    base::WeakPtr<content::WebContents> source_web_contents,
++    const net::AuthChallengeInfo& source_auth_info,
++    std::u16string_view username,
++    std::u16string_view password) {
++  if (!source_web_contents) {
++    return;
++  }
++  const LoginHandlerVector& all_handlers = GetAllLoginHandlers();
++  if (all_handlers.empty() ||
++      (all_handlers.size() == 1 &&
++       all_handlers.front().get() == source_handler.get())) {
++    return;
++  }
++
++  content::RenderFrameHost* source_main_frame =
++      source_web_contents->GetPrimaryMainFrame();
++  content::StoragePartition* source_partition =
++      source_main_frame ? source_main_frame->GetStoragePartition() : nullptr;
++  if (!source_partition) {
++    return;
++  }
++  content::BrowserContext* source_browser_context =
++      source_web_contents->GetBrowserContext();
++
++  // Snapshot source metadata, credentials, and the handler list onto the stack
++  // before notifying peers, since peer teardown may synchronously destroy
++  // `source_handler`, `source_web_contents`, or the view backing `username` and
++  // `password`. Keep notifying the remaining handlers even if that happens, so
++  // that matching prompts in other tabs are not left open.
++  // `source_browser_context` and `source_partition` are only compared by
++  // identity in OtherHandlerFinished() and are never dereferenced.
++  const net::AuthChallengeInfo auth_info_copy = source_auth_info;
++  const std::u16string username_copy(username);
++  const std::u16string password_copy(password);
+   // Intentionally make a copy to avoid issues with iterator invalidation.
+-  LoginHandlerVector vec = GetAllLoginHandlers();
++  LoginHandlerVector vec = all_handlers;
+   for (auto& weak_login_handler : vec) {
+-    if (weak_login_handler && weak_login_handler.get() != this) {
+-      weak_login_handler->OtherHandlerFinished(/*supplied=*/false, this,
+-                                               /*username=*/{},
+-                                               /*password=*/{});
++    if (weak_login_handler &&
++        weak_login_handler.get() != source_handler.get()) {
++      weak_login_handler->OtherHandlerFinished(supplied, source_browser_context,
++                                               source_partition, auth_info_copy,
++                                               username_copy, password_copy);
+     }
+   }
+ }
+ 
+-void LoginHandler::OtherHandlerFinished(bool supplied,
+-                                        LoginHandler* other_handler,
+-                                        std::u16string_view username,
+-                                        std::u16string_view password) {
++void LoginHandler::OtherHandlerFinished(
++    bool supplied,
++    content::BrowserContext* source_browser_context,
++    content::StoragePartition* source_partition,
++    const net::AuthChallengeInfo& source_auth_info,
++    std::u16string_view username,
++    std::u16string_view password) {
+   // Break out early if we aren't interested in the notification.
+-  if (!web_contents_ || WasAuthHandled()) {
++  if (!web_contents_ || !source_browser_context || !source_partition ||
++      WasAuthHandled()) {
+     return;
+   }
+ 
+   // Only listen to notifications within a single BrowserContext.
+-  if (other_handler->web_contents() &&
+-      other_handler->web_contents()->GetBrowserContext() !=
+-          web_contents_->GetBrowserContext()) {
++  if (source_browser_context != web_contents_->GetBrowserContext()) {
+     return;
+   }
+ 
+-  // We should never dispatch to self.
+-  CHECK(other_handler != this, base::NotFatalUntil::M162);
+-
+   // Only handle notification for the identical auth info. When comparing
+   // AuthChallengeInfos, ignore path because the same credentials can be used
+   // for different paths.
+-  if (!auth_info().MatchesExceptPath(other_handler->auth_info())) {
++  if (!auth_info().MatchesExceptPath(source_auth_info)) {
+     return;
+   }
+ 
+@@ -254,19 +310,14 @@
+   // TODO(crbug.com/40202416): Getting the StoragePartition from the WebContents
+   // is fine for now, but we'll need to plumb frame information to LoginHandler
+   // as part of removing the multi-WebContents architecture.
+-  content::StoragePartition* source_partition =
+-      other_handler->web_contents() ? other_handler->web_contents()
+-                                          ->GetPrimaryMainFrame()
+-                                          ->GetStoragePartition()
+-                                    : nullptr;
++  content::RenderFrameHost* main_frame = web_contents_->GetPrimaryMainFrame();
+   content::StoragePartition* partition =
+-      web_contents()->GetPrimaryMainFrame()->GetStoragePartition();
+-  if (!source_partition || source_partition != partition) {
++      main_frame ? main_frame->GetStoragePartition() : nullptr;
++  if (source_partition != partition) {
+     return;
+   }
+ 
+-  // Set or cancel the auth in this handler. Defer an event loop iteration to
+-  // avoid potential reentrancy issues.
++  // Set or cancel the auth in this handler.
+   if (supplied) {
+     SetAuth(username, password);
+   } else {
+diff --git a/chrome/browser/ui/login/login_handler.h b/chrome/browser/ui/login/login_handler.h
+index a34687bf..5e4e4bf 100644
+--- a/chrome/browser/ui/login/login_handler.h
++++ b/chrome/browser/ui/login/login_handler.h
+@@ -27,6 +27,11 @@
+ 
+ class GURL;
+ 
++namespace content {
++class BrowserContext;
++class StoragePartition;
++}  // namespace content
++
+ // This is the base implementation for the OS-specific classes that prompt for
+ // authentication information.
+ class LoginHandler : public content::LoginDelegate {
+@@ -64,12 +69,12 @@
+   static std::vector<LoginHandler*> GetAllLoginHandlersForTest();
+ 
+   // Resend the request with authentication credentials.
+-  // This function can be called from either thread.
++  // Must be called on the UI thread.
+   void SetAuth(std::u16string_view username, std::u16string_view password);
+ 
+   // Display the error page without asking for credentials again. Setting
+   // `notify_others` to `true` will close all other login handlers as well.
+-  // This function can be called from either thread.
++  // Must be called on the UI thread.
+   void CancelAuth(bool notify_others);
+ 
+   // Who/where/what asked for the authentication.
+@@ -92,19 +97,27 @@
+                              const std::u16string& explanation,
+                              LoginModelData* login_model_data) = 0;
+ 
+-  // Closes the native dialog.
++  // Closes the native dialog. May synchronously destroy `this`.
+   virtual void CloseDialog() = 0;
+ 
+   // Notify observers that authentication is needed.
+   virtual void NotifyAuthNeeded();
+ 
+-  // Notify observers that authentication is supplied.
++  // Notify observers that authentication is supplied. May synchronously destroy
++  // `this`.
+   virtual void NotifyAuthSupplied(std::u16string_view username,
+                                   std::u16string_view password);
+ 
+-  // Notify observers that authentication is cancelled.
++  // Notify observers that authentication is cancelled. May synchronously
++  // destroy `this`.
+   virtual void NotifyAuthCancelled();
+ 
++  // Unregisters this handler from the global handler list, invalidates weak
++  // pointers, and resets any pending auth callback. Subclasses that close
++  // native UI in their destructors should call this first to avoid re-entrancy
++  // while partially destroyed.
++  void PrepareForDestruction();
++
+   base::WeakPtr<LoginHandler> GetWeakPtr() {
+     return weak_factory_.GetWeakPtr();
+   }
+@@ -113,12 +126,26 @@
+   FRIEND_TEST_ALL_PREFIXES(LoginHandlerTest, DialogStringsAndRealm);
+   FRIEND_TEST_ALL_PREFIXES(LoginHandlerTest, MakeInputForPasswordManager);
+ 
++  // Notifies all other active handlers that a handler finished, snapshotting
++  // source state before iteration so traversal remains safe, and reaches every
++  // remaining handler, if `source_handler` or `source_web_contents` is
++  // synchronously destroyed.
++  static void NotifyOtherHandlers(
++      bool supplied,
++      base::WeakPtr<LoginHandler> source_handler,
++      base::WeakPtr<content::WebContents> source_web_contents,
++      const net::AuthChallengeInfo& source_auth_info,
++      std::u16string_view username,
++      std::u16string_view password);
++
+   // When any handler finishes, called on every other handler. |username| and
+   // |password| are only valid if |supplied| is true. If |supplied| is false
+   // then the handler was cancelled. This gives |this| handler the opportunity
+   // to dismiss itself if it was waiting for the same authentication.
+   void OtherHandlerFinished(bool supplied,
+-                            LoginHandler* other_handler,
++                            content::BrowserContext* source_browser_context,
++                            content::StoragePartition* source_partition,
++                            const net::AuthChallengeInfo& source_auth_info,
+                             std::u16string_view username,
+                             std::u16string_view password);
+ 
+diff --git a/chrome/browser/ui/login/login_tab_helper.cc b/chrome/browser/ui/login/login_tab_helper.cc
+index ee8c0418..0965b7f 100644
+--- a/chrome/browser/ui/login/login_tab_helper.cc
++++ b/chrome/browser/ui/login/login_tab_helper.cc
+@@ -115,23 +115,27 @@
+   challenge_ = navigation_handle->GetAuthChallengeInfo().value();
+   network_anonymization_key_ =
+       navigation_handle->GetIsolationInfo().network_anonymization_key();
++  const GURL url = navigation_handle->GetURL();
++
++  base::WeakPtr<LoginTabHelper> weak_this = weak_ptr_factory_.GetWeakPtr();
++  login_handler_.reset();
++  if (!weak_this) {
++    return;
++  }
+ 
+   login_handler_ = CreateLoginHandler(
+-      navigation_handle->GetAuthChallengeInfo().value(),
+-      navigation_handle->GetWebContents(),
+-      base::BindOnce(
+-          &LoginTabHelper::HandleCredentials,
+-          // Since the LoginTabHelper owns the |login_handler_| that calls this
+-          // callback, it's safe to use base::Unretained here; the
+-          // |login_handler_| cannot outlive its owning LoginTabHelper.
+-          base::Unretained(this)));
+-  login_handler_->ShowLoginPrompt(navigation_handle->GetURL());
++      challenge_, web_contents(),
++      base::BindOnce(&LoginTabHelper::HandleCredentials, weak_this));
++  login_handler_->ShowLoginPrompt(url);
++  if (!weak_this) {
++    return;
++  }
+ 
+   // If the challenge comes from a proxy, the URL should be hidden in the
+   // omnibox to avoid origin confusion. Call DidChangeVisibleSecurityState() to
+   // trigger the omnibox to update, picking up the result of ShouldDisplayURL().
+   if (challenge_.is_proxy) {
+-    navigation_handle->GetWebContents()->DidChangeVisibleSecurityState();
++    web_contents()->DidChangeVisibleSecurityState();
+   }
+ }
+ 
+@@ -226,7 +230,11 @@
+ 
+ void LoginTabHelper::HandleCredentials(
+     const std::optional<net::AuthCredentials>& credentials) {
++  base::WeakPtr<LoginTabHelper> weak_this = weak_ptr_factory_.GetWeakPtr();
+   login_handler_.reset();
++  if (!weak_this) {
++    return;
++  }
+ 
+   if (credentials.has_value()) {
+     content::StoragePartition* storage_partition =
 diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/browser/ui/startup/startup_browser_creator.cc
 index c2d8654..e9687f7 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator.cc
@@ -1529,6 +2802,129 @@ index c7ee4e5..c7204cb0 100644
  
    // Hide the popup if it is showing and the user touches outside of the popup.
    if (event.type() == ui::EventType::kTouchPressed && !IsAnimating()) {
+diff --git a/chrome/browser/ui/views/login_handler_views.cc b/chrome/browser/ui/views/login_handler_views.cc
+index f3becfac..7a372a0 100644
+--- a/chrome/browser/ui/views/login_handler_views.cc
++++ b/chrome/browser/ui/views/login_handler_views.cc
+@@ -2,9 +2,12 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <memory>
+ #include <string>
++#include <utility>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/ui/blocked_content/popunder_preventer.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+@@ -28,7 +31,7 @@
+ 
+ // This class prompts the user for credentials and returns the result to
+ // `auth_required_callback`.
+-class LoginHandlerViews : public LoginHandler {
++class LoginHandlerViews final : public LoginHandler {
+  public:
+   LoginHandlerViews(
+       const net::AuthChallengeInfo& auth_info,
+@@ -66,13 +69,13 @@
+   // one of these methods is called, whichever comes first, each object must
+   // release pointers to the other.
+   LoginHandlerViewsDialog(LoginHandlerViews* handler,
+-                          content::WebContents* web_contents,
+                           const std::u16string& authority,
+                           const std::u16string& explanation,
+                           LoginHandler::LoginModelData* login_model_data);
+   LoginHandlerViewsDialog(const LoginHandlerViewsDialog&) = delete;
+   LoginHandlerViewsDialog& operator=(const LoginHandlerViewsDialog&) = delete;
+ 
++  void Show(content::WebContents* web_contents);
+   void CloseDialog();
+ 
+   // views::DialogDelegate:
+@@ -103,6 +106,10 @@
+       popunder_preventer_(std::make_unique<PopunderPreventer>(web_contents)) {}
+ 
+ LoginHandlerViews::~LoginHandlerViews() {
++  // Unregister and invalidate weak pointers before closing the dialog so
++  // re-entrant callbacks cannot observe this handler while it is being
++  // destroyed.
++  PrepareForDestruction();
+   // LoginHandler cannot call CloseDialog because the subclass will already have
+   // been destructed.
+   CloseDialog();
+@@ -127,25 +134,30 @@
+   if (!manager || !manager->delegate()) {
+     return false;
+   }
+-  dialog_ = new LoginHandlerViewsDialog(this, web_contents(), authority,
+-                                        explanation, login_model_data);
+-  return true;
++  base::WeakPtr<LoginHandler> weak_this = GetWeakPtr();
++  dialog_ = new LoginHandlerViewsDialog(this, authority, explanation,
++                                        login_model_data);
++  dialog_->Show(web_contents());
++  return weak_this && dialog_ != nullptr;
+ }
+ 
+ void LoginHandlerViews::CloseDialog() {
++  // Detach members before closing the dialog or destroying
++  // `popunder_preventer_`, as either may synchronously re-enter or destroy
++  // `this`. Moving `popunder_preventer_` first preserves teardown order (close
++  // dialog before restoring any popunder).
++  std::unique_ptr<PopunderPreventer> popunder_preventer =
++      std::move(popunder_preventer_);
+   // The hosting widget may have been freed.
+-  if (dialog_) {
+-    dialog_->CloseDialog();
+-    dialog_ = nullptr;
++  if (LoginHandlerViewsDialog* dialog = std::exchange(dialog_, nullptr)) {
++    dialog->CloseDialog();
+   }
+-  popunder_preventer_ = nullptr;
+ }
+ 
+ }  // namespace
+ 
+ LoginHandlerViewsDialog::LoginHandlerViewsDialog(
+     LoginHandlerViews* handler,
+-    content::WebContents* web_contents,
+     const std::u16string& authority,
+     const std::u16string& explanation,
+     LoginHandler::LoginModelData* login_model_data)
+@@ -177,14 +189,28 @@
+   // browser window, so the view may be destroyed after the password manager.
+   // The view listens for model destruction and unobserves accordingly.
+   login_view_ = new LoginView(authority, explanation, login_model_data);
+-  widget_ = constrained_window::ShowWebModalDialogViews(this, web_contents);
++}
++
++void LoginHandlerViewsDialog::Show(content::WebContents* web_contents) {
++  views::Widget* widget =
++      constrained_window::ShowWebModalDialogViews(this, web_contents);
++  if (!handler_) {
++    // The dialog was closed or the LoginHandler was destroyed while showing.
++    if (!widget->IsClosed()) {
++      widget->Close();
++    }
++    return;
++  }
++  if (!widget->IsClosed()) {
++    widget_ = widget;
++  }
+ }
+ 
+ void LoginHandlerViewsDialog::CloseDialog() {
+   handler_ = nullptr;
+   // The hosting widget may have been freed.
+-  if (widget_) {
+-    widget_->Close();
++  if (views::Widget* widget = std::exchange(widget_, nullptr)) {
++    widget->Close();
+   }
+ }
+ 
 diff --git a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc b/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
 index 9ee7a8b9..a76fe415 100644
 --- a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
@@ -1560,6 +2956,35 @@ index 9ee7a8b9..a76fe415 100644
    // Record usage for customize chrome promo.
  #if !BUILDFLAG(IS_ANDROID)
    if (feature_promo_helper_) {
+diff --git a/chrome/browser/ui/webui/new_tab_page/core/ntp_load_time_data.cc b/chrome/browser/ui/webui/new_tab_page/core/ntp_load_time_data.cc
+index eb00b2a9..ff0aaa7 100644
+--- a/chrome/browser/ui/webui/new_tab_page/core/ntp_load_time_data.cc
++++ b/chrome/browser/ui/webui/new_tab_page/core/ntp_load_time_data.cc
+@@ -530,6 +530,24 @@
+       {"modulesLaunchpadZeroStateGreeting",
+        IDS_NTP_MODULES_LAUNCHPAD_ZERO_STATE_GREETING},
+ 
++      // Widget platform onboarding.
++      {"widgetPlatformOnboardingCurrentPreset",
++       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_CURRENT_PRESET},
++      {"widgetPlatformOnboardingDescription",
++       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_DESCRIPTION},
++      {"widgetPlatformOnboardingDismissButton",
++       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_DISMISS_BUTTON},
++      {"widgetPlatformOnboardingEyebrow",
++       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_EYEBROW},
++      {"widgetPlatformOnboardingKeepPresetButton",
++       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_KEEP_PRESET_BUTTON},
++      {"widgetPlatformOnboardingSwitchBackButton",
++       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_SWITCH_BACK_BUTTON},
++      {"widgetPlatformOnboardingTitle",
++       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_TITLE},
++      {"widgetPlatformOnboardingTryPresetButton",
++       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_TRY_PRESET_BUTTON},
++
+       {"mobilePromoDescription", IDS_NTP_MOBILE_PROMO_DESCRIPTION},
+       {"mobilePromoHeader", IDS_NTP_MOBILE_PROMO_HEADER},
+       {"mobilePromoQrCode", IDS_NTP_MOBILE_PROMO_QR_CODE_LABEL},
 diff --git a/chrome/browser/ui/webui/settings/people_handler.cc b/chrome/browser/ui/webui/settings/people_handler.cc
 index d5dacd3..8254f01 100644
 --- a/chrome/browser/ui/webui/settings/people_handler.cc
@@ -1842,6 +3267,57 @@ index 8658aec..8bf80b8 100644
  extern const base::FeatureParam<std::string> kIndigoScopes;
  // Countries and locales in which Indigo is available. See
  // chrome/browser/country_locale_filter/country_locale_filter.h for the format.
+diff --git a/chrome/test/data/webui/new_tab_page/modules/modules.gni b/chrome/test/data/webui/new_tab_page/modules/modules.gni
+index 0dcc0370..201dd6d 100644
+--- a/chrome/test/data/webui/new_tab_page/modules/modules.gni
++++ b/chrome/test/data/webui/new_tab_page/modules/modules.gni
+@@ -9,22 +9,23 @@
+ import("./launchpad/launchpad.gni")
+ import("./most_relevant_tab_resumption/most_relevant_tab_resumption.gni")
+ import("./tab_groups/tab_groups.gni")
++import("./widget_platform/widget_platform.gni")
+ 
+ if (!is_official_build) {
+   import("./dummy/dummy.gni")
+ }
+ 
+-modules_test_files =
+-    [
+-      "modules/info_dialog_test.ts",
+-      "modules/module_descriptor_test.ts",
+-      "modules/module_registry_test.ts",
+-      "modules/module_wrapper_test.ts",
+-      "modules/modules_test.ts",
+-      "modules/module_header_test.ts",
+-    ] + authentication_test_files + calendar_test_files +
+-    file_suggestion_test_files + launchpad_test_files +
+-    most_relevant_tab_resumption_test_files + tab_groups_test_files
++modules_test_files = [
++                       "modules/info_dialog_test.ts",
++                       "modules/module_descriptor_test.ts",
++                       "modules/module_registry_test.ts",
++                       "modules/module_wrapper_test.ts",
++                       "modules/modules_test.ts",
++                       "modules/module_header_test.ts",
++                     ] + authentication_test_files + calendar_test_files +
++                     file_suggestion_test_files + launchpad_test_files +
++                     most_relevant_tab_resumption_test_files +
++                     tab_groups_test_files + widget_platform_test_files
+ 
+ if (!is_official_build) {
+   modules_test_files += dummy_test_files
+diff --git a/chrome/test/data/webui/new_tab_page/modules/widget_platform/widget_platform.gni b/chrome/test/data/webui/new_tab_page/modules/widget_platform/widget_platform.gni
+new file mode 100644
+index 0000000..d448903
+--- /dev/null
++++ b/chrome/test/data/webui/new_tab_page/modules/widget_platform/widget_platform.gni
+@@ -0,0 +1,6 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++widget_platform_test_files =
++    [ "modules/widget_platform/onboarding_banner_test.ts" ]
 diff --git a/components/certificate_transparency/data/log_list.json b/components/certificate_transparency/data/log_list.json
 index 65bf92a..02209fb92d 100644
 --- a/components/certificate_transparency/data/log_list.json
@@ -3042,6 +4518,42 @@ index c9406e6e..454b3a53 100644
      "//services/network:test_support",
      "//services/network/public/cpp",
      "//testing/gmock",
+diff --git a/ios/chrome/browser/first_run/default_browser/coordinator/BUILD.gn b/ios/chrome/browser/first_run/default_browser/coordinator/BUILD.gn
+index 06fa424..3441c62 100644
+--- a/ios/chrome/browser/first_run/default_browser/coordinator/BUILD.gn
++++ b/ios/chrome/browser/first_run/default_browser/coordinator/BUILD.gn
+@@ -17,6 +17,7 @@
+     "//components/prefs",
+     "//components/segmentation_platform/embedder/default_model",
+     "//components/segmentation_platform/public",
++    "//components/sync/service",
+     "//components/web_resource",
+     "//ios/chrome/app/strings",
+     "//ios/chrome/app/strings:ios_branded_strings",
+@@ -48,6 +49,7 @@
+     "//ios/chrome/browser/signin/model",
+     "//ios/chrome/browser/signin/model:authentication_service",
+     "//ios/chrome/browser/signin/model:authentication_service_factory",
++    "//ios/chrome/browser/sync/model",
+     "//ios/chrome/common/ui/promo_style",
+     "//ios/public/provider/chrome/browser/switcher_info:switcher_info_api",
+     "//ui/base",
+@@ -68,6 +70,7 @@
+     "//components/segmentation_platform/embedder/default_model",
+     "//components/segmentation_platform/public",
+     "//components/signin/public/base",
++    "//components/sync:test_support",
+     "//components/web_resource",
+     "//ios/chrome/app/strings",
+     "//ios/chrome/browser/feature_engagement/model",
+@@ -81,6 +84,7 @@
+     "//ios/chrome/browser/shared/model/application_context",
+     "//ios/chrome/browser/shared/model/browser/test:test_support",
+     "//ios/chrome/browser/shared/model/profile/test",
++    "//ios/chrome/browser/signin/model",
+     "//ios/chrome/browser/signin/model:authentication_service",
+     "//ios/chrome/browser/signin/model:authentication_service_factory",
+     "//ios/chrome/browser/signin/model:fake_system_identity",
 diff --git a/ios/chrome/browser/url_loading/model/BUILD.gn b/ios/chrome/browser/url_loading/model/BUILD.gn
 index 13a4de3..506fcc0d 100644
 --- a/ios/chrome/browser/url_loading/model/BUILD.gn
@@ -4327,6 +5839,335 @@ index b6c46ba..a848c8f0 100644
    // The `PauseHandle` needs to be destroyed before the scheduler is destroyed
    // otherwise we will hit a DCHECK.
    std::unique_ptr<scheduler::WorkerScheduler::PauseHandle> pause_handle_;
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc b/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc
+index 9786f71..871ef91 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc
++++ b/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc
+@@ -7,17 +7,23 @@
+ #include <algorithm>
+ 
+ #include "third_party/blink/renderer/modules/presentation/presentation_availability_observer.h"
++#include "third_party/blink/renderer/modules/presentation/presentation_controller.h"
+ 
+ namespace blink {
+ 
+ PresentationAvailabilityState::PresentationAvailabilityState(
+-    mojom::blink::PresentationService* presentation_service)
+-    : presentation_service_(presentation_service) {}
++    PresentationController& controller)
++    : controller_(&controller) {}
+ 
+ PresentationAvailabilityState::~PresentationAvailabilityState() = default;
+ 
+ void PresentationAvailabilityState::RequestAvailability(
+     PresentationAvailability* availability) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   const auto& urls = availability->Urls();
+   auto* listener = GetAvailabilityListener(urls);
+   if (!listener) {
+@@ -34,6 +40,11 @@
+ 
+ void PresentationAvailabilityState::AddObserver(
+     PresentationAvailabilityObserver* observer) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   const auto& urls = observer->Urls();
+   auto* listener = GetAvailabilityListener(urls);
+   if (!listener) {
+@@ -53,6 +64,11 @@
+ 
+ void PresentationAvailabilityState::RemoveObserver(
+     PresentationAvailabilityObserver* observer) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   const auto& urls = observer->Urls();
+   auto* listener = GetAvailabilityListener(urls);
+   if (!listener) {
+@@ -74,6 +90,11 @@
+ void PresentationAvailabilityState::UpdateAvailability(
+     const KURL& url,
+     mojom::blink::ScreenAvailability availability) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   auto* listening_status = GetListeningStatus(url);
+   if (!listening_status) {
+     return;
+@@ -91,16 +112,44 @@
+ 
+   HeapVector<Member<AvailabilityListener>> listeners = availability_listeners_;
+   for (auto& listener : listeners) {
+-    if (!listener->urls.Contains<KURL>(url)) {
++    // Event listeners or promise settlement in an earlier iteration may have
++    // removed `listener`.
++    if (!availability_listeners_.Contains(listener) ||
++        !listener->urls.Contains<KURL>(url)) {
++      continue;
++    }
++    if (listener->availabilities.empty() &&
++        listener->availability_observers.empty()) {
++      for (const auto& availability_url : listener->urls) {
++        if (GetListeningStatus(availability_url)) {
++          MaybeStopListeningToURL(availability_url);
++        }
++      }
++      TryRemoveAvailabilityListener(listener);
+       continue;
+     }
+ 
+     auto screen_availability = GetScreenAvailability(listener->urls);
+-    DCHECK(screen_availability != mojom::blink::ScreenAvailability::UNKNOWN);
++    if (screen_availability == mojom::blink::ScreenAvailability::UNKNOWN) {
++      continue;
++    }
+     HeapVector<Member<PresentationAvailabilityObserver>> observers =
+         listener->availability_observers;
+     for (auto& observer : observers) {
++      // Earlier callbacks on the same listener may have removed `observer`.
++      if (!listener->availability_observers.Contains(observer)) {
++        continue;
++      }
+       observer->AvailabilityChanged(screen_availability);
++      // Event listeners may synchronously detach the frame.
++      if (controller_->IsContextDestroyed()) {
++        ClearListeners();
++        return;
++      }
++    }
++
++    if (!availability_listeners_.Contains(listener)) {
++      continue;
+     }
+ 
+     HeapVector<Member<PresentationAvailability>> availabilities;
+@@ -111,18 +160,27 @@
+     }
+     listener->availabilities.clear();
+ 
+-    if (screen_availability == mojom::blink::ScreenAvailability::DISABLED) {
+-      for (auto& availability_ptr : availabilities) {
++    for (auto& availability_ptr : availabilities) {
++      if (screen_availability == mojom::blink::ScreenAvailability::DISABLED) {
+         availability_ptr->RejectPendingPromises();
+-      }
+-    } else {
+-      for (auto& availability_ptr : availabilities) {
++      } else {
+         availability_ptr->ResolvePendingPromises();
+       }
++      // Promise settlement may synchronously run script and detach the frame.
++      if (controller_->IsContextDestroyed()) {
++        ClearListeners();
++        return;
++      }
+     }
+ 
++    if (!availability_listeners_.Contains(listener)) {
++      continue;
++    }
++
+     for (const auto& availability_url : listener->urls) {
+-      MaybeStopListeningToURL(availability_url);
++      if (GetListeningStatus(availability_url)) {
++        MaybeStopListeningToURL(availability_url);
++      }
+     }
+ 
+     TryRemoveAvailabilityListener(listener);
+@@ -171,22 +229,30 @@
+ 
+ void PresentationAvailabilityState::Trace(Visitor* visitor) const {
+   visitor->Trace(availability_listeners_);
++  visitor->Trace(controller_);
+ }
+ 
+ void PresentationAvailabilityState::StartListeningToURL(const KURL& url) {
+   auto* listening_status = GetListeningStatus(url);
+-  if (!listening_status) {
+-    listening_status = new ListeningStatus(url);
+-    availability_listening_status_.emplace_back(listening_status);
+-  }
+-
+   // Already listening.
+-  if (listening_status->listening_state != ListeningState::kInactive) {
++  if (listening_status &&
++      listening_status->listening_state != ListeningState::kInactive) {
+     return;
+   }
+ 
++  auto* service = controller_->GetPresentationServicePtr();
++  if (!service) {
++    return;
++  }
++
++  if (!listening_status) {
++    availability_listening_status_.push_back(
++        std::make_unique<ListeningStatus>(url));
++    listening_status = availability_listening_status_.back().get();
++  }
++
+   listening_status->listening_state = ListeningState::kWaiting;
+-  presentation_service_->ListenForScreenAvailability(url);
++  service->ListenForScreenAvailability(url);
+ }
+ 
+ void PresentationAvailabilityState::MaybeStopListeningToURL(const KURL& url) {
+@@ -210,10 +276,19 @@
+     // Delete ListeningStatus object if there are no availability objects
+     // associated with the URL.
+     availability_listening_status_.erase(status_it);
+-    presentation_service_->StopListeningForScreenAvailability(url);
++    // Event listeners or promise settlement may have synchronously detached the
++    // context and reset the Mojo remote.
++    if (auto* service = controller_->GetPresentationServicePtr()) {
++      service->StopListeningForScreenAvailability(url);
++    }
+   }
+ }
+ 
++void PresentationAvailabilityState::ClearListeners() {
++  availability_listening_status_.clear();
++  availability_listeners_.clear();
++}
++
+ PresentationAvailabilityState::AvailabilityListener*
+ PresentationAvailabilityState::GetAvailabilityListener(
+     const Vector<KURL>& urls) {
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_availability_state.h b/third_party/blink/renderer/modules/presentation/presentation_availability_state.h
+index 4ac599af..4be290a 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_availability_state.h
++++ b/third_party/blink/renderer/modules/presentation/presentation_availability_state.h
+@@ -7,18 +7,19 @@
+ 
+ #include <memory>
+ 
+-#include "base/memory/raw_ptr.h"
+ #include "third_party/blink/public/mojom/presentation/presentation.mojom-blink.h"
+ #include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/modules/presentation/presentation_availability.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/heap/member.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+ namespace blink {
+ 
+ class PresentationAvailabilityObserver;
++class PresentationController;
+ 
+ // Maintains the states of PresentationAvailability objects in a frame. It is
+ // also responsible for querying the availability values from
+@@ -32,7 +33,7 @@
+ class MODULES_EXPORT PresentationAvailabilityState final
+     : public GarbageCollected<PresentationAvailabilityState> {
+  public:
+-  explicit PresentationAvailabilityState(mojom::blink::PresentationService*);
++  explicit PresentationAvailabilityState(PresentationController& controller);
+ 
+   PresentationAvailabilityState(const PresentationAvailabilityState&) = delete;
+   PresentationAvailabilityState& operator=(
+@@ -112,6 +113,10 @@
+   // PresentationService if needed.
+   void MaybeStopListeningToURL(const KURL&);
+ 
++  // Drops all listening state. Called once the associated ExecutionContext has
++  // been destroyed, after which no further availability updates are expected.
++  void ClearListeners();
++
+   // Returns nullptr if there is no AvailabilityListener for the given URLs.
+   AvailabilityListener* GetAvailabilityListener(const Vector<KURL>&);
+ 
+@@ -128,9 +133,8 @@
+   // Set of AvailabilityListener for known PresentationRequests.
+   HeapVector<Member<AvailabilityListener>> availability_listeners_;
+ 
+-  // A pointer to PresentationService owned by PresentationController.
+-  const raw_ptr<mojom::blink::PresentationService, DanglingUntriaged>
+-      presentation_service_;
++  // Owning PresentationController in the same frame.
++  const Member<PresentationController> controller_;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_controller.cc b/third_party/blink/renderer/modules/presentation/presentation_controller.cc
+index fa9fd28a..8a4a4a1 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_controller.cc
++++ b/third_party/blink/renderer/modules/presentation/presentation_controller.cc
+@@ -66,8 +66,8 @@
+ 
+ PresentationAvailabilityState* PresentationController::GetAvailabilityState() {
+   if (!availability_state_) {
+-    availability_state_ = MakeGarbageCollected<PresentationAvailabilityState>(
+-        GetPresentationService().get());
++    availability_state_ =
++        MakeGarbageCollected<PresentationAvailabilityState>(*this);
+   }
+ 
+   return availability_state_.Get();
+@@ -146,6 +146,10 @@
+   return nullptr;
+ }
+ 
++bool PresentationController::IsContextDestroyed() const {
++  return !GetSupplementable() || GetSupplementable()->IsContextDestroyed();
++}
++
+ HeapMojoRemote<mojom::blink::PresentationService>&
+ PresentationController::GetPresentationService() {
+   if (!presentation_service_remote_ && GetSupplementable()) {
+@@ -167,6 +171,15 @@
+   return presentation_service_remote_;
+ }
+ 
++mojom::blink::PresentationService*
++PresentationController::GetPresentationServicePtr() {
++  if (IsContextDestroyed()) {
++    return nullptr;
++  }
++  auto& service = GetPresentationService();
++  return service.is_bound() ? service.get() : nullptr;
++}
++
+ ControllerPresentationConnection* PresentationController::FindConnection(
+     const mojom::blink::PresentationInfo& presentation_info) const {
+   for (const auto& connection : connections_) {
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_controller.h b/third_party/blink/renderer/modules/presentation/presentation_controller.h
+index be1d4ef..d6d8ebb 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_controller.h
++++ b/third_party/blink/renderer/modules/presentation/presentation_controller.h
+@@ -63,11 +63,19 @@
+       const std::vector<blink::WebURL>& presentation_urls,
+       const WebString& presentation_id);
+ 
++  // Returns true if the associated ExecutionContext has been destroyed.
++  bool IsContextDestroyed() const;
++
+   // Returns a reference to the PresentationService remote, requesting the
+   // remote service if needed. May return an invalid remote if the associated
+   // Document is detached.
+   HeapMojoRemote<mojom::blink::PresentationService>& GetPresentationService();
+ 
++  // Returns a pointer to the PresentationService remote, requesting the remote
++  // service if needed. Returns nullptr if the associated ExecutionContext is
++  // detached. Marked virtual for testing.
++  virtual mojom::blink::PresentationService* GetPresentationServicePtr();
++
+   // Returns the PresentationAvailabilityState owned by |this|, creating it if
+   // needed. Always non-null.
+   PresentationAvailabilityState* GetAvailabilityState();
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 index 3e1432b..fc71fbca 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
