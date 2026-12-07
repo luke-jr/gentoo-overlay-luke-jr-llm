@@ -224,8 +224,10 @@ KEYWORDS="~amd64 ~arm64"
 # title mismatches (crbug 586546098; merged to 160), TurboFan's ReduceJSToObject() widening the
 # receiver type (crbug 592586831; in V8's 16.0 branch), workers torn down while frozen inside a V8
 # interrupt (crbug 575891843; merged to 160), its follow-up terminating the frozen script right
-# away (crbug 592893701; merged to 160), and view transitions kept by the old document after
-# SkipTransition() moved their element to another document (crbug 591887568; merged to 160).
+# away (crbug 592893701; merged to 160), view transitions kept by the old document after
+# SkipTransition() moved their element to another document (crbug 591887568; merged to 160), and
+# ORB stripping the headers of blocked responses in place, shared with cached signed exchanges
+# (crbug 584002294; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -261,6 +263,7 @@ CHROMIUM_FIXES=(
 	chromium-159-worker-frozen-interrupt-teardown.patch
 	chromium-159-worker-frozen-interrupt-terminate.patch
 	chromium-159-view-transition-owning-document-after-skip.patch
+	chromium-159-orb-blocked-headers-no-in-place-mutation.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
