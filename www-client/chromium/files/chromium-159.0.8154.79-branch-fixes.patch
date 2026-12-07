@@ -1,10 +1,10 @@
 Chromium 159.0.8154.79 + the later changes of its release branch, up to
-8582a43bd93ebd510f15f78d38fe4f50222b6369 (refs/branch-heads/8154@{#2639}), for the
+1b22a858df5bf5f6e5fda8cd1daf310c5744c0ee (refs/branch-heads/8154@{#2640}), for the
 159.0.8154.79 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.79.patch). The newest change it carries is
-8154@{#2639}.
+8154@{#2640}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..8582a43bd93e and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..1b22a858df5b and the
 dependencies whose DEPS revision changed: ANGLE be55a7fd498a..a7c669049dfa (under
 third_party/angle/), V8 2e3ba7cdbf81..b9b1968b93c6 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.79
@@ -43,6 +43,7 @@ Commits contributing to it (oldest first):
   854b804bf26f Roll commits from side projects in M159 (V8 c56036f4a51d..b9b1968b93c6, 8154@{#2637})
   43592f990609 [M159] Restrict ChromeOS manifest URL overrides to component extensions (8154@{#2638})
   8582a43bd93e [M159] [Indigo] Show a toast when Web & App Activity is off (8154@{#2639})
+  1b22a858df5b [M159] [Presentation API] Fix UAF in PresentationAvailabilityState (8154@{#2640})
 Dependency commits of those rolls that touch kept files:
   a7c669049dfa [M159] Vulkan: Fix VkImage acquire losing contents (ANGLE: src/libANGLE/renderer/vulkan/vk_helpers.cpp)
   ce695f89a8a8 [M159] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
@@ -56,7 +57,7 @@ Dependency commits of those rolls that touch kept files:
   b9b1968b93c6 Version 15.9.128.63 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.79 tree; every patched file is byte-identical to its
-version at 8582a43bd93e (or ANGLE's a7c669049dfa) (or V8's b9b1968b93c6).
+version at 1b22a858df5b (or ANGLE's a7c669049dfa) (or V8's b9b1968b93c6).
 
 Apply with git apply.
 
@@ -3770,6 +3771,335 @@ index b6c46ba..a848c8f0 100644
    // The `PauseHandle` needs to be destroyed before the scheduler is destroyed
    // otherwise we will hit a DCHECK.
    std::unique_ptr<scheduler::WorkerScheduler::PauseHandle> pause_handle_;
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc b/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc
+index 9786f71..871ef91 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc
++++ b/third_party/blink/renderer/modules/presentation/presentation_availability_state.cc
+@@ -7,17 +7,23 @@
+ #include <algorithm>
+ 
+ #include "third_party/blink/renderer/modules/presentation/presentation_availability_observer.h"
++#include "third_party/blink/renderer/modules/presentation/presentation_controller.h"
+ 
+ namespace blink {
+ 
+ PresentationAvailabilityState::PresentationAvailabilityState(
+-    mojom::blink::PresentationService* presentation_service)
+-    : presentation_service_(presentation_service) {}
++    PresentationController& controller)
++    : controller_(&controller) {}
+ 
+ PresentationAvailabilityState::~PresentationAvailabilityState() = default;
+ 
+ void PresentationAvailabilityState::RequestAvailability(
+     PresentationAvailability* availability) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   const auto& urls = availability->Urls();
+   auto* listener = GetAvailabilityListener(urls);
+   if (!listener) {
+@@ -34,6 +40,11 @@
+ 
+ void PresentationAvailabilityState::AddObserver(
+     PresentationAvailabilityObserver* observer) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   const auto& urls = observer->Urls();
+   auto* listener = GetAvailabilityListener(urls);
+   if (!listener) {
+@@ -53,6 +64,11 @@
+ 
+ void PresentationAvailabilityState::RemoveObserver(
+     PresentationAvailabilityObserver* observer) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   const auto& urls = observer->Urls();
+   auto* listener = GetAvailabilityListener(urls);
+   if (!listener) {
+@@ -74,6 +90,11 @@
+ void PresentationAvailabilityState::UpdateAvailability(
+     const KURL& url,
+     mojom::blink::ScreenAvailability availability) {
++  if (controller_->IsContextDestroyed()) {
++    ClearListeners();
++    return;
++  }
++
+   auto* listening_status = GetListeningStatus(url);
+   if (!listening_status) {
+     return;
+@@ -91,16 +112,44 @@
+ 
+   HeapVector<Member<AvailabilityListener>> listeners = availability_listeners_;
+   for (auto& listener : listeners) {
+-    if (!listener->urls.Contains<KURL>(url)) {
++    // Event listeners or promise settlement in an earlier iteration may have
++    // removed `listener`.
++    if (!availability_listeners_.Contains(listener) ||
++        !listener->urls.Contains<KURL>(url)) {
++      continue;
++    }
++    if (listener->availabilities.empty() &&
++        listener->availability_observers.empty()) {
++      for (const auto& availability_url : listener->urls) {
++        if (GetListeningStatus(availability_url)) {
++          MaybeStopListeningToURL(availability_url);
++        }
++      }
++      TryRemoveAvailabilityListener(listener);
+       continue;
+     }
+ 
+     auto screen_availability = GetScreenAvailability(listener->urls);
+-    DCHECK(screen_availability != mojom::blink::ScreenAvailability::UNKNOWN);
++    if (screen_availability == mojom::blink::ScreenAvailability::UNKNOWN) {
++      continue;
++    }
+     HeapVector<Member<PresentationAvailabilityObserver>> observers =
+         listener->availability_observers;
+     for (auto& observer : observers) {
++      // Earlier callbacks on the same listener may have removed `observer`.
++      if (!listener->availability_observers.Contains(observer)) {
++        continue;
++      }
+       observer->AvailabilityChanged(screen_availability);
++      // Event listeners may synchronously detach the frame.
++      if (controller_->IsContextDestroyed()) {
++        ClearListeners();
++        return;
++      }
++    }
++
++    if (!availability_listeners_.Contains(listener)) {
++      continue;
+     }
+ 
+     HeapVector<Member<PresentationAvailability>> availabilities;
+@@ -111,18 +160,27 @@
+     }
+     listener->availabilities.clear();
+ 
+-    if (screen_availability == mojom::blink::ScreenAvailability::DISABLED) {
+-      for (auto& availability_ptr : availabilities) {
++    for (auto& availability_ptr : availabilities) {
++      if (screen_availability == mojom::blink::ScreenAvailability::DISABLED) {
+         availability_ptr->RejectPendingPromises();
+-      }
+-    } else {
+-      for (auto& availability_ptr : availabilities) {
++      } else {
+         availability_ptr->ResolvePendingPromises();
+       }
++      // Promise settlement may synchronously run script and detach the frame.
++      if (controller_->IsContextDestroyed()) {
++        ClearListeners();
++        return;
++      }
+     }
+ 
++    if (!availability_listeners_.Contains(listener)) {
++      continue;
++    }
++
+     for (const auto& availability_url : listener->urls) {
+-      MaybeStopListeningToURL(availability_url);
++      if (GetListeningStatus(availability_url)) {
++        MaybeStopListeningToURL(availability_url);
++      }
+     }
+ 
+     TryRemoveAvailabilityListener(listener);
+@@ -171,22 +229,30 @@
+ 
+ void PresentationAvailabilityState::Trace(Visitor* visitor) const {
+   visitor->Trace(availability_listeners_);
++  visitor->Trace(controller_);
+ }
+ 
+ void PresentationAvailabilityState::StartListeningToURL(const KURL& url) {
+   auto* listening_status = GetListeningStatus(url);
+-  if (!listening_status) {
+-    listening_status = new ListeningStatus(url);
+-    availability_listening_status_.emplace_back(listening_status);
+-  }
+-
+   // Already listening.
+-  if (listening_status->listening_state != ListeningState::kInactive) {
++  if (listening_status &&
++      listening_status->listening_state != ListeningState::kInactive) {
+     return;
+   }
+ 
++  auto* service = controller_->GetPresentationServicePtr();
++  if (!service) {
++    return;
++  }
++
++  if (!listening_status) {
++    availability_listening_status_.push_back(
++        std::make_unique<ListeningStatus>(url));
++    listening_status = availability_listening_status_.back().get();
++  }
++
+   listening_status->listening_state = ListeningState::kWaiting;
+-  presentation_service_->ListenForScreenAvailability(url);
++  service->ListenForScreenAvailability(url);
+ }
+ 
+ void PresentationAvailabilityState::MaybeStopListeningToURL(const KURL& url) {
+@@ -210,10 +276,19 @@
+     // Delete ListeningStatus object if there are no availability objects
+     // associated with the URL.
+     availability_listening_status_.erase(status_it);
+-    presentation_service_->StopListeningForScreenAvailability(url);
++    // Event listeners or promise settlement may have synchronously detached the
++    // context and reset the Mojo remote.
++    if (auto* service = controller_->GetPresentationServicePtr()) {
++      service->StopListeningForScreenAvailability(url);
++    }
+   }
+ }
+ 
++void PresentationAvailabilityState::ClearListeners() {
++  availability_listening_status_.clear();
++  availability_listeners_.clear();
++}
++
+ PresentationAvailabilityState::AvailabilityListener*
+ PresentationAvailabilityState::GetAvailabilityListener(
+     const Vector<KURL>& urls) {
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_availability_state.h b/third_party/blink/renderer/modules/presentation/presentation_availability_state.h
+index 4ac599af..4be290a 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_availability_state.h
++++ b/third_party/blink/renderer/modules/presentation/presentation_availability_state.h
+@@ -7,18 +7,19 @@
+ 
+ #include <memory>
+ 
+-#include "base/memory/raw_ptr.h"
+ #include "third_party/blink/public/mojom/presentation/presentation.mojom-blink.h"
+ #include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/modules/presentation/presentation_availability.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/heap/member.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+ namespace blink {
+ 
+ class PresentationAvailabilityObserver;
++class PresentationController;
+ 
+ // Maintains the states of PresentationAvailability objects in a frame. It is
+ // also responsible for querying the availability values from
+@@ -32,7 +33,7 @@
+ class MODULES_EXPORT PresentationAvailabilityState final
+     : public GarbageCollected<PresentationAvailabilityState> {
+  public:
+-  explicit PresentationAvailabilityState(mojom::blink::PresentationService*);
++  explicit PresentationAvailabilityState(PresentationController& controller);
+ 
+   PresentationAvailabilityState(const PresentationAvailabilityState&) = delete;
+   PresentationAvailabilityState& operator=(
+@@ -112,6 +113,10 @@
+   // PresentationService if needed.
+   void MaybeStopListeningToURL(const KURL&);
+ 
++  // Drops all listening state. Called once the associated ExecutionContext has
++  // been destroyed, after which no further availability updates are expected.
++  void ClearListeners();
++
+   // Returns nullptr if there is no AvailabilityListener for the given URLs.
+   AvailabilityListener* GetAvailabilityListener(const Vector<KURL>&);
+ 
+@@ -128,9 +133,8 @@
+   // Set of AvailabilityListener for known PresentationRequests.
+   HeapVector<Member<AvailabilityListener>> availability_listeners_;
+ 
+-  // A pointer to PresentationService owned by PresentationController.
+-  const raw_ptr<mojom::blink::PresentationService, DanglingUntriaged>
+-      presentation_service_;
++  // Owning PresentationController in the same frame.
++  const Member<PresentationController> controller_;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_controller.cc b/third_party/blink/renderer/modules/presentation/presentation_controller.cc
+index fa9fd28a..8a4a4a1 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_controller.cc
++++ b/third_party/blink/renderer/modules/presentation/presentation_controller.cc
+@@ -66,8 +66,8 @@
+ 
+ PresentationAvailabilityState* PresentationController::GetAvailabilityState() {
+   if (!availability_state_) {
+-    availability_state_ = MakeGarbageCollected<PresentationAvailabilityState>(
+-        GetPresentationService().get());
++    availability_state_ =
++        MakeGarbageCollected<PresentationAvailabilityState>(*this);
+   }
+ 
+   return availability_state_.Get();
+@@ -146,6 +146,10 @@
+   return nullptr;
+ }
+ 
++bool PresentationController::IsContextDestroyed() const {
++  return !GetSupplementable() || GetSupplementable()->IsContextDestroyed();
++}
++
+ HeapMojoRemote<mojom::blink::PresentationService>&
+ PresentationController::GetPresentationService() {
+   if (!presentation_service_remote_ && GetSupplementable()) {
+@@ -167,6 +171,15 @@
+   return presentation_service_remote_;
+ }
+ 
++mojom::blink::PresentationService*
++PresentationController::GetPresentationServicePtr() {
++  if (IsContextDestroyed()) {
++    return nullptr;
++  }
++  auto& service = GetPresentationService();
++  return service.is_bound() ? service.get() : nullptr;
++}
++
+ ControllerPresentationConnection* PresentationController::FindConnection(
+     const mojom::blink::PresentationInfo& presentation_info) const {
+   for (const auto& connection : connections_) {
+diff --git a/third_party/blink/renderer/modules/presentation/presentation_controller.h b/third_party/blink/renderer/modules/presentation/presentation_controller.h
+index be1d4ef..d6d8ebb 100644
+--- a/third_party/blink/renderer/modules/presentation/presentation_controller.h
++++ b/third_party/blink/renderer/modules/presentation/presentation_controller.h
+@@ -63,11 +63,19 @@
+       const std::vector<blink::WebURL>& presentation_urls,
+       const WebString& presentation_id);
+ 
++  // Returns true if the associated ExecutionContext has been destroyed.
++  bool IsContextDestroyed() const;
++
+   // Returns a reference to the PresentationService remote, requesting the
+   // remote service if needed. May return an invalid remote if the associated
+   // Document is detached.
+   HeapMojoRemote<mojom::blink::PresentationService>& GetPresentationService();
+ 
++  // Returns a pointer to the PresentationService remote, requesting the remote
++  // service if needed. Returns nullptr if the associated ExecutionContext is
++  // detached. Marked virtual for testing.
++  virtual mojom::blink::PresentationService* GetPresentationServicePtr();
++
+   // Returns the PresentationAvailabilityState owned by |this|, creating it if
+   // needed. Always non-null.
+   PresentationAvailabilityState* GetAvailabilityState();
 diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc b/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
 index 3fb7d0f..5458b70 100644
 --- a/third_party/blink/renderer/modules/service_worker/service_worker_global_scope.cc
