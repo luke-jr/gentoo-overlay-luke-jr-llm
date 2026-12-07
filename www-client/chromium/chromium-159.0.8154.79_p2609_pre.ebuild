@@ -221,8 +221,9 @@ KEYWORDS="~amd64 ~arm64"
 # tab picker's recent tab label (crbug 591951430; merged to 160), the queued OpenUrlAsync()
 # navigations owned by the tab (merged to 160), InputStateModel's duplicated notify and rebuild
 # calls (crbugs 591866023 and 587465818; merged to 160), contextual tasks' tab context lost on
-# title mismatches (crbug 586546098; merged to 160), and TurboFan's ReduceJSToObject() widening
-# the receiver type (crbug 592586831; in V8's 16.0 branch).
+# title mismatches (crbug 586546098; merged to 160), TurboFan's ReduceJSToObject() widening the
+# receiver type (crbug 592586831; in V8's 16.0 branch), and TurboFan's lowered closure and empty
+# array literal calls floating above generator resumption (crbug 592453632; in V8's 16.0 branch).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -255,6 +256,7 @@ CHROMIUM_FIXES=(
 	chromium-159-input-state-model-dedupe-notify.patch
 	chromium-159-contextual-tab-context-title-mismatch.patch
 	chromium-159-v8-js-to-object-type-guard.patch
+	chromium-159-v8-lowering-keep-control-input.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
