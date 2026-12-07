@@ -1,10 +1,10 @@
 Chromium 159.0.8154.79 + the later changes of its release branch, up to
-ab4dff526c55ccc2ed369ae0d462ffd503b05b56 (refs/branch-heads/8154@{#2653}), for the
+d12ba1705d2a548c6568956d2acab251c91ac4c9 (refs/branch-heads/8154@{#2658}), for the
 159.0.8154.79 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.79.patch). The newest change it carries is
-8154@{#2652}.
+8154@{#2658}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..ab4dff526c55 and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..d12ba1705d2a and the
 dependencies whose DEPS revision changed: ANGLE be55a7fd498a..a7c669049dfa (under
 third_party/angle/), V8 2e3ba7cdbf81..b9b1968b93c6 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.79
@@ -52,6 +52,8 @@ Commits contributing to it (oldest first):
   6fb74a8b8e02 [M159] [ntp][ogb] Only forward async and hl from paramsencoded (8154@{#2650})
   34e2f79fa7d9 [M159] [webapps] Guard ManifestUrlChanged against host destruction (8154@{#2651})
   b315cbd87b99 [M159] [blink] Widen TaskAttributionId to 64 bits (8154@{#2652})
+  99245f91d639 [M159] Ask WebContentsViewDelegate for top level window when detached (8154@{#2656})
+  d12ba1705d2a [M159] Postpone layout detach of moved elements until slot assignment is clean (8154@{#2658})
 Dependency commits of those rolls that touch kept files:
   a7c669049dfa [M159] Vulkan: Fix VkImage acquire losing contents (ANGLE: src/libANGLE/renderer/vulkan/vk_helpers.cpp)
   ce695f89a8a8 [M159] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
@@ -65,7 +67,7 @@ Dependency commits of those rolls that touch kept files:
   b9b1968b93c6 Version 15.9.128.63 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.79 tree; every patched file is byte-identical to its
-version at ab4dff526c55 (or ANGLE's a7c669049dfa) (or V8's b9b1968b93c6).
+version at d12ba1705d2a (or ANGLE's a7c669049dfa) (or V8's b9b1968b93c6).
 
 Apply with git apply.
 
@@ -1891,6 +1893,41 @@ index f3becfac..7a372a0 100644
    }
  }
  
+diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
+index 3fdb521..b486175 100644
+--- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
++++ b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
+@@ -1650,11 +1650,14 @@
+     drag_data_.tab_drag_data_[i].attached_view = views[i];
+   }
+ 
++  auto ref = weak_factory_.GetWeakPtr();
+   ResetSelection(attached_context_->GetTabStripModel());
++  CHECK(ref);
+ 
+   // This should be called after ResetSelection() in order to generate
+   // bounds correctly. http://crbug.com/40573140
+   OnContextStartedDragging(views);
++  CHECK(ref);
+ 
+   // Make sure the window has capture. This is important so that if activation
+   // changes the drag isn't prematurely canceled.
+@@ -3415,12 +3418,15 @@
+ void TabDragController::UpdateDragTarget(TabDragTarget* new_target,
+                                          const gfx::Point& point_in_screen) {
+   if (current_drag_target_ != new_target) {
++    auto ref = weak_factory_.GetWeakPtr();
+     if (current_drag_target_) {
+       current_drag_target_->OnTabDragExited(point_in_screen);
++      CHECK(ref);
+     }
+     current_drag_target_ = new_target;
+     if (current_drag_target_) {
+       current_drag_target_->OnTabDragEntered();
++      CHECK(ref);
+       drag_target_destroyed_subscription_ =
+           current_drag_target_->RegisterWillDestroyCallback(base::BindOnce(
+               &TabDragController::ResetDragTarget, base::Unretained(this)));
 diff --git a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc b/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
 index 9ee7a8b9..a76fe415 100644
 --- a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
@@ -3756,6 +3793,31 @@ index 48c57ca..846fffa 100644
      // Exposed to deal with IPC message handlers which need to stop iteration
      // early.
      const base::ObserverList<
+diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
+index cca6a287..1a39200 100644
+--- a/content/browser/web_contents/web_contents_view_aura.cc
++++ b/content/browser/web_contents/web_contents_view_aura.cc
+@@ -950,11 +950,16 @@
+ 
+ gfx::NativeWindow WebContentsViewAura::GetTopLevelNativeWindow() const {
+   gfx::NativeWindow window = window_->GetToplevelWindow();
+-  if (window)
++  if (window && window != window_.get()) {
+     return window;
+-  if (delegate_)
+-    return delegate_->GetNativeWindow();
+-  return nullptr;
++  }
++
++  if (delegate_) {
++    if (gfx::NativeWindow delegate_window = delegate_->GetNativeWindow()) {
++      return delegate_window;
++    }
++  }
++  return window;
+ }
+ 
+ gfx::Rect WebContentsViewAura::GetContainerBounds() const {
 diff --git a/content/browser/worker_host/shared_worker_service_impl.cc b/content/browser/worker_host/shared_worker_service_impl.cc
 index a12aab6..e54f1e6 100644
 --- a/content/browser/worker_host/shared_worker_service_impl.cc
@@ -4043,6 +4105,223 @@ index 26230e2f..6023dfc 100644
 -  uint32 value;
 +  uint64 value;
  };
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index f36114d9..2e5b2cb 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -79,6 +79,7 @@
+ #include "third_party/blink/renderer/core/css/style_sheet_collection.h"
+ #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
+ #include "third_party/blink/renderer/core/css/vision_deficiency.h"
++#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/document_lifecycle.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+@@ -1135,6 +1136,7 @@
+   style_invalidation_root_.Clear();
+   style_recalc_root_.Clear();
+   layout_tree_rebuild_root_.Clear();
++  flat_tree_moved_nodes_.clear();
+   if (font_selector_) {
+     font_selector_->GetFontFaceCache()->ClearAll();
+   }
+@@ -4521,6 +4523,9 @@
+   if (IsRootOrSibling(style_invalidation_root_.GetRootNode(), node)) {
+     return AncestorAnalysis::kStyleRoot;
+   }
++  if (flat_tree_moved_nodes_.Contains(const_cast<Node*>(&node))) {
++    return AncestorAnalysis::kStyleRoot;
++  }
+   if (auto* element = DynamicTo<Element>(node)) {
+     if (ComputedStyle::IsInterleavingRoot(element->GetComputedStyle())) {
+       return AncestorAnalysis::kInterleavingRoot;
+@@ -4995,9 +5000,52 @@
+   visitor->Trace(random_base_value_cache_);
+   visitor->Trace(element_keeps_random_caching_key_alive_);
+   visitor->Trace(navigation_locations_);
++  visitor->Trace(flat_tree_moved_nodes_);
+   FontSelectorClient::Trace(visitor);
+ }
+ 
++void StyleEngine::DetachDisplayLockedFlatTreeMovedNodesIfNeeded() {
++  if (flat_tree_moved_nodes_.empty()) {
++    return;
++  }
++  HeapHashSet<WeakMember<Node>> moved_nodes;
++  moved_nodes.swap(flat_tree_moved_nodes_);
++  if (GetDocument().GetDisplayLockDocumentState().LockedDisplayLockCount() ==
++      0) {
++    return;
++  }
++  for (Node* node : moved_nodes) {
++    if (!node || !node->isConnected()) {
++      continue;
++    }
++    const ComputedStyle* style =
++        node->IsElementNode() ? To<Element>(node)->GetComputedStyle() : nullptr;
++    if (!node->IsDirtyForStyleRecalc() && !node->ChildNeedsStyleRecalc() &&
++        !style && !node->GetLayoutObject()) {
++      continue;
++    }
++    if (DisplayLockUtilities::LockedAncestorPreventingStyle(*node)) {
++      {
++        DetachLayoutTreeScope detach_scope(*this);
++        node->DetachLayoutTree();
++        if (Node* root_node = style_recalc_root_.GetRootNode();
++            root_node && !root_node->IsDocumentNode() &&
++            !root_node->IsDirtyForStyleRecalc() &&
++            !root_node->ChildNeedsStyleRecalc()) {
++          style_recalc_root_.Clear();
++          if (Element* document_element = GetDocument().documentElement();
++              document_element && (document_element->IsDirtyForStyleRecalc() ||
++                                   document_element->ChildNeedsStyleRecalc())) {
++            style_recalc_root_.Update(nullptr, &GetDocument());
++          }
++        }
++      }
++      node->SetStyleChangeOnInsertion();
++      node->SetForceReattachLayoutTree();
++    }
++  }
++}
++
+ namespace {
+ 
+ inline bool MayHaveFlatTreeChildren(const Element& element) {
+diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
+index 41d86ad..4607a5a 100644
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -605,6 +605,11 @@
+   void FlatTreePositionChanged(Node& node) {
+     style_recalc_root_.FlatTreePositionChanged(node);
+   }
++  void AddFlatTreeMovedNode(Node& node) {
++    flat_tree_moved_nodes_.insert(&node);
++  }
++  bool HasFlatTreeMovedNodes() const { return !flat_tree_moved_nodes_.empty(); }
++  void DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
+   void PseudoElementRemoved(Element& originating_element) {
+     layout_tree_rebuild_root_.SubtreeModified(originating_element);
+   }
+@@ -1336,6 +1341,11 @@
+ 
+   // URLPattern entries defined by @location rules.
+   HeapHashMap<AtomicString, Member<URLPattern>> navigation_locations_;
++
++  // Nodes whose flat-tree parent changed while retaining style or layout state.
++  // Drained in DetachDisplayLockedFlatTreeMovedNodesIfNeeded() once slot
++  // assignments are clean.
++  HeapHashSet<WeakMember<Node>> flat_tree_moved_nodes_;
+ };
+ 
+ void PossiblyScheduleNthPseudoInvalidations(Node& node);
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 4be41b3..5776388 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -2511,6 +2511,9 @@
+   if (style_engine_->NeedsStyleRecalc()) {
+     return StyleAndLayoutTreeUpdate::kAnalyzed;
+   }
++  if (style_engine_->HasFlatTreeMovedNodes()) {
++    return StyleAndLayoutTreeUpdate::kAnalyzed;
++  }
+   if (style_engine_->NeedsStyleInvalidation()) {
+     return StyleAndLayoutTreeUpdate::kAnalyzed;
+   }
+@@ -2834,6 +2837,8 @@
+ 
+   UpdateOverscrollCommandTargets();
+ 
++  style_engine.DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
++
+   style_engine.UpdateActiveStyle();
+   style_engine.UpdateCounterStyles();
+   style_engine.InvalidatePositionTryStyles();
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 82bf537..2feaec9 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -5226,6 +5226,7 @@
+     // subtree is no longer skipped.
+     if (child->GetForceReattachLayoutTree()) {
+       child->DetachLayoutTree();
++      child->SetStyleChangeOnInsertion();
+       child->SetForceReattachLayoutTree();
+     } else if (child->ChildNeedsStyleRecalc()) {
+       if (auto* child_element = DynamicTo<Element>(child)) {
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index 8290949..ef74da8 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -3946,12 +3946,14 @@
+   }
+   const ComputedStyle* style =
+       IsElementNode() ? To<Element>(this)->GetComputedStyle() : nullptr;
++  const bool had_style_or_layout = IsDirtyForStyleRecalc() ||
++                                   ChildNeedsStyleRecalc() || style ||
++                                   GetLayoutObject();
+   if (ShouldSkipMarkingStyleDirty()) {
+     // If we should not mark the node dirty in the new flat tree position,
+     // detach to make sure all computes styles, layout objects, and dirty
+     // flags are cleared.
+-    if (IsDirtyForStyleRecalc() || ChildNeedsStyleRecalc() || style ||
+-        GetLayoutObject()) {
++    if (had_style_or_layout) {
+       StyleEngine& engine = GetDocument().GetStyleEngine();
+       StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+       DetachLayoutTree();
+@@ -3984,6 +3986,10 @@
+     // We also need to force a layout tree re-attach since the layout tree
+     // parent box may have changed.
+     SetForceReattachLayoutTree();
++    if (had_style_or_layout) {
++      GetDocument().GetStyleEngine().AddFlatTreeMovedNode(*this);
++      GetDocument().ScheduleLayoutTreeUpdateIfNeeded();
++    }
+   }
+   if (auto* element = DynamicTo<Element>(this)) {
+     bool is_in_canvas_subtree = false;
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment.cc b/third_party/blink/renderer/core/dom/slot_assignment.cc
+index 461acee..b08621d 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment.cc
++++ b/third_party/blink/renderer/core/dom/slot_assignment.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/auto_reset.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
++#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/flat_tree_traversal_forbidden_scope.h"
+@@ -346,22 +347,15 @@
+     // Defense in depth: script is not supposed to run here, but
+     // DidRecalcAssignedNodes() still can (crbug.com/574469802) and add or
+     // remove slots. Iterate over a copy and skip slots that left this root.
++    const bool has_display_locks = owner_->GetDocument()
++                                       .GetDisplayLockDocumentState()
++                                       .LockedDisplayLockCount() > 0;
+     const HeapVector<Member<HTMLSlotElement>> slots = Slots();
+     for (auto& slot : slots) {
+       if (slot->ContainingShadowRoot() != owner_) {
+         continue;
+       }
+-      // TODO(crbug.com/1208573): Consider if we really need to be using
+-      // IsInLockedSubtreeCrossingFrames, or if
+-      // LockedInclusiveAncestorPreventingStyleWithinTreeScope is good enough
+-      // as-is.
+-      //
+-      // If we have an ancestor that blocks style recalc, we should let
+-      // DidRecalcAssignNodes know this, since we may need to do work that
+-      // would otherwise be done in layout tree building.
+-      slot->DidRecalcAssignedNodes(
+-          !!DisplayLockUtilities::
+-               LockedInclusiveAncestorPreventingStyleWithinTreeScope(*slot));
++      slot->DidRecalcAssignedNodes(has_display_locks);
+     }
+   }
+ 
 diff --git a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
 index b49336b0..0c79e8c 100644
 --- a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
@@ -4141,6 +4420,67 @@ index 6317af7..1ea366c 100644
 +        ScriptValue(isolate, parsed));
    }
  };
+ 
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
+index 688b381..1166316 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.cc
++++ b/third_party/blink/renderer/core/html/html_slot_element.cc
+@@ -330,22 +330,19 @@
+   }
+ }
+ 
+-void HTMLSlotElement::DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded() {
+-  // If the assigned node is now under a display locked subtree and its layout
+-  // is in 'forced reattach' mode, it means that this node potentially changed
+-  // slots into a display locked subtree. We would normally update its layout
++void HTMLSlotElement::MarkAssignedNodesForDisplayLockDetachCheck() {
++  // If an assigned node is now under a display locked subtree and its layout is
++  // in 'forced reattach' mode, it means that this node potentially changed
++  // slots into a display locked subtree.  We would normally update its layout
+   // tree during a layout tree update phase, but that is skipped in display
+   // locked subtrees. In order to avoid a corrupt layout tree as a result, we
+-  // detach the node's layout tree.
++  // need to detach the node's layout tree.  We don't know authoritatively
++  // whether this slot is in a display-locked subtree until style recalc, so we
++  // register the assigned nodes to be reexamined at that time.
+   StyleEngine& style_engine = GetDocument().GetStyleEngine();
+-  StyleEngine::DetachLayoutTreeScope detach_scope(style_engine);
+-  const HeapVector<Member<Node>> assigned_nodes = assigned_nodes_;
+-  for (auto& current : assigned_nodes) {
++  for (auto& current : assigned_nodes_) {
+     if (current->GetForceReattachLayoutTree()) {
+-      current->DetachLayoutTree();
+-      // Restore the force-reattach state for when it's no longer display
+-      // locked.
+-      current->SetForceReattachLayoutTree();
++      style_engine.AddFlatTreeMovedNode(*current);
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.h b/third_party/blink/renderer/core/html/html_slot_element.h
+index dc67a64c..ecf13b8 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.h
++++ b/third_party/blink/renderer/core/html/html_slot_element.h
+@@ -85,8 +85,9 @@
+   void DidRecalcAssignedNodes(bool display_locked_subtree) {
+     UpdateFlatTreeNodeDataForAssignedNodes();
+     RecalcFlatTreeChildren();
+-    if (display_locked_subtree)
+-      DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded();
++    if (display_locked_subtree) {
++      MarkAssignedNodesForDisplayLockDetachCheck();
++    }
+   }
+ 
+   void AttachLayoutTreeForSlotChildren(AttachContext&);
+@@ -170,7 +171,7 @@
+   void RecalcFlatTreeChildren();
+   void UpdateFlatTreeNodeDataForAssignedNodes();
+   void ClearAssignedNodesAndFlatTreeChildren();
+-  void DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded();
++  void MarkAssignedNodesForDisplayLockDetachCheck();
+ 
+   void UpdateDirAutoAncestorsForSupportsAssignmentChange();
  
 diff --git a/third_party/blink/renderer/core/html/parser/fragment_parser.cc b/third_party/blink/renderer/core/html/parser/fragment_parser.cc
 index e388e642..aeb3fcf 100644
