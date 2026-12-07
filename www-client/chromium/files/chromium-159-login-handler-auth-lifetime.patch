@@ -1,0 +1,553 @@
+Carried fix for restricted crbug 591012090 "Guard LoginHandler lifetime
+during auth notification and teardown": LoginHandler::SetAuth() and
+CancelAuth() notify sibling handlers and close their dialog before running
+auth_required_callback_; when notifying another handler triggers synchronous
+navigation or WebContents changes (e.g. PopunderPreventer activating a
+discarded popup, LoginTabHelper resetting its handler), the active
+LoginHandler and its WebContents can be destroyed while still on the stack
+(use-after-free, browser process, reachable from HTTP auth prompts). They
+now check a weak pointer after each notification and CloseContents() and
+return early if destroyed.
+
+From main b6d6d1af5b25169ec996465ca3652845a3a86da6, merged to 160 as
+2c142f3e3129 (refs/branch-heads/8195@{#758}). This is 159's pending
+cherry-pick (Gerrit change 8912929), the same lines as 160's. Without its
+tests (keeping the test targets' BUILD.gn deps, which apply); applies to
+159's files at 8154@{#2641} cleanly. Drop this patch once 159's branch has
+the fix.
+
+diff --git a/chrome/browser/ui/android/login_handler_android.cc b/chrome/browser/ui/android/login_handler_android.cc
+index 734f625..890bb50 100644
+--- a/chrome/browser/ui/android/login_handler_android.cc
++++ b/chrome/browser/ui/android/login_handler_android.cc
+@@ -38,6 +38,10 @@
+                      std::move(auth_required_callback)) {}
+ 
+   ~LoginHandlerAndroid() override {
++    // Unregister and invalidate weak pointers before closing the dialog so
++    // re-entrant callbacks cannot observe this handler while it is being
++    // destroyed.
++    PrepareForDestruction();
+     // LoginHandler cannot call CloseDialog because the subclass will already
+     // have been destructed.
+     CloseDialog();
+diff --git a/chrome/browser/ui/login/BUILD.gn b/chrome/browser/ui/login/BUILD.gn
+index 21fa987..f00e508 100644
+--- a/chrome/browser/ui/login/BUILD.gn
++++ b/chrome/browser/ui/login/BUILD.gn
+@@ -99,6 +99,7 @@
+       "//net:test_support",
+       "//services/network/public/cpp",
+       "//services/network/public/mojom",
++      "//ui/base",
+       "//url",
+     ]
+   }
+@@ -109,6 +110,7 @@
+   sources = [ "login_handler_unittest.cc" ]
+   deps = [
+     ":login",
++    "//base/test:test_support",
+     "//chrome/test:test_support",
+     "//chrome/test/base:chrome_render_view_host_test_harness",
+     "//content/test:test_support",
+diff --git a/chrome/browser/ui/login/login_handler.cc b/chrome/browser/ui/login/login_handler.cc
+index a78de6e..b1d7986 100644
+--- a/chrome/browser/ui/login/login_handler.cc
++++ b/chrome/browser/ui/login/login_handler.cc
+@@ -74,23 +74,13 @@
+ }
+ 
+ LoginHandler::~LoginHandler() {
+-  auto& login_handlers = GetAllLoginHandlers();
+-  for (auto it = login_handlers.begin(); it != login_handlers.end(); ++it) {
+-    if (it->get() == this) {
+-      login_handlers.erase(it);
+-      break;
+-    }
+-  }
++  PrepareForDestruction();
+ 
+   password_manager::HttpAuthManager* http_auth_manager =
+       GetHttpAuthManagerForLogin();
+   if (http_auth_manager) {
+     http_auth_manager->OnPasswordFormDismissed();
+   }
+-
+-  if (!WasAuthHandled()) {
+-    auth_required_callback_.Reset();
+-  }
+ }
+ 
+ // static
+@@ -150,6 +140,11 @@
+     }
+   }
+ 
++  // Release `logger` before notifying other handlers or closing the dialog, as
++  // either may synchronously destroy `web_contents_` and its `LogManager`.
++  logger.reset();
++
++  base::WeakPtr<LoginHandler> weak_this = weak_factory_.GetWeakPtr();
+   content::LoginDelegate::LoginAuthRequiredCallback callback =
+       std::move(auth_required_callback_);
+ 
+@@ -158,25 +153,39 @@
+   // they were created avoids races where remaining dialogs in the same tab may
+   // be briefly displayed to the user before they are removed.
+   if (web_contents_) {
+-    NotifyAuthSupplied(username, password);
++    NotifyAuthSupplied(credentials.username(), credentials.password());
++    if (!weak_this) {
++      return;
++    }
+   }
+   CloseContents();
++  if (!weak_this) {
++    return;
++  }
+   std::move(callback).Run(std::move(credentials));
+ }
+ 
+ void LoginHandler::CancelAuth(bool notify_others) {
++  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+   if (WasAuthHandled()) {
+     return;
+   }
+ 
++  base::WeakPtr<LoginHandler> weak_this = weak_factory_.GetWeakPtr();
+   content::LoginDelegate::LoginAuthRequiredCallback callback =
+       std::move(auth_required_callback_);
+ 
+   if (notify_others) {
+     NotifyAuthCancelled();
++    if (!weak_this) {
++      return;
++    }
+   }
+ 
+   CloseContents();
++  if (!weak_this) {
++    return;
++  }
+   std::move(callback).Run(std::nullopt);
+ }
+ 
+@@ -199,54 +208,101 @@
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+   CHECK(WasAuthHandled(), base::NotFatalUntil::M162);
+ 
+-  // Intentionally make a copy to avoid issues with iterator invalidation.
+-  LoginHandlerVector vec = GetAllLoginHandlers();
+-  for (auto& weak_login_handler : vec) {
+-    if (weak_login_handler && weak_login_handler.get() != this) {
+-      weak_login_handler->OtherHandlerFinished(/*supplied=*/true, this,
+-                                               username, password);
+-    }
+-  }
++  NotifyOtherHandlers(/*supplied=*/true, weak_factory_.GetWeakPtr(),
++                      web_contents_, auth_info_, username, password);
+ }
+ 
+ void LoginHandler::NotifyAuthCancelled() {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+   CHECK(WasAuthHandled(), base::NotFatalUntil::M162);
+ 
++  NotifyOtherHandlers(/*supplied=*/false, weak_factory_.GetWeakPtr(),
++                      web_contents_, auth_info_, /*username=*/{},
++                      /*password=*/{});
++}
++
++void LoginHandler::PrepareForDestruction() {
++  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
++  std::erase_if(GetAllLoginHandlers(),
++                [this](const base::WeakPtr<LoginHandler>& handler) {
++                  return !handler || handler.get() == this;
++                });
++  weak_factory_.InvalidateWeakPtrs();
++  auth_required_callback_.Reset();
++}
++
++// static
++void LoginHandler::NotifyOtherHandlers(
++    bool supplied,
++    base::WeakPtr<LoginHandler> source_handler,
++    base::WeakPtr<content::WebContents> source_web_contents,
++    const net::AuthChallengeInfo& source_auth_info,
++    std::u16string_view username,
++    std::u16string_view password) {
++  if (!source_web_contents) {
++    return;
++  }
++  const LoginHandlerVector& all_handlers = GetAllLoginHandlers();
++  if (all_handlers.empty() ||
++      (all_handlers.size() == 1 &&
++       all_handlers.front().get() == source_handler.get())) {
++    return;
++  }
++
++  content::RenderFrameHost* source_main_frame =
++      source_web_contents->GetPrimaryMainFrame();
++  content::StoragePartition* source_partition =
++      source_main_frame ? source_main_frame->GetStoragePartition() : nullptr;
++  if (!source_partition) {
++    return;
++  }
++  content::BrowserContext* source_browser_context =
++      source_web_contents->GetBrowserContext();
++
++  // Snapshot source metadata, credentials, and the handler list onto the stack
++  // before notifying peers, since peer teardown may synchronously destroy
++  // `source_handler`, `source_web_contents`, or the view backing `username` and
++  // `password`. Keep notifying the remaining handlers even if that happens, so
++  // that matching prompts in other tabs are not left open.
++  // `source_browser_context` and `source_partition` are only compared by
++  // identity in OtherHandlerFinished() and are never dereferenced.
++  const net::AuthChallengeInfo auth_info_copy = source_auth_info;
++  const std::u16string username_copy(username);
++  const std::u16string password_copy(password);
+   // Intentionally make a copy to avoid issues with iterator invalidation.
+-  LoginHandlerVector vec = GetAllLoginHandlers();
++  LoginHandlerVector vec = all_handlers;
+   for (auto& weak_login_handler : vec) {
+-    if (weak_login_handler && weak_login_handler.get() != this) {
+-      weak_login_handler->OtherHandlerFinished(/*supplied=*/false, this,
+-                                               /*username=*/{},
+-                                               /*password=*/{});
++    if (weak_login_handler &&
++        weak_login_handler.get() != source_handler.get()) {
++      weak_login_handler->OtherHandlerFinished(supplied, source_browser_context,
++                                               source_partition, auth_info_copy,
++                                               username_copy, password_copy);
+     }
+   }
+ }
+ 
+-void LoginHandler::OtherHandlerFinished(bool supplied,
+-                                        LoginHandler* other_handler,
+-                                        std::u16string_view username,
+-                                        std::u16string_view password) {
++void LoginHandler::OtherHandlerFinished(
++    bool supplied,
++    content::BrowserContext* source_browser_context,
++    content::StoragePartition* source_partition,
++    const net::AuthChallengeInfo& source_auth_info,
++    std::u16string_view username,
++    std::u16string_view password) {
+   // Break out early if we aren't interested in the notification.
+-  if (!web_contents_ || WasAuthHandled()) {
++  if (!web_contents_ || !source_browser_context || !source_partition ||
++      WasAuthHandled()) {
+     return;
+   }
+ 
+   // Only listen to notifications within a single BrowserContext.
+-  if (other_handler->web_contents() &&
+-      other_handler->web_contents()->GetBrowserContext() !=
+-          web_contents_->GetBrowserContext()) {
++  if (source_browser_context != web_contents_->GetBrowserContext()) {
+     return;
+   }
+ 
+-  // We should never dispatch to self.
+-  CHECK(other_handler != this, base::NotFatalUntil::M162);
+-
+   // Only handle notification for the identical auth info. When comparing
+   // AuthChallengeInfos, ignore path because the same credentials can be used
+   // for different paths.
+-  if (!auth_info().MatchesExceptPath(other_handler->auth_info())) {
++  if (!auth_info().MatchesExceptPath(source_auth_info)) {
+     return;
+   }
+ 
+@@ -254,19 +310,14 @@
+   // TODO(crbug.com/40202416): Getting the StoragePartition from the WebContents
+   // is fine for now, but we'll need to plumb frame information to LoginHandler
+   // as part of removing the multi-WebContents architecture.
+-  content::StoragePartition* source_partition =
+-      other_handler->web_contents() ? other_handler->web_contents()
+-                                          ->GetPrimaryMainFrame()
+-                                          ->GetStoragePartition()
+-                                    : nullptr;
++  content::RenderFrameHost* main_frame = web_contents_->GetPrimaryMainFrame();
+   content::StoragePartition* partition =
+-      web_contents()->GetPrimaryMainFrame()->GetStoragePartition();
+-  if (!source_partition || source_partition != partition) {
++      main_frame ? main_frame->GetStoragePartition() : nullptr;
++  if (source_partition != partition) {
+     return;
+   }
+ 
+-  // Set or cancel the auth in this handler. Defer an event loop iteration to
+-  // avoid potential reentrancy issues.
++  // Set or cancel the auth in this handler.
+   if (supplied) {
+     SetAuth(username, password);
+   } else {
+diff --git a/chrome/browser/ui/login/login_handler.h b/chrome/browser/ui/login/login_handler.h
+index a34687bf..5e4e4bf 100644
+--- a/chrome/browser/ui/login/login_handler.h
++++ b/chrome/browser/ui/login/login_handler.h
+@@ -27,6 +27,11 @@
+ 
+ class GURL;
+ 
++namespace content {
++class BrowserContext;
++class StoragePartition;
++}  // namespace content
++
+ // This is the base implementation for the OS-specific classes that prompt for
+ // authentication information.
+ class LoginHandler : public content::LoginDelegate {
+@@ -64,12 +69,12 @@
+   static std::vector<LoginHandler*> GetAllLoginHandlersForTest();
+ 
+   // Resend the request with authentication credentials.
+-  // This function can be called from either thread.
++  // Must be called on the UI thread.
+   void SetAuth(std::u16string_view username, std::u16string_view password);
+ 
+   // Display the error page without asking for credentials again. Setting
+   // `notify_others` to `true` will close all other login handlers as well.
+-  // This function can be called from either thread.
++  // Must be called on the UI thread.
+   void CancelAuth(bool notify_others);
+ 
+   // Who/where/what asked for the authentication.
+@@ -92,19 +97,27 @@
+                              const std::u16string& explanation,
+                              LoginModelData* login_model_data) = 0;
+ 
+-  // Closes the native dialog.
++  // Closes the native dialog. May synchronously destroy `this`.
+   virtual void CloseDialog() = 0;
+ 
+   // Notify observers that authentication is needed.
+   virtual void NotifyAuthNeeded();
+ 
+-  // Notify observers that authentication is supplied.
++  // Notify observers that authentication is supplied. May synchronously destroy
++  // `this`.
+   virtual void NotifyAuthSupplied(std::u16string_view username,
+                                   std::u16string_view password);
+ 
+-  // Notify observers that authentication is cancelled.
++  // Notify observers that authentication is cancelled. May synchronously
++  // destroy `this`.
+   virtual void NotifyAuthCancelled();
+ 
++  // Unregisters this handler from the global handler list, invalidates weak
++  // pointers, and resets any pending auth callback. Subclasses that close
++  // native UI in their destructors should call this first to avoid re-entrancy
++  // while partially destroyed.
++  void PrepareForDestruction();
++
+   base::WeakPtr<LoginHandler> GetWeakPtr() {
+     return weak_factory_.GetWeakPtr();
+   }
+@@ -113,12 +126,26 @@
+   FRIEND_TEST_ALL_PREFIXES(LoginHandlerTest, DialogStringsAndRealm);
+   FRIEND_TEST_ALL_PREFIXES(LoginHandlerTest, MakeInputForPasswordManager);
+ 
++  // Notifies all other active handlers that a handler finished, snapshotting
++  // source state before iteration so traversal remains safe, and reaches every
++  // remaining handler, if `source_handler` or `source_web_contents` is
++  // synchronously destroyed.
++  static void NotifyOtherHandlers(
++      bool supplied,
++      base::WeakPtr<LoginHandler> source_handler,
++      base::WeakPtr<content::WebContents> source_web_contents,
++      const net::AuthChallengeInfo& source_auth_info,
++      std::u16string_view username,
++      std::u16string_view password);
++
+   // When any handler finishes, called on every other handler. |username| and
+   // |password| are only valid if |supplied| is true. If |supplied| is false
+   // then the handler was cancelled. This gives |this| handler the opportunity
+   // to dismiss itself if it was waiting for the same authentication.
+   void OtherHandlerFinished(bool supplied,
+-                            LoginHandler* other_handler,
++                            content::BrowserContext* source_browser_context,
++                            content::StoragePartition* source_partition,
++                            const net::AuthChallengeInfo& source_auth_info,
+                             std::u16string_view username,
+                             std::u16string_view password);
+ 
+diff --git a/chrome/browser/ui/login/login_tab_helper.cc b/chrome/browser/ui/login/login_tab_helper.cc
+index ee8c0418..0965b7f 100644
+--- a/chrome/browser/ui/login/login_tab_helper.cc
++++ b/chrome/browser/ui/login/login_tab_helper.cc
+@@ -115,23 +115,27 @@
+   challenge_ = navigation_handle->GetAuthChallengeInfo().value();
+   network_anonymization_key_ =
+       navigation_handle->GetIsolationInfo().network_anonymization_key();
++  const GURL url = navigation_handle->GetURL();
++
++  base::WeakPtr<LoginTabHelper> weak_this = weak_ptr_factory_.GetWeakPtr();
++  login_handler_.reset();
++  if (!weak_this) {
++    return;
++  }
+ 
+   login_handler_ = CreateLoginHandler(
+-      navigation_handle->GetAuthChallengeInfo().value(),
+-      navigation_handle->GetWebContents(),
+-      base::BindOnce(
+-          &LoginTabHelper::HandleCredentials,
+-          // Since the LoginTabHelper owns the |login_handler_| that calls this
+-          // callback, it's safe to use base::Unretained here; the
+-          // |login_handler_| cannot outlive its owning LoginTabHelper.
+-          base::Unretained(this)));
+-  login_handler_->ShowLoginPrompt(navigation_handle->GetURL());
++      challenge_, web_contents(),
++      base::BindOnce(&LoginTabHelper::HandleCredentials, weak_this));
++  login_handler_->ShowLoginPrompt(url);
++  if (!weak_this) {
++    return;
++  }
+ 
+   // If the challenge comes from a proxy, the URL should be hidden in the
+   // omnibox to avoid origin confusion. Call DidChangeVisibleSecurityState() to
+   // trigger the omnibox to update, picking up the result of ShouldDisplayURL().
+   if (challenge_.is_proxy) {
+-    navigation_handle->GetWebContents()->DidChangeVisibleSecurityState();
++    web_contents()->DidChangeVisibleSecurityState();
+   }
+ }
+ 
+@@ -226,7 +230,11 @@
+ 
+ void LoginTabHelper::HandleCredentials(
+     const std::optional<net::AuthCredentials>& credentials) {
++  base::WeakPtr<LoginTabHelper> weak_this = weak_ptr_factory_.GetWeakPtr();
+   login_handler_.reset();
++  if (!weak_this) {
++    return;
++  }
+ 
+   if (credentials.has_value()) {
+     content::StoragePartition* storage_partition =
+diff --git a/chrome/browser/ui/views/login_handler_views.cc b/chrome/browser/ui/views/login_handler_views.cc
+index f3becfac..7a372a0 100644
+--- a/chrome/browser/ui/views/login_handler_views.cc
++++ b/chrome/browser/ui/views/login_handler_views.cc
+@@ -2,9 +2,12 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <memory>
+ #include <string>
++#include <utility>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/ui/blocked_content/popunder_preventer.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+@@ -28,7 +31,7 @@
+ 
+ // This class prompts the user for credentials and returns the result to
+ // `auth_required_callback`.
+-class LoginHandlerViews : public LoginHandler {
++class LoginHandlerViews final : public LoginHandler {
+  public:
+   LoginHandlerViews(
+       const net::AuthChallengeInfo& auth_info,
+@@ -66,13 +69,13 @@
+   // one of these methods is called, whichever comes first, each object must
+   // release pointers to the other.
+   LoginHandlerViewsDialog(LoginHandlerViews* handler,
+-                          content::WebContents* web_contents,
+                           const std::u16string& authority,
+                           const std::u16string& explanation,
+                           LoginHandler::LoginModelData* login_model_data);
+   LoginHandlerViewsDialog(const LoginHandlerViewsDialog&) = delete;
+   LoginHandlerViewsDialog& operator=(const LoginHandlerViewsDialog&) = delete;
+ 
++  void Show(content::WebContents* web_contents);
+   void CloseDialog();
+ 
+   // views::DialogDelegate:
+@@ -103,6 +106,10 @@
+       popunder_preventer_(std::make_unique<PopunderPreventer>(web_contents)) {}
+ 
+ LoginHandlerViews::~LoginHandlerViews() {
++  // Unregister and invalidate weak pointers before closing the dialog so
++  // re-entrant callbacks cannot observe this handler while it is being
++  // destroyed.
++  PrepareForDestruction();
+   // LoginHandler cannot call CloseDialog because the subclass will already have
+   // been destructed.
+   CloseDialog();
+@@ -127,25 +134,30 @@
+   if (!manager || !manager->delegate()) {
+     return false;
+   }
+-  dialog_ = new LoginHandlerViewsDialog(this, web_contents(), authority,
+-                                        explanation, login_model_data);
+-  return true;
++  base::WeakPtr<LoginHandler> weak_this = GetWeakPtr();
++  dialog_ = new LoginHandlerViewsDialog(this, authority, explanation,
++                                        login_model_data);
++  dialog_->Show(web_contents());
++  return weak_this && dialog_ != nullptr;
+ }
+ 
+ void LoginHandlerViews::CloseDialog() {
++  // Detach members before closing the dialog or destroying
++  // `popunder_preventer_`, as either may synchronously re-enter or destroy
++  // `this`. Moving `popunder_preventer_` first preserves teardown order (close
++  // dialog before restoring any popunder).
++  std::unique_ptr<PopunderPreventer> popunder_preventer =
++      std::move(popunder_preventer_);
+   // The hosting widget may have been freed.
+-  if (dialog_) {
+-    dialog_->CloseDialog();
+-    dialog_ = nullptr;
++  if (LoginHandlerViewsDialog* dialog = std::exchange(dialog_, nullptr)) {
++    dialog->CloseDialog();
+   }
+-  popunder_preventer_ = nullptr;
+ }
+ 
+ }  // namespace
+ 
+ LoginHandlerViewsDialog::LoginHandlerViewsDialog(
+     LoginHandlerViews* handler,
+-    content::WebContents* web_contents,
+     const std::u16string& authority,
+     const std::u16string& explanation,
+     LoginHandler::LoginModelData* login_model_data)
+@@ -177,14 +189,28 @@
+   // browser window, so the view may be destroyed after the password manager.
+   // The view listens for model destruction and unobserves accordingly.
+   login_view_ = new LoginView(authority, explanation, login_model_data);
+-  widget_ = constrained_window::ShowWebModalDialogViews(this, web_contents);
++}
++
++void LoginHandlerViewsDialog::Show(content::WebContents* web_contents) {
++  views::Widget* widget =
++      constrained_window::ShowWebModalDialogViews(this, web_contents);
++  if (!handler_) {
++    // The dialog was closed or the LoginHandler was destroyed while showing.
++    if (!widget->IsClosed()) {
++      widget->Close();
++    }
++    return;
++  }
++  if (!widget->IsClosed()) {
++    widget_ = widget;
++  }
+ }
+ 
+ void LoginHandlerViewsDialog::CloseDialog() {
+   handler_ = nullptr;
+   // The hosting widget may have been freed.
+-  if (widget_) {
+-    widget_->Close();
++  if (views::Widget* widget = std::exchange(widget_, nullptr)) {
++    widget->Close();
+   }
+ }
+ 
