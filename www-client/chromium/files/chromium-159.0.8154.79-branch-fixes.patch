@@ -1,10 +1,10 @@
 Chromium 159.0.8154.79 + the later changes of its release branch, up to
-d12ba1705d2a548c6568956d2acab251c91ac4c9 (refs/branch-heads/8154@{#2658}), for the
+38bfe2440d0f06fb28261fba1e884b1530bfd8ed (refs/branch-heads/8154@{#2660}), for the
 159.0.8154.79 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.79.patch). The newest change it carries is
-8154@{#2658}.
+8154@{#2660}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..d12ba1705d2a and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..38bfe2440d0f and the
 dependencies whose DEPS revision changed: ANGLE be55a7fd498a..a7c669049dfa (under
 third_party/angle/), V8 2e3ba7cdbf81..b9b1968b93c6 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.79
@@ -54,6 +54,8 @@ Commits contributing to it (oldest first):
   b315cbd87b99 [M159] [blink] Widen TaskAttributionId to 64 bits (8154@{#2652})
   99245f91d639 [M159] Ask WebContentsViewDelegate for top level window when detached (8154@{#2656})
   d12ba1705d2a [M159] Postpone layout detach of moved elements until slot assignment is clean (8154@{#2658})
+  6012c1b84b36 [M159] Fix UAF in SafetyTipPageInfoBubbleView::RenderFrameDeleted (8154@{#2659})
+  38bfe2440d0f [M159] [frame] Prevent mutating `LocalFrameView::plugins_` while iterating (8154@{#2660})
 Dependency commits of those rolls that touch kept files:
   a7c669049dfa [M159] Vulkan: Fix VkImage acquire losing contents (ANGLE: src/libANGLE/renderer/vulkan/vk_helpers.cpp)
   ce695f89a8a8 [M159] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
@@ -67,7 +69,7 @@ Dependency commits of those rolls that touch kept files:
   b9b1968b93c6 Version 15.9.128.63 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.79 tree; every patched file is byte-identical to its
-version at d12ba1705d2a (or ANGLE's a7c669049dfa) (or V8's b9b1968b93c6).
+version at 38bfe2440d0f (or ANGLE's a7c669049dfa) (or V8's b9b1968b93c6).
 
 Apply with git apply.
 
@@ -631,6 +633,30 @@ index 0fcd2ad..f18738b 100644
  
        <!-- Delete Uploaded Photo Toasts -->
        <message name="IDS_INDIGO_DELETE_SUCCESS_TOAST_BODY" desc="Text on a toast notification that is shown when the uploaded photo is successfully deleted." translateable="false">
+diff --git a/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc b/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
+index a6efd958..7c703ca 100644
+--- a/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
++++ b/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
+@@ -20,6 +20,7 @@
+ #include "components/security_state/core/security_state.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/common/page_visibility_state.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/metrics/public/cpp/ukm_source_id.h"
+@@ -168,8 +169,9 @@
+     ukm::SourceId navigation_source_id,
+     bool called_from_visibility_check,
+     bool record_ukm_if_tip_not_shown) {
+-  if (web_contents()->GetPrimaryMainFrame()->GetVisibilityState() !=
+-      content::PageVisibilityState::kVisible) {
++  if (!web_contents()->GetPrimaryMainFrame()->IsRenderFrameLive() ||
++      web_contents()->GetPrimaryMainFrame()->GetVisibilityState() !=
++          content::PageVisibilityState::kVisible) {
+     MaybeCallSafetyTipCheckCallback(false);
+     return;
+   }
 diff --git a/chrome/browser/password_manager/remote_actor/BUILD.gn b/chrome/browser/password_manager/remote_actor/BUILD.gn
 index 89f913a7..095a0baf 100644
 --- a/chrome/browser/password_manager/remote_actor/BUILD.gn
@@ -1892,6 +1918,117 @@ index f3becfac..7a372a0 100644
 +    widget->Close();
    }
  }
+ 
+diff --git a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
+index 944a6ba2..c8324b2 100644
+--- a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
++++ b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
+@@ -121,11 +121,10 @@
+   }
+ }
+ 
+-void PageInfoBubbleViewBase::RenderFrameDeleted(
+-    content::RenderFrameHost* render_frame_host) {
+-  if (render_frame_host->IsInPrimaryMainFrame() &&
+-      !web_contents()->IsBeingDestroyed()) {
+-    GetWidget()->Close();
++void PageInfoBubbleViewBase::PrimaryMainFrameRenderProcessGone(
++    base::TerminationStatus status) {
++  if (views::Widget* widget = GetWidget()) {
++    widget->Close();
+   }
+ }
+ 
+@@ -141,6 +140,7 @@
+ }
+ 
+ void PageInfoBubbleViewBase::WebContentsDestroyed() {
++  OnWebContentsDestroyed();
+   if (PageInfoBubbleTracker::GetBubble(web_contents()) == this) {
+     PageInfoBubbleTracker::FromWebContents(web_contents())->SetBubble(nullptr);
+   }
+diff --git a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h
+index eed9e07..9f03ff3 100644
+--- a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h
++++ b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_PAGE_INFO_PAGE_INFO_BUBBLE_VIEW_BASE_H_
+ #define CHROME_BROWSER_UI_VIEWS_PAGE_INFO_PAGE_INFO_BUBBLE_VIEW_BASE_H_
+ 
++#include "base/process/kill.h"
+ #include "components/page_info/page_info_ui.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "ui/base/interaction/element_identifier.h"
+@@ -77,11 +78,16 @@
+   // WebContentsObserver:
+   void WebContentsDestroyed() final;
+ 
++  // Called from WebContentsDestroyed() before the bubble is synchronously
++  // closed. Subclasses may override this to record state prior to closure.
++  virtual void OnWebContentsDestroyed() {}
++
+  private:
+   friend class SafetyTipPageInfoBubbleViewBrowserTest;
+ 
+   // WebContentsObserver:
+-  void RenderFrameDeleted(content::RenderFrameHost* render_frame_host) override;
++  void PrimaryMainFrameRenderProcessGone(
++      base::TerminationStatus status) override;
+   void OnVisibilityChanged(content::Visibility visibility) override;
+   void PrimaryPageChanged(content::Page& page) override;
+ 
+diff --git a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
+index 67fa89c..7986b51 100644
+--- a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
++++ b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
+@@ -176,21 +176,10 @@
+   OpenHelpCenterFromSafetyTip(web_contents());
+ }
+ 
+-void SafetyTipPageInfoBubbleView::RenderFrameDeleted(
+-    content::RenderFrameHost* render_frame_host) {
+-  if (!render_frame_host->IsInPrimaryMainFrame()) {
+-    return;
+-  }
+-
++void SafetyTipPageInfoBubbleView::OnWebContentsDestroyed() {
+   if (action_taken_ == SafetyTipInteraction::kNoAction) {
+     action_taken_ = SafetyTipInteraction::kCloseTab;
+   }
+-
+-  if (!web_contents()->IsBeingDestroyed()) {
+-    // There's no great ClosedReason for this, so we use kUnspecified to signal
+-    // that a more specific action_taken_ may have already been set.
+-    GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
+-  }
+ }
+ 
+ void SafetyTipPageInfoBubbleView::OnVisibilityChanged(
+@@ -199,7 +188,8 @@
+     return;
+   }
+ 
+-  if (action_taken_ == SafetyTipInteraction::kNoAction) {
++  if (action_taken_ == SafetyTipInteraction::kNoAction &&
++      !web_contents()->IsCrashed()) {
+     action_taken_ = SafetyTipInteraction::kSwitchTab;
+   }
+ 
+diff --git a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h
+index 24f89b1e..5f73733 100644
+--- a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h
++++ b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h
+@@ -62,8 +62,10 @@
+ 
+   views::Button* GetLeaveButtonForTesting() { return leave_button_; }
+ 
++  // PageInfoBubbleViewBase:
++  void OnWebContentsDestroyed() override;
++
+   // WebContentsObserver:
+-  void RenderFrameDeleted(content::RenderFrameHost* render_frame_host) override;
+   void OnVisibilityChanged(content::Visibility visibility) override;
+   void PrimaryPageChanged(content::Page& page) override;
  
 diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
 index 3fdb521..b486175 100644
@@ -4421,6 +4558,138 @@ index 6317af7..1ea366c 100644
    }
  };
  
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 3b0fcbae..49ee6cb 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -31,11 +31,13 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/function_ref.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/field_trial_params.h"
++#include "base/numerics/checked_math.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/timer/lap_timer.h"
+ #include "base/trace_event/typed_macros.h"
+@@ -432,6 +434,30 @@
+   visitor->Trace(pending_scroll_marker_selection_updates_);
+ }
+ 
++void LocalFrameView::ForAllPlugins(
++    base::FunctionRef<void(WebPluginContainerImpl&)> function) {
++  if (plugins_.empty()) {
++    return;
++  }
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    base::AutoReset<int> iterating_plugins(
++        &plugins_iteration_count_,
++        base::CheckAdd(plugins_iteration_count_, 1).ValueOrDie());
++    for (const auto& plugin : plugins_) {
++      function(*plugin);
++    }
++    return;
++  }
++  // Kill-switch fallback: iterate a snapshot so mutating `plugins_` does not
++  // invalidate active iterators.
++  HeapVector<Member<WebPluginContainerImpl>, 4> plugins(plugins_);
++  for (const auto& plugin : plugins) {
++    if (plugins_.Contains(plugin)) {
++      function(*plugin);
++    }
++  }
++}
++
+ void LocalFrameView::ForAllChildViewsAndPlugins(
+     base::FunctionRef<void(EmbeddedContentView&)> function) {
+ #if DCHECK_IS_ON()
+@@ -451,9 +477,8 @@
+ #endif
+   }
+ 
+-  for (const auto& plugin : plugins_) {
+-    function(*plugin);
+-  }
++  ForAllPlugins(
++      [&function](WebPluginContainerImpl& plugin) { function(plugin); });
+ }
+ 
+ void LocalFrameView::ForAllChildLocalFrameViews(
+@@ -3698,9 +3723,9 @@
+   // TODO(rendering-core) This currently runs the entire lifecycle on plugin
+   // WebViews. We should have a way to only run these other Documents to the
+   // same lifecycle stage as this frame.
+-  for (const auto& plugin : plugins_) {
+-    plugin->UpdateAllLifecyclePhases();
+-  }
++  ForAllPlugins([](WebPluginContainerImpl& plugin) {
++    plugin.UpdateAllLifecyclePhases();
++  });
+   CheckDoesNotNeedLayout();
+ 
+   // FIXME: Calling layout() shouldn't trigger script execution or have any
+@@ -4353,6 +4378,12 @@
+ }
+ 
+ void LocalFrameView::AddPlugin(WebPluginContainerImpl* plugin) {
++  // Mutating `plugins_` while iterating it (e.g., via lazy slot assignment
++  // recalc detaching a plugin during lifecycle updates) can rehash the set and
++  // invalidate active iterators.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(!plugins_.Contains(plugin));
+   plugins_.insert(plugin);
+   plugin->UpdateRenderThrottlingStatus(IsHiddenForThrottling(),
+@@ -4360,6 +4391,10 @@
+ }
+ 
+ void LocalFrameView::RemovePlugin(WebPluginContainerImpl* plugin) {
++  // See comment in `AddPlugin()`.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(plugins_.Contains(plugin));
+   plugins_.erase(plugin);
+ }
+@@ -5374,10 +5409,10 @@
+   if (was_hidden != IsHiddenForThrottling() ||
+       was_subtree_throttled != IsSubtreeThrottled() ||
+       was_display_locked != IsDisplayLocked()) {
+-    for (const auto& plugin : plugins_) {
+-      plugin->UpdateRenderThrottlingStatus(
++    ForAllPlugins([this](WebPluginContainerImpl& plugin) {
++      plugin.UpdateRenderThrottlingStatus(
+           IsHiddenForThrottling(), IsSubtreeThrottled(), IsDisplayLocked());
+-    }
++    });
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.h b/third_party/blink/renderer/core/frame/local_frame_view.h
+index 8859e129..ec3487f2 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.h
++++ b/third_party/blink/renderer/core/frame/local_frame_view.h
+@@ -1120,6 +1120,7 @@
+   static bool CollectDraggableRegions(LayoutObject&,
+                                       Vector<DraggableRegionValue>&);
+ 
++  void ForAllPlugins(base::FunctionRef<void(WebPluginContainerImpl&)>);
+   void ForAllChildViewsAndPlugins(
+       base::FunctionRef<void(EmbeddedContentView&)>);
+ 
+@@ -1272,6 +1273,7 @@
+ #endif
+ 
+   PluginSet plugins_;
++  int plugins_iteration_count_ = 0;
+   HeapHashSet<Member<Scrollbar>> scrollbars_;
+ 
+   // TODO(bokan): This is unneeded when root-layer-scrolls is turned on.
 diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
 index 688b381..1166316 100644
 --- a/third_party/blink/renderer/core/html/html_slot_element.cc
@@ -6192,10 +6461,24 @@ index 8b851967..6ea454c 100644
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 03e1d6d..8aefcca 100644
+index 03e1d6d..620fdbf7 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5836,6 +5836,11 @@
+@@ -4265,6 +4265,13 @@
+       status: "stable",
+     },
+     {
++      // CHECKs that LocalFrameView::plugins_ is not mutated during iteration.
++      // When disabled, falls back to iterating a snapshot.
++      // https://crbug.com/591965513
++      name: "LocalFrameViewCheckPluginsIteration",
++      status: "stable",
++    },
++    {
+       // Reverse origin trial allowing sites to opt out of Local Network Access
+       // restrictions for WebRTC.
+       name: "LocalNetworkAccessForWebRTCOptOut",
+@@ -5836,6 +5843,11 @@
        status: "stable",
      },
      {
