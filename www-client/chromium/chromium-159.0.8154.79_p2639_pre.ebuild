@@ -224,8 +224,9 @@ KEYWORDS="~amd64 ~arm64"
 # responses in place, shared with cached signed exchanges (crbug 584002294; merged to 160),
 # Turboshaft's instruction selector covering a load it also materialized (crbug 585625637; in V8's
 # 16.0 branch), PermissionManager using a frame destroyed while handling an earlier permission of
-# a multi-permission request (crbug 591244122; merged to 160), and parser-initiated DOM removals
-# skipping RemoveChild()'s pre-removal steps (crbug 593211514; merged to 160).
+# a multi-permission request (crbug 591244122; merged to 160), parser-initiated DOM removals
+# skipping RemoveChild()'s pre-removal steps (crbug 593211514; merged to 160), and
+# LocalFrameView's plugin set changed while being iterated (crbug 591965513; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -260,6 +261,7 @@ CHROMIUM_FIXES=(
 	chromium-159-v8-turboshaft-can-cover-exclusive-use.patch
 	chromium-159-permission-manager-multi-request-lifetime.patch
 	chromium-159-parser-remove-child-shared-steps.patch
+	chromium-159-local-frame-view-plugins-iteration.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
