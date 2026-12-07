@@ -1,10 +1,10 @@
 Chromium 159.0.8154.79 + the later changes of its release branch, up to
-a6632d93780d7d63d47f20ac90b27252a909e63f (refs/branch-heads/8154@{#2615}), for the
+d86e6ee897d89530e9a4534b12ce39d6f8167226 (refs/branch-heads/8154@{#2619}), for the
 159.0.8154.79 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.79.patch). The newest change it carries is
-8154@{#2615}.
+8154@{#2618}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..a6632d93780d and the
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.79..d86e6ee897d8 and the
 dependency whose DEPS revision changed: V8 2e3ba7cdbf81..d4050b93db87 (under v8/), as served
 by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against
 the 159.0.8154.79 tree's files): left out are files not in the release tarball,
@@ -23,6 +23,9 @@ Commits contributing to it (oldest first):
   d5ff281f77e4 [M159] Guard SharedWorkerServiceImpl::ConnectToWorker across AllowSharedWorker() (8154@{#2612})
   f8c885270c0e Roll commits from side projects in M159 (V8 a21fb4b9fc19..d4050b93db87, 8154@{#2614})
   a6632d93780d [M159] Cancel prerender on unexpected or overlapping main-frame navigation (8154@{#2615})
+  b7c044ee697a [M159] ruby: Preserve ruby break token on overflow (8154@{#2616})
+  0932d59b0cf7 [M159] Protect CustomizeButtonsHandler against synchronous destruction when (8154@{#2617})
+  126534cb3888 [M159] Disallow fast-path parser in Range::createContextualFragment (8154@{#2618})
 Dependency commits of those rolls that touch kept files:
   ce695f89a8a8 [M159] [turbofan] Remove unsound ChangeFloat64ToTagged folding (V8: src/compiler/simplified-operator-reducer.cc)
   a21fb4b9fc19 Version 15.9.128.60 (V8: include/v8-version.h)
@@ -31,10 +34,41 @@ Dependency commits of those rolls that touch kept files:
   d4050b93db87 Version 15.9.128.61 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.79 tree; every patched file is byte-identical to its
-version at a6632d93780d (or V8's d4050b93db87).
+version at d86e6ee897d8 (or V8's d4050b93db87).
 
 Apply with git apply.
 
+diff --git a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc b/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
+index 9ee7a8b9..a76fe415 100644
+--- a/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
++++ b/chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.cc
+@@ -114,9 +114,14 @@
+       customize_chrome_side_panel_controller =
+           SetCustomizeChromeEntryChangedCallback();
+   CHECK(customize_chrome_side_panel_controller);
++  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+ 
+   if (!visible) {
+     customize_chrome_side_panel_controller->CloseSidePanel();
++    // Closing the side panel might synchronously destroy `this`.
++    if (!weak_this) {
++      return;
++    }
+     NotifyCustomizeChromeSidePanelVisibilityChanged(false);
+     return;
+   }
+@@ -134,6 +139,11 @@
+   NotifyCustomizeChromeSidePanelVisibilityChanged(true);
+   customize_chrome_side_panel_controller->OpenSidePanel(trigger_enum, section);
+ 
++  // Opening the side panel might synchronously destroy `this`.
++  if (!weak_this) {
++    return;
++  }
++
+   // Record usage for customize chrome promo.
+ #if !BUILDFLAG(IS_ANDROID)
+   if (feature_promo_helper_) {
 diff --git a/chrome/browser/web_applications/proto/web_app_url_pattern.proto b/chrome/browser/web_applications/proto/web_app_url_pattern.proto
 index 92e4799..da946550 100644
 --- a/chrome/browser/web_applications/proto/web_app_url_pattern.proto
@@ -950,6 +984,119 @@ index 6317af7..1ea366c 100644
    }
  };
  
+diff --git a/third_party/blink/renderer/core/html/parser/fragment_parser.cc b/third_party/blink/renderer/core/html/parser/fragment_parser.cc
+index e388e642..aeb3fcf 100644
+--- a/third_party/blink/renderer/core/html/parser/fragment_parser.cc
++++ b/third_party/blink/renderer/core/html/parser/fragment_parser.cc
+@@ -52,6 +52,7 @@
+     ParserContentPolicy parser_content_policy,
+     FragmentParserConfig::ParseDeclarativeShadowRoots parse_declarative_shadows,
+     FragmentParserConfig::ForceHtml force_html,
++    FragmentParserConfig::AllowFastPath allow_fast_path,
+     CustomElementRegistry* registry,
+     ExceptionState& exception_state,
+     StreamingSanitizer* sanitizer) {
+@@ -92,6 +93,7 @@
+     }
+     const bool parsed_fast_path =
+         !sanitizer &&
++        allow_fast_path == FragmentParserConfig::AllowFastPath::kAllow &&
+         TryParsingHTMLFragment(markup, document, *fragment, *context_element,
+                                parser_content_policy, parser_behavior,
+                                &log_tag_stats);
+@@ -273,8 +275,9 @@
+ 
+   DocumentFragment* fragment = ParseHTMLFragmentInternal(
+       markup, config.context_element, content_policy,
+-      config.parse_declarative_shadows, config.force_html, config.registry,
+-      exception_state, streaming_sanitizer);
++      config.parse_declarative_shadows, config.force_html,
++      config.allow_fast_path, config.registry, exception_state,
++      streaming_sanitizer);
+ 
+   if (exception_state.HadException()) {
+     return nullptr;
+@@ -300,6 +303,7 @@
+   DocumentFragment* fragment = blink::ParseHTMLFragment(
+       html,
+       {
++          .allow_fast_path = FragmentParserConfig::AllowFastPath::kDisallow,
+           .interface_name = trusted_types_names::kRange,
+           .property_name = trusted_types_names::kCreateContextualFragment,
+           .context_element = element,
+diff --git a/third_party/blink/renderer/core/html/parser/fragment_parser.h b/third_party/blink/renderer/core/html/parser/fragment_parser.h
+index 765fc64f..3b34fc28 100644
+--- a/third_party/blink/renderer/core/html/parser/fragment_parser.h
++++ b/third_party/blink/renderer/core/html/parser/fragment_parser.h
+@@ -39,6 +39,10 @@
+     kDontForce = 0,
+     kForce = 1,
+   };
++  enum class AllowFastPath {
++    kAllow = 0,
++    kDisallow = 1,
++  };
+ 
+   static FragmentParserConfig ForContainer(ContainerNode* context,
+                                            Sanitizer::Mode mode);
+@@ -47,6 +51,7 @@
+   ParseDeclarativeShadowRoots parse_declarative_shadows =
+       ParseDeclarativeShadowRoots::kDontParse;
+   ForceHtml force_html = ForceHtml::kDontForce;
++  AllowFastPath allow_fast_path = AllowFastPath::kAllow;
+   AtomicString interface_name = g_empty_atom;
+   AtomicString property_name = g_empty_atom;
+   Element* context_element = nullptr;
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.cc b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+index 1450048..43d687b 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+@@ -1007,6 +1007,15 @@
+   if (!results.empty() && results.back().IsRubyColumn()) {
+     ruby_break_token_ = results.back().ruby_column->end_ruby_break_token;
+   }
++#if DCHECK_IS_ON()
++  if (RuntimeEnabledFeatures::RubyHandleOverflowBreakTokenEnabled() &&
++      !results.empty()) {
++    for (wtf_size_t i = 0; i < results.size() - 1; ++i) {
++      DCHECK(!results[i].IsRubyColumn() ||
++             !results[i].ruby_column->end_ruby_break_token);
++    }
++  }
++#endif
+   if (mode_ == LineBreakerMode::kContent) {
+     line_info->SetBreakToken(CreateBreakToken(*line_info));
+   }
+@@ -4290,6 +4299,11 @@
+         const auto& rewound_ruby_column = *item_result->ruby_column;
+         const LineInfo& base_line = rewound_ruby_column.base_line;
+         Rewind(i, line_info);
++        if (RuntimeEnabledFeatures::RubyHandleOverflowBreakTokenEnabled()) {
++          // `Rewind(i)` discards any items after `i`, so an earlier recorded
++          // `break_before` is now stale.
++          break_before = 0;
++        }
+         HandleRuby(line_info, base_line.Width());
+         const LineInfo& new_base_line =
+             line_info->Results().back().ruby_column->base_line;
+@@ -4376,6 +4390,17 @@
+     return;
+   }
+ 
++  // If the loop above broke a ruby column at `i > 0` without shortening it and
++  // found no earlier break opportunity, `current_` points into the middle of
++  // the ruby base. Finish the line here so BreakLine() does not continue from
++  // the middle of the base and drop `end_ruby_break_token` in NextLine().
++  if (RuntimeEnabledFeatures::RubyHandleOverflowBreakTokenEnabled() &&
++      !item_results->empty() && item_results->back().IsRubyColumn() &&
++      item_results->back().ruby_column->end_ruby_break_token) {
++    state_ = LineBreakState::kDone;
++    return;
++  }
++
+   if (CanBreakAfterLast(*item_results)) {
+     state_ = LineBreakState::kTrailing;
+     return;
 diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
 index 1ef6344..2af3021 100644
 --- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
@@ -1915,6 +2062,22 @@ index 8b851967..6ea454c 100644
  };
  
  }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 03e1d6d..8aefcca 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5836,6 +5836,11 @@
+       status: "stable",
+     },
+     {
++      // https://crbug.com/591937782
++      name: "RubyHandleOverflowBreakToken",
++      status: "stable",
++    },
++    {
+       // Prevents PositionLeadingFloats from positioning floats inside ruby
+       // columns, and verifies leading float item indices match in
+       // LineBreaker::HandleFloat. https://crbug.com/589800513
 diff --git a/v8/include/v8-version.h b/v8/include/v8-version.h
 index b573538..d847e74 100644
 --- a/v8/include/v8-version.h
