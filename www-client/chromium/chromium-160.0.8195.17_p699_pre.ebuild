@@ -198,7 +198,7 @@ LICENSE+=" rar? ( unRAR )"
 # (accepted only explicitly, with **) until 160 is the Early Stable.
 SLOT="beta/fixes"
 
-# The 160 branch's changes after the 160.0.8195.17 tag, up to #674 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.17 tag, up to #699 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), the parser's attributes on custom elements (crbug 590071829; merged to 159),
 # FileChooser's re-entrant Mojo disconnect (crbug 589865723; merged to 159), HintsManager
