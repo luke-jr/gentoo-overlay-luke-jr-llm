@@ -192,41 +192,39 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.79 tag, up to #2631 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.79 tag, up to #2638 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
 # 587542721), the composebox query controller's re-entrant destruction (b:590930512),
 # ResponseBodyLoader's buffer handling (crbug 590363717; on main only), V8 Maglev's root-constant
-# checks of constant inputs (crbug 590772715; in V8's 16.0 branch), V8's generic error creation
-# running JS (sandbox, crbug 590962346; in V8's 16.0 branch), Autofill AI's cached encrypted SPII
-# outliving its TTL (crbug 548257908; merged to 160), cc's impl-only animation events re-entering
-# keyframe model iteration (crbug 513791322; merged to 160; with its prerequisite, the paint
-# worklet stale value fix, crbug 581870108), display locks keeping a top-layer descendant's layout
-# objects (crbug 590200886; merged to 160; backported, without 160's moveBefore() part), File
-# System Access grant revocation reading erased grant map entries (crbug 589895021; merged to
-# 160), the Safe Browsing interstitial's controller used after OpenInChrome() (crbug 585390410;
-# merged to 160), the SSL interstitial's controller used after OpenInChrome() (crbug 585390410;
-# merged to 160), WebUI searchbox handlers accepting tab IDs from other profiles (crbugs
-# 566858934, 579564006; merged to 160), WebContentsModalDialogManager re-entered while iterating
-# its dialogs (crbug 590077499; merged to 160), the composebox query controller's destructor
-# allowing observer re-entrancy (b:590930512; merged to 160), WebUI searchbox handlers destroyed
-# by navigating their own tab (b:580286718 and related; merged to 160), the new tab page's
-# application locale reads (crbug 407832571; merged to 160), XRFrameProvider's frame timer
-# outliving the provider (crbug 586643181; merged to 160), grid fragmentation skipping or
-# restarting items (crbugs 591950869, 591885441; merged to 160), the Drive picker's invisible file
-# name characters (crbug 587115071), WebUI omnibox popups attaching to their window in several
-# places (crbug 578985321; merged to 160), popup adoption across profiles (crbug 578985321; merged
-# to 160), background tabs' stale page context eligibility (crbug 590094780; merged to 160), the
-# tab picker's recent tab label (crbug 591951430; merged to 160), the queued OpenUrlAsync()
-# navigations owned by the tab (merged to 160), InputStateModel's duplicated notify and rebuild
-# calls (crbugs 591866023 and 587465818; merged to 160), contextual tasks' tab context lost on
-# title mismatches (crbug 586546098; merged to 160), TurboFan's ReduceJSToObject() widening the
-# receiver type (crbug 592586831; in V8's 16.0 branch), view transitions kept by the old document
-# after SkipTransition() moved their element to another document (crbug 591887568; merged to 160),
-# ORB stripping the headers of blocked responses in place, shared with cached signed exchanges
-# (crbug 584002294; merged to 160), and Turboshaft's instruction selector covering a load it also
-# materialized (crbug 585625637; in V8's 16.0 branch).
+# checks of constant inputs (crbug 590772715; in V8's 16.0 branch), Autofill AI's cached encrypted
+# SPII outliving its TTL (crbug 548257908; merged to 160), cc's impl-only animation events
+# re-entering keyframe model iteration (crbug 513791322; merged to 160; with its prerequisite, the
+# paint worklet stale value fix, crbug 581870108), display locks keeping a top-layer descendant's
+# layout objects (crbug 590200886; merged to 160; backported, without 160's moveBefore() part),
+# File System Access grant revocation reading erased grant map entries (crbug 589895021; merged to
+# 160), WebUI searchbox handlers accepting tab IDs from other profiles (crbugs 566858934,
+# 579564006; merged to 160), WebContentsModalDialogManager re-entered while iterating its dialogs
+# (crbug 590077499; merged to 160), the composebox query controller's destructor allowing observer
+# re-entrancy (b:590930512; merged to 160), WebUI searchbox handlers destroyed by navigating their
+# own tab (b:580286718 and related; merged to 160), the new tab page's application locale reads
+# (crbug 407832571; merged to 160), XRFrameProvider's frame timer outliving the provider (crbug
+# 586643181; merged to 160), grid fragmentation skipping or restarting items (crbugs 591950869,
+# 591885441; merged to 160), the Drive picker's invisible file name characters (crbug 587115071),
+# WebUI omnibox popups attaching to their window in several places (crbug 578985321; merged to
+# 160), popup adoption across profiles (crbug 578985321; merged to 160), background tabs' stale
+# page context eligibility (crbug 590094780; merged to 160), the tab picker's recent tab label
+# (crbug 591951430; merged to 160), the queued OpenUrlAsync() navigations owned by the tab (merged
+# to 160), InputStateModel's duplicated notify and rebuild calls (crbugs 591866023 and 587465818;
+# merged to 160), contextual tasks' tab context lost on title mismatches (crbug 586546098; merged
+# to 160), TurboFan's ReduceJSToObject() widening the receiver type (crbug 592586831; in V8's 16.0
+# branch), view transitions kept by the old document after SkipTransition() moved their element to
+# another document (crbug 591887568; merged to 160), ORB stripping the headers of blocked
+# responses in place, shared with cached signed exchanges (crbug 584002294; merged to 160),
+# Turboshaft's instruction selector covering a load it also materialized (crbug 585625637; in V8's
+# 16.0 branch), and PermissionManager using a frame destroyed while handling an earlier permission
+# of a multi-permission request (crbug 591244122; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -235,14 +233,11 @@ CHROMIUM_FIXES=(
 	chromium-159-composebox-controller-reentrancy.patch
 	chromium-159-response-body-loader-buffer-hardening.patch
 	chromium-159-v8-maglev-root-constant-fold.patch
-	chromium-159-v8-sandbox-generic-error-no-js.patch
 	chromium-159-autofill-ai-encrypted-spii-eviction.patch
 	chromium-159-npw-stale-inactive-effect-value.patch
 	chromium-159-cc-impl-only-event-reentrancy.patch
 	chromium-159-display-lock-top-layer-detach.patch
 	chromium-159-fsa-revoke-grants-by-path.patch
-	chromium-159-safe-browsing-open-in-chrome-lifetime.patch
-	chromium-159-ssl-interstitial-open-in-chrome-lifetime.patch
 	chromium-159-searchbox-tab-ids-same-profile.patch
 	chromium-159-web-modal-dialog-reconcile.patch
 	chromium-159-composebox-controller-dtor-notify.patch
@@ -262,6 +257,7 @@ CHROMIUM_FIXES=(
 	chromium-159-view-transition-owning-document-after-skip.patch
 	chromium-159-orb-blocked-headers-no-in-place-mutation.patch
 	chromium-159-v8-turboshaft-can-cover-exclusive-use.patch
+	chromium-159-permission-manager-multi-request-lifetime.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
