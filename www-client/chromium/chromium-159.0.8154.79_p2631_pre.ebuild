@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.79 tag, up to #2625 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.79 tag, up to #2631 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -225,9 +225,8 @@ KEYWORDS="~amd64 ~arm64"
 # receiver type (crbug 592586831; in V8's 16.0 branch), view transitions kept by the old document
 # after SkipTransition() moved their element to another document (crbug 591887568; merged to 160),
 # ORB stripping the headers of blocked responses in place, shared with cached signed exchanges
-# (crbug 584002294; merged to 160), Turboshaft's instruction selector covering a load it also
-# materialized (crbug 585625637; in V8's 16.0 branch), and the media device ID salt lookup using a
-# RenderFrameHost destroyed by browsing data notifications (crbug 592700902; merged to 160).
+# (crbug 584002294; merged to 160), and Turboshaft's instruction selector covering a load it also
+# materialized (crbug 585625637; in V8's 16.0 branch).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -263,7 +262,6 @@ CHROMIUM_FIXES=(
 	chromium-159-view-transition-owning-document-after-skip.patch
 	chromium-159-orb-blocked-headers-no-in-place-mutation.patch
 	chromium-159-v8-turboshaft-can-cover-exclusive-use.patch
-	chromium-159-media-device-salt-rfh-lifetime.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
