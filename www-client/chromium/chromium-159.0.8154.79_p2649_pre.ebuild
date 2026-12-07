@@ -227,8 +227,10 @@ KEYWORDS="~amd64 ~arm64"
 # 593211514; merged to 160), LocalFrameView's plugin set changed while being iterated (crbug
 # 591965513; merged to 160), TaskAttributionId's 32-bit counter wrapping into reserved hash keys
 # (crbug 592597760; merged to 160), the contextual searchbox using a session destroyed by its own
-# lookup after a tab context fetch (crbug 590484048; merged to 160), and the PDF viewer accepting
-# scripting messages from other origins (crbug 589392173; merged to 160).
+# lookup after a tab context fetch (crbug 590484048; merged to 160), the PDF viewer accepting
+# scripting messages from other origins (crbug 589392173; merged to 160), and the PDF plugin
+# client updating Blink's selection and text input synchronously from plugin callbacks (crbug
+# 585383535; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -266,6 +268,7 @@ CHROMIUM_FIXES=(
 	chromium-159-task-attribution-id-64-bit.patch
 	chromium-159-contextual-searchbox-tab-context-session-swap.patch
 	chromium-159-pdf-scripting-message-sender-origin.patch
+	chromium-159-pdf-plugin-client-defer-blink-updates.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
