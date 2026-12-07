@@ -228,8 +228,9 @@ KEYWORDS="~amd64 ~arm64"
 # skipping RemoveChild()'s pre-removal steps (crbug 593211514; merged to 160), LocalFrameView's
 # plugin set changed while being iterated (crbug 591965513; merged to 160), LoginHandler destroyed
 # while notifying sibling handlers of supplied or cancelled auth (crbug 591012090; merged to 160),
-# and TaskAttributionId's 32-bit counter wrapping into reserved hash keys (crbug 592597760; merged
-# to 160).
+# TaskAttributionId's 32-bit counter wrapping into reserved hash keys (crbug 592597760; merged to
+# 160), and the contextual searchbox using a session destroyed by its own lookup after a tab
+# context fetch (crbug 590484048; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -267,6 +268,7 @@ CHROMIUM_FIXES=(
 	chromium-159-local-frame-view-plugins-iteration.patch
 	chromium-159-login-handler-auth-lifetime.patch
 	chromium-159-task-attribution-id-64-bit.patch
+	chromium-159-contextual-searchbox-tab-context-session-swap.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
