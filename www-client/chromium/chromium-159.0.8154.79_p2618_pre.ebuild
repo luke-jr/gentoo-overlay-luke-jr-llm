@@ -223,8 +223,9 @@ KEYWORDS="~amd64 ~arm64"
 # calls (crbugs 591866023 and 587465818; merged to 160), contextual tasks' tab context lost on
 # title mismatches (crbug 586546098; merged to 160), TurboFan's ReduceJSToObject() widening the
 # receiver type (crbug 592586831; in V8's 16.0 branch), workers torn down while frozen inside a V8
-# interrupt (crbug 575891843; merged to 160), and its follow-up terminating the frozen script
-# right away (crbug 592893701; merged to 160).
+# interrupt (crbug 575891843; merged to 160), its follow-up terminating the frozen script right
+# away (crbug 592893701; merged to 160), and view transitions kept by the old document after
+# SkipTransition() moved their element to another document (crbug 591887568; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -259,6 +260,7 @@ CHROMIUM_FIXES=(
 	chromium-159-v8-js-to-object-type-guard.patch
 	chromium-159-worker-frozen-interrupt-teardown.patch
 	chromium-159-worker-frozen-interrupt-terminate.patch
+	chromium-159-view-transition-owning-document-after-skip.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
