@@ -226,9 +226,10 @@ KEYWORDS="~amd64 ~arm64"
 # 16.0 branch), PermissionManager using a frame destroyed while handling an earlier permission of
 # a multi-permission request (crbug 591244122; merged to 160), parser-initiated DOM removals
 # skipping RemoveChild()'s pre-removal steps (crbug 593211514; merged to 160), LocalFrameView's
-# plugin set changed while being iterated (crbug 591965513; merged to 160), and LoginHandler
-# destroyed while notifying sibling handlers of supplied or cancelled auth (crbug 591012090;
-# merged to 160).
+# plugin set changed while being iterated (crbug 591965513; merged to 160), LoginHandler destroyed
+# while notifying sibling handlers of supplied or cancelled auth (crbug 591012090; merged to 160),
+# and TaskAttributionId's 32-bit counter wrapping into reserved hash keys (crbug 592597760; merged
+# to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -265,6 +266,7 @@ CHROMIUM_FIXES=(
 	chromium-159-parser-remove-child-shared-steps.patch
 	chromium-159-local-frame-view-plugins-iteration.patch
 	chromium-159-login-handler-auth-lifetime.patch
+	chromium-159-task-attribution-id-64-bit.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
