@@ -198,19 +198,17 @@ LICENSE+=" rar? ( unRAR )"
 # (accepted only explicitly, with **) until 160 is the Early Stable.
 SLOT="beta/fixes"
 
-# The 160 branch's changes after the 160.0.8195.17 tag, up to #737 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.17 tag, up to #748 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), FileChooser's re-entrant Mojo disconnect (crbug 589865723; merged to 159), HintsManager
-# callbacks re-entering its callback map (crbug 590513447; merged to 159), prerender activation
-# using a destroyed NavigationRequest (crbug 591378379; merged to 159) and fullscreen elements
-# moved to another document before entering the top layer (crbug 591946354; merged to 159).
+# callbacks re-entering its callback map (crbug 590513447; merged to 159) and prerender activation
+# using a destroyed NavigationRequest (crbug 591378379; merged to 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.17-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-file-chooser-reentrant-disconnect.patch
 	chromium-160-hints-manager-gather-closures.patch
 	chromium-160-prerender-activation-weakptr.patch
-	chromium-160-fullscreen-hide-popovers-after-top-layer.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
