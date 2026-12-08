@@ -1,10 +1,10 @@
 Chromium 159.0.8154.100 + the later changes of its release branch, up to
-bebbd097ca87559720f74d109c687da42c7c9211 (refs/branch-heads/8154@{#2759}), for the
+4687e2657ec8dd07ba1306dfeed70cec89877970 (refs/branch-heads/8154@{#2761}), for the
 159.0.8154.100 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.100.patch). The newest change it carries is
-8154@{#2757}.
+8154@{#2761}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..bebbd097ca87 and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..4687e2657ec8 and
 the dependencies whose DEPS revision changed: Dawn 4a7467e9a2b2..9281163a15e7 (under
 third_party/dawn/), Skia 0cd6a1608149..8dd5129a3385 (under third_party/skia/), V8
 b9b1968b93c6..acc05803fe17 (under v8/), as served by Gitiles, with scripts/chromium-
@@ -46,6 +46,7 @@ Commits contributing to it (oldest first):
   28334ef4b685 Roll commits from side projects in M159 (Dawn 3f639dde0145..9281163a15e7, 8154@{#2747})
   7f5b0ca9d6f3 [M159] Keep FrameNavigationDisabler active across FrameLoader::CommitDocumentLoader() (8154@{#2754})
   4a18864e8a46 Roll commits from side projects in M159 (Skia 0cd6a1608149..8dd5129a3385, 8154@{#2757})
+  4687e2657ec8 [M159] [MimeHandlerView] Clear frame containers on navigation (8154@{#2761})
 Dependency commits of those rolls that touch kept files:
   bca6dcd26423 [M159] [vulkan] Fix Win Intel multi-layer copy hang/crash (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.cpp)
   39a53a3d37bc [M159] [native] Fix off-by-one in oversized copy row thresholds (Dawn: src/dawn/native/BufferTextureCopyOversizedRow.cpp)
@@ -59,7 +60,7 @@ Dependency commits of those rolls that touch kept files:
   acc05803fe17 Version 15.9.128.65 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.100 tree; every patched file is byte-identical to its
-version at bebbd097ca87 (or Dawn's 9281163a15e7) (or Skia's 8dd5129a3385) (or V8's
+version at 4687e2657ec8 (or Dawn's 9281163a15e7) (or Skia's 8dd5129a3385) (or V8's
 acc05803fe17).
 
 Apply with git apply.
@@ -883,6 +884,154 @@ index a1b68f1..e2381068 100644
   public:
    struct SwitchCalibrationData {
      SwitchCalibrationData();
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
+index def9a888..433bbcd 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
+@@ -141,12 +141,15 @@
+ void MimeHandlerViewContainerManager::ReadyToCommitNavigation(
+     blink::WebDocumentLoader* document_loader) {
+   // At this point the <embed> element is not yet attached to the DOM and the
+-  // |post_message_support_|, if any, had been created for a previous page. Note
+-  // that this scenario comes up when a same-process navigation between two PDF
+-  // files happens in the same RenderFrame (e.g., some of
++  // `post_message_support_` and `frame_containers_`, if any, had been created
++  // for a previous page. Note that this scenario comes up when a same-process
++  // navigation reuses the same RenderFrame (e.g., navigating away from an
++  // initial empty document, or between two PDF files in some
+   // PDFExtensionLoadTest tests).
+   post_message_support_.reset();
+   plugin_element_ = blink::WebElement();
++  frame_containers_.clear();
++  SelfDeleteIfNecessary();
+ }
+ 
+ void MimeHandlerViewContainerManager::OnDestruct() {
+@@ -199,27 +202,34 @@
+     post_message_support_->SetActive();
+     return;
+   }
+-  for (auto& frame_container : frame_containers_) {
+-    if (frame_container->post_message_support()->is_active())
++  for (auto it = frame_containers_.begin(); it != frame_containers_.end();) {
++    MimeHandlerViewFrameContainer* frame_container = it->get();
++    if (frame_container->post_message_support()->is_active()) {
++      ++it;
+       continue;
+-    if (frame_container->resource_url() != resource_url)
++    }
++    if (frame_container->resource_url() != resource_url) {
++      ++it;
+       continue;
++    }
+     // To ensure the postMessages will be sent to the right target frame, we
+     // double check with the browser if the target frame's Routing ID makes
+     // sense.
+     if (!frame_container->AreFramesAlive()) {
+-      // At this point we expect a content frame inside the |plugin_element|
++      // At this point we expect a content frame inside the `plugin_element`
+       // as well as a first child corresponding to the <iframe> used to attach
+-      // MimeHandlerViewGuest.
+-      return;
++      // MimeHandlerViewGuest, still owned by this frame's current document.
++      // Remove the stale container and continue searching so a subsequent
++      // valid container with the same URL can still be activated.
++      it = frame_containers_.erase(it);
++      continue;
+     }
+ 
+     frame_container->set_element_instance_id(element_instance_id);
+     auto* content_frame = frame_container->GetContentFrame();
+     blink::FrameToken content_frame_token = content_frame->GetFrameToken();
+-    blink::FrameToken guest_frame_token;
+-    if (content_frame->FirstChild())
+-      guest_frame_token = content_frame->FirstChild()->GetFrameToken();
++    blink::FrameToken guest_frame_token =
++        content_frame->FirstChild()->GetFrameToken();
+     // TODO(ekaramad); The FrameTokens here might have changed since the plugin
+     // has been navigated to load MimeHandlerView. We should double check these
+     // with the browser first (https://crbug.com/40624996).
+@@ -230,6 +240,7 @@
+ 
+     return;
+   }
++  SelfDeleteIfNecessary();
+ }
+ 
+ MimeHandlerViewFrameContainer*
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
+index 65311f90c..0324726 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
+@@ -97,6 +97,8 @@
+   PostMessageSupport* GetPostMessageSupport();
+ 
+   // content::RenderFrameObserver.
++  // Note: Calling this function may delete `this` if not serving a full-page
++  // MimeHandlerView.
+   void ReadyToCommitNavigation(
+       blink::WebDocumentLoader* document_loader) override;
+   void OnDestruct() override;
+@@ -141,7 +143,8 @@
+   // is no web-accessible scriptable object exposed.
+   std::unique_ptr<PostMessageSupport> post_message_support_;
+ 
+-  // Contains all the MimeHandlerViewFrameContainers under |render-frame()|.
++  // Contains all the MimeHandlerViewFrameContainers under `render_frame()`'s
++  // current document. Cleared when a new document commits in `render_frame()`.
+   std::vector<std::unique_ptr<MimeHandlerViewFrameContainer>> frame_containers_;
+ 
+   // Used to match against plugin elements that request a scriptable object. The
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
+index 8a9e50b9..f5dbd60 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
+@@ -55,11 +55,13 @@
+ }
+ 
+ bool MimeHandlerViewFrameContainer::AreFramesAlive() {
+-  if (!GetContentFrame() || !GetContentFrame()->FirstChild()) {
+-    container_manager_->RemoveFrameContainer(this, false /* retain_manager */);
++  blink::WebFrame* content_frame = GetContentFrame();
++  if (!content_frame || !content_frame->FirstChild()) {
+     return false;
+   }
+-  return true;
++  blink::WebLocalFrame* source_frame = GetSourceFrame();
++  return plugin_element_.GetDocument() == source_frame->GetDocument() &&
++         content_frame->Parent() == source_frame;
+ }
+ 
+ void MimeHandlerViewFrameContainer::SetFrameTokens(
+@@ -74,9 +76,8 @@
+ }
+ 
+ bool MimeHandlerViewFrameContainer::AreFramesValid() {
+-  if (!AreFramesAlive())
+-    return false;
+-  if (content_frame_token_ == GetContentFrame()->GetFrameToken() &&
++  if (AreFramesAlive() &&
++      content_frame_token_ == GetContentFrame()->GetFrameToken() &&
+       guest_frame_token_ == GetContentFrame()->FirstChild()->GetFrameToken()) {
+     return true;
+   }
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
+index 177086e..8c11cf5b 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
+@@ -62,9 +62,9 @@
+ 
+   blink::WebFrame* GetContentFrame() const;
+ 
+-  // Verifies if the frames are valid and if so, the proxy IDs match the
+-  // expected values. Note: calling this method might lead to the destruction of
+-  // MimeHandlerViewFrameContainer (if the frames are not alive).
++  // Verifies that `plugin_element_` still belongs to `GetSourceFrame()`'s
++  // current document and that its content frame (parented by
++  // `GetSourceFrame()`) and first child (guest) frame are alive.
+   bool AreFramesAlive();
+ 
+   // Establishes the expected FrameTokens for the content frame and its first
 diff --git a/services/device/serial/bluetooth_serial_port_impl.cc b/services/device/serial/bluetooth_serial_port_impl.cc
 index 7498c83..7ab0b1b 100644
 --- a/services/device/serial/bluetooth_serial_port_impl.cc
