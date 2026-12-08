@@ -67,17 +67,20 @@ was added with (and 156 updated from .12 to .47).
     went when 159.0.8154.13/.14 became Early Stable, and 159's, until then the Beta's
     (`beta/fixes`, unkeyworded), moved to `stable/fixes`.
   `arm64` stays `~arm64`: nobody has built or run it.
-- **Vulnerable releases:** an official release kept as a plain ebuild that lacks security fixes a
-  newer Google release has (e.g. Early Stable after a Stable update of the previous major) is
-  masked in `profiles/package.mask`, with the CVEs in the comment. The mask stays after its
-  ebuild is replaced and removed, so that Portage keeps reporting installed copies of it.
-  A version (a superseded bleeding-edge build too, or an older major) is masked when it lacks
-  security fixes an unmasked official Stable or Early Stable has: e.g. `<…-157.0.8103.78`, and the
-  158 bleeding-edge builds older than 158.0.8127.37's branch position (one `=…-<tag>*` per older
-  tag; Portage's `*` matches whole version components, so `.2*` doesn't cover `.22`; exact atoms
-  for the builds of the tag in use). Fixes the official releases lack too don't mask anything,
-  unless they are severe enough (e.g. Critical, or exploited in the wild) to mask the newest
-  official Stable or Early Stable as well. Masks stay after the ebuilds are gone.
+- **Vulnerable releases:** a version is masked in `profiles/package.mask` only for serious,
+  known vulnerabilities: when it lacks a fix that Google rates Critical, or one for a
+  vulnerability exploited in the wild, that an unmasked official Stable or Early Stable has. A
+  version is never masked for High or lower fixes alone (nearly every Stable update has some:
+  masks would flag almost every superseded build), and never ahead of the facts: a new release
+  whose CVE list Google hasn't published yet masks nothing until the list shows such fixes
+  (159.0.8154.58's didn't mask 158 on the day). The comment lists the CVEs. This applies to an
+  official release kept as a plain ebuild (e.g. Early Stable after a Stable update of the previous
+  major), a superseded bleeding-edge build and an older major alike: e.g. `<…-157.0.8103.78`, and
+  the 158 bleeding-edge builds older than 158.0.8127.37's branch position (one `=…-<tag>*` per
+  older tag; Portage's `*` matches whole version components, so `.2*` doesn't cover `.22`; exact
+  atoms for the builds of the tag in use). Fixes the official releases lack too don't mask
+  anything, unless they are severe enough to mask the newest official Stable or Early Stable as
+  well. Masks stay after the ebuilds are gone, so that Portage keeps reporting installed copies.
 - **Source:** Google's official "lite" tarball,
   `https://commondatastorage.googleapis.com/chromium-browser-official/chromium-<version>-lite.tar.xz`;
   check it against the `.hashes` file next to it. For a version without a tarball yet, or for fixes
