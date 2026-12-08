@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.79 tag, up to #2660 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.79 tag, up to #2666 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -228,8 +228,11 @@ KEYWORDS="~amd64 ~arm64"
 # after a tab context fetch (crbug 590484048; merged to 160), the PDF viewer accepting scripting
 # messages from other origins (crbug 589392173; merged to 160), the PDF plugin client updating
 # Blink's selection and text input synchronously from plugin callbacks (crbug 585383535; merged to
-# 160), and NavigationRequest destroyed during AddOrUpdateFrameEntry() (crbug 590077502; merged to
-# 160).
+# 160), NavigationRequest destroyed during AddOrUpdateFrameEntry() (crbug 590077502; merged to
+# 160), the load event firing synchronously inside ResourceFetcher::StartLoad() (crbug 590435432;
+# merged to 160), IntersectionObserver computing stale entries of targets moved to another frame
+# (crbug 589824264; merged to 160), and ConnectJobs destroyed reentrantly while the socket pool
+# flushes its groups (crbug 589666177; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.79-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -267,6 +270,9 @@ CHROMIUM_FIXES=(
 	chromium-159-pdf-scripting-message-sender-origin.patch
 	chromium-159-pdf-plugin-client-defer-blink-updates.patch
 	chromium-159-navigation-request-frame-entry-lifetime.patch
+	chromium-159-resource-fetcher-start-load-no-sync-complete.patch
+	chromium-159-intersection-observer-prune-stale-entries.patch
+	chromium-159-connect-job-deferred-deletion.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
