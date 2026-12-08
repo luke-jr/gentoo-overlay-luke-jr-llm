@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.100 tag, up to #2678 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.100 tag, up to #2687 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -231,8 +231,10 @@ KEYWORDS="~amd64 ~arm64"
 # IntersectionObserver computing stale entries of targets moved to another frame (crbug 589824264;
 # merged to 160), ConnectJobs destroyed reentrantly while the socket pool flushes its groups
 # (crbug 589666177; merged to 160), editing commands continuing on a Document that a navigation
-# committed while they ran (crbug 589891966; merged to 160), and the native web contents modal
-# dialog manager used after a re-entrant close (crbug 590071831; merged to 160).
+# committed while they ran (crbug 589891966; merged to 160), the native web contents modal dialog
+# manager used after a re-entrant close (crbug 590071831; merged to 160), and same-document
+# history navigations sending a frame entry's state to a RenderFrameHost of another site (crbugs
+# 584893933, 586072209; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.100-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -273,6 +275,7 @@ CHROMIUM_FIXES=(
 	chromium-159-connect-job-deferred-deletion.patch
 	chromium-159-editing-command-abort-on-document-change.patch
 	chromium-159-web-contents-modal-dialog-manager-views-reentrancy.patch
+	chromium-159-history-navigation-check-rfh.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
