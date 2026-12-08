@@ -232,7 +232,7 @@ KEYWORDS="~amd64 ~arm64"
 # merged to 160), IntersectionObserver computing stale entries of targets moved to another frame
 # (crbug 589824264; merged to 160), ConnectJobs destroyed reentrantly while the socket pool
 # flushes its groups (crbug 589666177; merged to 160), editing commands continuing on a Document
-# committed by a navigation they triggered (crbug 589891966; merged to 160), and the native web
+# that a navigation committed while they ran (crbug 589891966; merged to 160), and the native web
 # contents modal dialog manager used after a re-entrant close (crbug 590071831; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.100-branch-fixes.patch
