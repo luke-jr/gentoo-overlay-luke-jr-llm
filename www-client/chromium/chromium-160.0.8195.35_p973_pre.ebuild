@@ -198,12 +198,12 @@ LICENSE+=" rar? ( unRAR )"
 # (accepted only explicitly, with **) until 160 is the Early Stable.
 SLOT="beta/fixes"
 
-# The carried fixes 160 hasn't merged (the branch has nothing to add after the 160.0.8195.35 tag:
-# its one later change, #970, is filtered out): ResponseBodyLoader's buffer handling (crbug
-# 590363717; on main), HintsManager callbacks re-entering its callback map (crbug 590513447;
-# merged to 159) and prerender activation using a destroyed NavigationRequest (crbug 591378379;
-# merged to 159).
+# The 160 branch's changes after the 160.0.8195.35 tag, up to #973 (see its header), and the
+# carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
+# main), HintsManager callbacks re-entering its callback map (crbug 590513447; merged to 159) and
+# prerender activation using a destroyed NavigationRequest (crbug 591378379; merged to 159).
 CHROMIUM_FIXES=(
+	chromium-160.0.8195.35-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-hints-manager-gather-closures.patch
 	chromium-160-prerender-activation-weakptr.patch
