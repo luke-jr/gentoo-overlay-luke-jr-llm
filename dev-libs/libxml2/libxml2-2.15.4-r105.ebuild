@@ -3,27 +3,29 @@
 
 EAPI=8
 
-# ::gentoo's dev-libs/libxml2-2.15.4 plus fixes Chromium carries for its bundled libxml
-# (third_party/libxml/chromium/*.patch; files/libxml2-2.15.4-chromium-*.patch here), which
-# upstream libxml2 and ::gentoo don't have: Chromium's ebuilds use the system's libxml2. Not
-# carried: Chromium's struct changes to tree.h (xml-attr-extra, widen-extra-field: public
-# ABI), remove-getentropy (its own build), and what 2.15.4 already has. -r100 and up: above
-# ::gentoo's revisions of 2.15.4 (follow them here when there are any), below its next
-# version. Drop each patch once ::gentoo's libxml2 has it. html-uri-angle-brackets-test-results
-# updates the test suite's expected output for escape-angle-brackets-in-html-uri (Chromium
-# deletes libxml's tests); it goes with that patch.
+# ::gentoo's dev-libs/libxml2-2.15.4 plus fixes upstream libxml2 and ::gentoo don't have, as
+# files/libxml2-2.15.4-llm-NN-*.patch, NN in apply order (so they also work copied to
+# /etc/portage/patches, which applies in name order; they apply to plain 2.15.4). -r100 and up:
+# above ::gentoo's revisions of 2.15.4 (follow them here when there are any), below its next
+# version. Drop each patch once ::gentoo's libxml2 has it.
 #
-# Also (-r102, -r103): fixes for libxml2 bugs upstream hasn't fixed as of 2026-12-01: the
-# xmlreader and xmlBufferAddHead ones of CVE-2026-137067 to -137069 and -137072 to -137075,
+# llm-NN-chromium-*: fixes Chromium carries for its bundled libxml
+# (third_party/libxml/chromium/*.patch, verbatim): Chromium's ebuilds use the system's libxml2.
+# Not carried: Chromium's struct changes to tree.h (xml-attr-extra, widen-extra-field: public
+# ABI), remove-getentropy (its own build), and what 2.15.4 already has. llm-05 updates the test
+# suite's expected output for llm-03 (Chromium deletes libxml's tests); it goes with that
+# patch.
+#
+# llm-NN-sec-* (-r102, -r103): fixes for libxml2 bugs upstream hasn't fixed as of 2026-12-01:
+# the xmlreader and xmlBufferAddHead ones of CVE-2026-137067 to -137069 and -137072 to -137075,
 # and the other open reports of the same reporter (reader reuse with XSD/RelaxNG validation,
-# Schematron, XSD streaming, xmlCtxtReset, xmlwriter, xmlsave; GNOME/libxml2 issues 1163,
-# 1164, 1175, 1176, 1208 to 1213 and 1215 to 1222). files/libxml2-2.15.4-sec-NN-*.patch, NN
-# in apply order (so they also work copied to /etc/portage/patches, which applies in name
-# order); each says what it fixes. They don't change what Chromium does: it uses no reader,
-# schema, Schematron or writer; the xmlCtxtReset (sec-11, sec-13), error-path (sec-17) and
-# XHTML-save (sec-22) changes run in code it uses, but on fresh parser contexts with SAX
-# handlers and a new save context per node, where they change nothing. They protect the
-# system's other libxml2 users. Drop each once upstream releases a fix.
+# Schematron, XSD streaming, xmlCtxtReset, xmlwriter, xmlsave; GNOME/libxml2 issues 1163, 1164,
+# 1175, 1176, 1208 to 1213 and 1215 to 1222); each says what it fixes. They don't change what
+# Chromium does: it uses no reader, schema, Schematron or writer; the xmlCtxtReset (llm-16,
+# llm-18), error-path (llm-22) and XHTML-save (llm-27) changes run in code it uses, but on
+# fresh parser contexts with SAX handlers and a new save context per node, where they change
+# nothing. They protect the system's other libxml2 users. Drop each once upstream releases a
+# fix.
 
 PYTHON_COMPAT=( python3_{12..14} )
 PYTHON_REQ_USE="xml(+)"
@@ -72,35 +74,35 @@ MULTILIB_CHOST_TOOLS=(
 
 PATCHES=(
 	"${FILESDIR}"/${PN}-2.14.2-no-git.patch
-	"${FILESDIR}"/${PN}-2.15.4-chromium-check-xmlGrowCapacity-result.patch
-	"${FILESDIR}"/${PN}-2.15.4-chromium-parser-check-eof-trailing-whitespace.patch
-	"${FILESDIR}"/${PN}-2.15.4-chromium-escape-angle-brackets-in-html-uri.patch
-	"${FILESDIR}"/${PN}-2.15.4-chromium-html-serializer-rawtext-parent.patch
-	"${FILESDIR}"/${PN}-2.15.4-html-uri-angle-brackets-test-results.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-01-buffer-addhead-nul.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-02-reader-walker-input-double-free.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-03-reader-encoding-null-input.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-04-reader-free-doc-state.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-05-reader-handed-doc-valid-states.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-06-reader-reset-state.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-07-reader-keep-current-doc.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-08-reader-reuse-schema-validation.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-09-relaxng-push-new-document.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-10-reader-walker-error-relay.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-11-parser-reset-dtd-validated.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-12-html-node-info-null.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-13-parser-reset-state.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-14-reader-fd-input-leak.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-15-schematron-let-variables.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-16-schemas-validate-doc-no-root.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-17-parser-err-null-sax.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-18-relaxng-push-element-leak.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-19-xmlwriter-start-document-leak.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-20-schemas-push-attribute-leak.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-21-schemas-valid-options-shift.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-22-save-xhtml-restore-options.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-23-reader-setschema-no-ctxt.patch
-	"${FILESDIR}"/${PN}-2.15.4-sec-24-schemas-sax-after-internal-error.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-01-chromium-check-xmlGrowCapacity-result.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-02-chromium-parser-check-eof-trailing-whitespace.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-03-chromium-escape-angle-brackets-in-html-uri.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-04-chromium-html-serializer-rawtext-parent.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-05-escape-angle-brackets-in-html-uri-test-results.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-06-sec-buffer-addhead-nul.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-07-sec-reader-walker-input-double-free.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-08-sec-reader-encoding-null-input.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-09-sec-reader-free-doc-state.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-10-sec-reader-handed-doc-valid-states.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-11-sec-reader-reset-state.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-12-sec-reader-keep-current-doc.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-13-sec-reader-reuse-schema-validation.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-14-sec-relaxng-push-new-document.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-15-sec-reader-walker-error-relay.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-16-sec-parser-reset-dtd-validated.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-17-sec-html-node-info-null.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-18-sec-parser-reset-state.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-19-sec-reader-fd-input-leak.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-20-sec-schematron-let-variables.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-21-sec-schemas-validate-doc-no-root.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-22-sec-parser-err-null-sax.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-23-sec-relaxng-push-element-leak.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-24-sec-xmlwriter-start-document-leak.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-25-sec-schemas-push-attribute-leak.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-26-sec-schemas-valid-options-shift.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-27-sec-save-xhtml-restore-options.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-28-sec-reader-setschema-no-ctxt.patch
+	"${FILESDIR}"/${PN}-2.15.4-llm-29-sec-schemas-sax-after-internal-error.patch
 )
 
 src_unpack() {
