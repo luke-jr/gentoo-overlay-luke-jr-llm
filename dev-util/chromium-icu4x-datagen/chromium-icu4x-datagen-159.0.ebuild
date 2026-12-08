@@ -188,7 +188,7 @@ LICENSE="BSD"
 # Dependent crate licenses
 LICENSE+=" Apache-2.0 MIT Unicode-3.0 || ( MIT Unlicense )"
 SLOT="$(ver_cut 1)"
-KEYWORDS="~amd64 ~arm64"
+KEYWORDS="amd64 ~arm64"
 # Its tests need upstream's source data from the network.
 RESTRICT="test"
 

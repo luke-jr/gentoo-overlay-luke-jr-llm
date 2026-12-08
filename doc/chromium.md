@@ -158,8 +158,8 @@ need Bluetooth.
 ## Notable ebuild changes vs. 151
 
 - **Gentoo patchset:** forked from `chromium-patches` tag 152 into
-  `files/chromium-patches-156/` (now `files/chromium-patches-157/` and `-158/`; 156 was dropped on
-  2026-11-03).
+  `files/chromium-patches-156/` (now `files/chromium-patches-157/`, `-159/` and `-160/`; 156 was
+  dropped on 2026-11-03, 158 and its `-158/` on 2026-12-08).
   - Refreshed `cr152-compiler` and `cr152-fix-rust-2-oxidize-harder`; `cr151-dawn-system-go` only needed
     its context updated.
   - Dropped `cr131-unbundle-icu-target` (upstreamed; applying it with fuzz would have
@@ -298,9 +298,10 @@ Built offline and runtime-tested like 156 (components, DevTools, WebDriver BiDi,
 
 ## 158
 
-The 158 ebuilds (`158.0.8127.107`, Google's Linux Stable from chromium-linux-tarballs' tarball: `SLOT="stable"`, and the
-bleeding-edge `158.0.8127.<tag>_p<N>_pre`, built from a tarball and upgrade patches) are the 157 one with these
-differences:
+The 158 ebuilds (dropped on 2026-12-08, when 159 became Google's Linux Stable; the last were
+`158.0.8127.107`, Google's Linux Stable from chromium-linux-tarballs' tarball, `SLOT="stable"`, and
+the bleeding-edge `158.0.8127.<tag>_p<N>_pre`, built from a tarball and upgrade patches) were the
+157 one with these differences (the 158-named patches 159 and 160 still use stay in `files/`):
 - No Crubit patch: 158 supports a system Crubit itself (its `rust_crubit_root` GN argument, and
   C++ bindings of the prebuilt stdlib from its `.rmeta` files), which the ebuild says with
   `CHROMIUM_UPSTREAM_CRUBIT`. 158 lists fewer crates of the prebuilt stdlib than Rust 1.98's
@@ -309,7 +310,7 @@ differences:
 - Patches rebased for 158: `chromium-158-no-runtime-executable-downloads.patch` (AIM
   Eligibility's installer became `component_extension_installer.cc`, which also registers a new
   New Tab Page component extension: both uninstalled; Screen AI's gate and the DevTools remote
-  front-end's host changed), and the Gentoo patchset as `files/chromium-patches-158/`
+  front-end's host changed), and the Gentoo patchset as `files/chromium-patches-158/` (removed with 158)
   (`cr149-bindgen-libclang-paths` rebased, `cr152-fix-rust-2-oxidize-harder` reduced to
   clippy-driver's path, `cr149-fix-rust` dropped: 158 does both itself).
 - New patches: `chromium-158-abseil-gn-no-strict-includes.patch` (abseil's BUILD.gn converter
