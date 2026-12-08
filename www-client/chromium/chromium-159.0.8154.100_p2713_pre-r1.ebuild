@@ -235,9 +235,10 @@ KEYWORDS="~amd64 ~arm64"
 # manager used after a re-entrant close (crbug 590071831; merged to 160), same-document history
 # navigations sending a frame entry's state to a RenderFrameHost of another site (crbugs
 # 584893933, 586072209; merged to 160), SimpleCache entry files ending in stale bytes before
-# Close() writes their EOF record (crbug 589852955; merged to 160), and local mask-image
-# references shared across tree scopes by the MatchedPropertiesCache (crbug 591913153; merged to
-# 160).
+# Close() writes their EOF record (crbug 589852955; merged to 160), local mask-image references
+# shared across tree scopes by the MatchedPropertiesCache (crbug 591913153; merged to 160), and
+# content settings observers notified twice after the first call destroyed them (crbug 591887565;
+# merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.100-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -281,6 +282,7 @@ CHROMIUM_FIXES=(
 	chromium-159-history-navigation-check-rfh.patch
 	chromium-159-simple-cache-zeroed-eof-slot.patch
 	chromium-159-mask-image-local-tree-scoped.patch
+	chromium-159-content-settings-observer-single-call.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
