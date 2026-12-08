@@ -1,0 +1,64 @@
+Carried fix for restricted crbug 591913153 "Mark local mask-image references
+as tree-scoped": local mask-image references resolve against
+OriginatingTreeScope() in ElementStyleResources::LoadMaskSource(), but their
+ComputedStyle could be shared across tree scopes via the
+MatchedPropertiesCache (renderer). StyleResolverState::GetStyleImage() now
+calls SetHasTreeScopedReference() for local mask-image values, matching
+StyleResolverState::GetSVGResource().
+
+From main b8888f676058cdd7ab4e237ca7e6bb965326ac26 (refs/heads/main@{#1762803},
+after 159's branch point), merged to 160 as d479e3971a7b
+(refs/branch-heads/8195@{#878}). 159's cherry-pick (Gerrit change 8926063) is
+pending with the same lines. Without its tests; applies to 159's files at
+8154@{#2714} cleanly. Drop this patch once 159's branch has the fix.
+
+diff --git a/third_party/blink/renderer/core/css/resolver/style_resolver_state.cc b/third_party/blink/renderer/core/css/resolver/style_resolver_state.cc
+index 242b6f9..4f86e70 100644
+--- a/third_party/blink/renderer/core/css/resolver/style_resolver_state.cc
++++ b/third_party/blink/renderer/core/css/resolver/style_resolver_state.cc
+@@ -28,6 +28,7 @@
+ #include "third_party/blink/renderer/core/css/css_gradient_value.h"
+ #include "third_party/blink/renderer/core/css/css_identifier_value.h"
+ #include "third_party/blink/renderer/core/css/css_image_set_value.h"
++#include "third_party/blink/renderer/core/css/css_image_value.h"
+ #include "third_party/blink/renderer/core/css/css_light_dark_value_pair.h"
+ #include "third_party/blink/renderer/core/css/css_property_value_set.h"
+ #include "third_party/blink/renderer/core/css/css_uri_value.h"
+@@ -343,6 +344,21 @@
+                                                 CssToLengthConversionData());
+ }
+ 
++StyleImage* StyleResolverState::GetStyleImage(CSSPropertyID property_id,
++                                              const CSSValue& value) {
++  const CSSValue& resolved_value = ResolveGradients(value);
++  if (property_id == CSSPropertyID::kMaskImage) {
++    // Local mask-image references resolve against the element's
++    // OriginatingTreeScope() in ElementStyleResources::LoadMaskSource(), so
++    // the resulting style cannot be cached in the MatchedPropertiesCache.
++    if (const auto* image_value = DynamicTo<CSSImageValue>(resolved_value);
++        image_value && image_value->IsLocal(GetDocument())) {
++      SetHasTreeScopedReference();
++    }
++  }
++  return element_style_resources_.GetStyleImage(property_id, resolved_value);
++}
++
+ SVGResource* StyleResolverState::GetSVGResource(
+     CSSPropertyID property_id,
+     const cssvalue::CSSURIValue& value) {
+diff --git a/third_party/blink/renderer/core/css/resolver/style_resolver_state.h b/third_party/blink/renderer/core/css/resolver/style_resolver_state.h
+index c1c498d..b7e5d573 100644
+--- a/third_party/blink/renderer/core/css/resolver/style_resolver_state.h
++++ b/third_party/blink/renderer/core/css/resolver/style_resolver_state.h
+@@ -184,10 +184,7 @@
+ 
+   void LoadPendingResources();
+ 
+-  StyleImage* GetStyleImage(CSSPropertyID property_id, const CSSValue& value) {
+-    return element_style_resources_.GetStyleImage(property_id,
+-                                                  ResolveGradients(value));
+-  }
++  StyleImage* GetStyleImage(CSSPropertyID, const CSSValue&);
+   SVGResource* GetSVGResource(CSSPropertyID, const cssvalue::CSSURIValue&);
+ 
+   FontBuilder& GetFontBuilder() { return font_builder_; }
