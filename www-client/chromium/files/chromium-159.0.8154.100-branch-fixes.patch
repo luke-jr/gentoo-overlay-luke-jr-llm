@@ -1,12 +1,12 @@
 Chromium 159.0.8154.100 + the later changes of its release branch, up to
-8a67d226a1177ff39cc27ff90181054fed21b3e7 (refs/branch-heads/8154@{#2738}), for the
+714c61e2413ab8bc2ed16a8679855876d0c531b6 (refs/branch-heads/8154@{#2741}), for the
 159.0.8154.100 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.100.patch). The newest change it carries is
-8154@{#2738}.
+8154@{#2740}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..8a67d226a117 and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..714c61e2413a and
 the dependencies whose DEPS revision changed: Dawn 4a7467e9a2b2..3f639dde0145 (under
-third_party/dawn/), V8 b9b1968b93c6..3a74984775b5 (under v8/), as served by Gitiles, with
+third_party/dawn/), V8 b9b1968b93c6..acc05803fe17 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.100
 tree's files): left out are files not in the release tarball,
 iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
@@ -39,6 +39,8 @@ Commits contributing to it (oldest first):
   b8202383a76a Roll commits from side projects in M159 (Dawn 0c11db404f0c..3f639dde0145, 8154@{#2732})
   ab538f652f62 [M159] Mark local mask-image references as tree-scoped (8154@{#2737})
   8a67d226a117 [M159] [permissions] Guard PermissionPromptBubble::ShowBubble across Show() (8154@{#2738})
+  8adb8671e998 Roll commits from side projects in M159 (V8 3a74984775b5..acc05803fe17, 8154@{#2739})
+  1adfd4db1b38 [M159] [Vulnerability] Stop using map iterator after model notifications (8154@{#2740})
 Dependency commits of those rolls that touch kept files:
   bca6dcd26423 [M159] [vulkan] Fix Win Intel multi-layer copy hang/crash (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.cpp)
   39a53a3d37bc [M159] [native] Fix off-by-one in oversized copy row thresholds (Dawn: src/dawn/native/BufferTextureCopyOversizedRow.cpp)
@@ -46,12 +48,59 @@ Dependency commits of those rolls that touch kept files:
   3f639dde0145 [M159] [tint] Polyfill pow() on Qualcomm (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/tint/cmd/tint/main.cc, src/tint/lang/core/ir/transform/builtin_polyfill.cc, src/tint/lang/core/ir/transform/builtin_polyfill.h, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/raise/raise.cc, src/tint/lang/glsl/writer/writer_fuzz.cc, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
   631f9cc1200d [merge][loong64][sandbox][wasm] Decompress tagged parameters (V8: src/compiler/backend/loong64/code-generator-loong64.cc, src/compiler/backend/loong64/instruction-codes-loong64.h, src/compiler/backend/loong64/instruction-selector-loong64.cc)
   3a74984775b5 Version 15.9.128.64 (V8: include/v8-version.h)
+  a73be17f0db2 [M159] [turboshaft] Tighten CanCover to prevent duplicate evaluation (V8: src/compiler/backend/instruction-selector.cc, src/compiler/backend/instruction-selector.h)
+  acc05803fe17 Version 15.9.128.65 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.100 tree; every patched file is byte-identical to its
-version at 8a67d226a117 (or Dawn's 3f639dde0145) (or V8's 3a74984775b5).
+version at 714c61e2413a (or Dawn's 3f639dde0145) (or V8's acc05803fe17).
 
 Apply with git apply.
 
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+index d4ff1070..41471191 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+@@ -8,6 +8,7 @@
+ #include <iterator>
+ #include <utility>
+ 
++#include "base/containers/map_util.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -441,22 +442,25 @@
+   const bool is_web_contents_session =
+       (&session_handle == web_contents_session);
+ 
+-  auto it = input_state_models_.find(session_handle.session_id());
+-  if (it != input_state_models_.end()) {
+-    it->second->SetIdentityState(
++  if (auto* cached_model = base::FindPtrOrNull(input_state_models_,
++                                               session_handle.session_id())) {
++    // `SetIdentityState()` and `UpdateConfig()` notify subscribers, which can
++    // re-enter this function and mutate `input_state_models_`.
++    auto model_weak = cached_model->AsWeakPtr();
++    model_weak->SetIdentityState(
+         identity_state.is_signed_in,
+         identity_state.browser_identity_matches_aim_identity);
+     if (config) {
+-      it->second->UpdateConfig(*config);
++      model_weak->UpdateConfig(*config);
+     }
+     if (is_web_contents_session || !subscribed_model_) {
+-      last_active_model_ = it->second->AsWeakPtr();
++      last_active_model_ = model_weak;
+     }
+     if (is_web_contents_session) {
+-      SubscribeToInputStateModel(it->second->AsWeakPtr());
++      SubscribeToInputStateModel(model_weak);
+       MaybeRefreshTabContextSubscription(&session_handle);
+     }
+-    return it->second->AsWeakPtr();
++    return model_weak;
+   }
+ 
+   GURL url = web_contents->GetLastCommittedURL();
 diff --git a/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc b/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
 index a6efd958..7c703ca 100644
 --- a/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
@@ -3963,7 +4012,7 @@ index 7914872..7c13cfb 100644
  
      TINT_CHECK_RESULT_UNWRAP(output, Generate(module, options));
 diff --git a/v8/include/v8-version.h b/v8/include/v8-version.h
-index 7e577e9..c69319c 100644
+index 7e577e9..9cf699b 100644
 --- a/v8/include/v8-version.h
 +++ b/v8/include/v8-version.h
 @@ -11,7 +11,7 @@
@@ -3971,10 +4020,146 @@ index 7e577e9..c69319c 100644
  #define V8_MINOR_VERSION 9
  #define V8_BUILD_NUMBER 128
 -#define V8_PATCH_LEVEL 63
-+#define V8_PATCH_LEVEL 64
++#define V8_PATCH_LEVEL 65
  
  // Use 1 for candidates and 0 otherwise.
  // (Boolean macro values are not supported by all preprocessors.)
+diff --git a/v8/src/compiler/backend/instruction-selector.cc b/v8/src/compiler/backend/instruction-selector.cc
+index 967375c..c10750f 100644
+--- a/v8/src/compiler/backend/instruction-selector.cc
++++ b/v8/src/compiler/backend/instruction-selector.cc
+@@ -8,6 +8,7 @@
+ #include <optional>
+ 
+ #include "include/v8-internal.h"
++#include "src/base/container-utils.h"
+ #include "src/base/iterator.h"
+ #include "src/base/logging.h"
+ #include "src/base/strong-alias.h"
+@@ -309,71 +310,48 @@
+   return instr;
+ }
+ 
+-namespace {
+-bool is_exclusive_user_of(const Graph* graph, OpIndex user, OpIndex value) {
+-  DCHECK(user.valid());
+-  DCHECK(value.valid());
+-  const Operation& value_op = graph->Get(value);
+-  const Operation& user_op = graph->Get(user);
+-  size_t use_count = base::count_if(
+-      user_op.inputs(), [value](OpIndex input) { return input == value; });
+-  if (V8_UNLIKELY(use_count == 0)) {
+-    // We have a special case here:
+-    //
+-    //         value
+-    //           |
+-    // TruncateWord64ToWord32
+-    //           |
+-    //         user
+-    //
+-    // If emitting user performs the truncation implicitly, we end up calling
+-    // CanCover with value and user such that user might have no (direct) uses
+-    // of value. There are cases of other unnecessary operations that can lead
+-    // to the same situation (e.g. bitwise and, ...). In this case, we still
+-    // cover if value has only a single use and this is one of the direct
+-    // inputs of user, which also only has a single use (in user).
+-    // TODO(nicohartmann@): We might generalize this further if we see use
+-    // cases.
+-    if (!value_op.saturated_use_count.Is(1)) return false;
+-    for (auto input : user_op.inputs()) {
+-      const Operation& input_op = graph->Get(input);
+-      const size_t indirect_use_count = base::count_if(
+-          input_op.inputs(), [value](OpIndex input) { return input == value; });
+-      if (indirect_use_count > 0) {
+-        return input_op.saturated_use_count.Is(1);
+-      }
+-    }
+-    return false;
+-  }
+-  DCHECK_LE(use_count,
+-            graph->Get(value).saturated_use_count.GetMaybeSaturated());
+-  return value_op.saturated_use_count.Is(static_cast<int>(use_count));
+-}
+-}  // namespace
+-
+ bool InstructionSelector::InCurrentBlock(OpIndex node) const {
+   return block(schedule(), node) == current_block_;
+ }
+ 
+ bool InstructionSelector::CanCover(OpIndex user, OpIndex node) const {
++  DCHECK(user.valid());
++  DCHECK(node.valid());
++
+   // 1. Both {user} and {node} must be in the same basic block.
+   if (!InCurrentBlock(node)) {
+     return false;
+   }
+ 
++  // 2. {node} must have a single static use edge in the graph and must not
++  // already be marked as used by a previously selected instruction (e.g. via
++  // address reassociation peeking through an intermediate operation). Check
++  // this even for pure nodes, since covering a pure node can in turn cover an
++  // effectful input such as a load.
+   const Operation& op = Get(node);
+-  // 2. If node does not produce anything, it can be covered.
+-  if (op.Effects().produces.bits() == 0) {
+-    return is_exclusive_user_of(schedule(), user, node);
+-  }
+-
+-  // 3. Otherwise, the {node}'s effect level must match the {user}'s.
+-  if (GetEffectLevel(node) != current_effect_level_) {
++  if (!op.saturated_use_count.Is(1) || IsReallyUsed(node)) {
+     return false;
+   }
+ 
+-  // 4. Only {node} must have value edges pointing to {user}.
+-  return is_exclusive_user_of(schedule(), user, node);
++  // 3. If {node} produces effects, its effect level must match {user}'s.
++  if (op.Effects().produces.bits() != 0 &&
++      GetEffectLevel(node) != current_effect_level_) {
++    return false;
++  }
++
++  // 4. {user} must hold that single use edge, either directly or through an
++  // implicitly folded intermediate operation (e.g. TruncateWord64ToWord32,
++  // bitwise and) that {user} can also cover.
++  const Operation& user_op = Get(user);
++  if (V8_LIKELY(base::contains(user_op.inputs(), node))) {
++    return true;
++  }
++  for (OpIndex input : user_op.inputs()) {
++    if (base::contains(Get(input).inputs(), node)) {
++      return CanCover(user, input);
++    }
++  }
++  return false;
+ }
+ 
+ bool InstructionSelector::CanCoverTrappingLoad(OpIndex user,
+diff --git a/v8/src/compiler/backend/instruction-selector.h b/v8/src/compiler/backend/instruction-selector.h
+index 1e17589..db4499c 100644
+--- a/v8/src/compiler/backend/instruction-selector.h
++++ b/v8/src/compiler/backend/instruction-selector.h
+@@ -544,12 +544,13 @@
+ 
+   // Used in pattern matching during code generation.
+   // Check if {node} can be covered while generating code for the current
+-  // instruction. A node can be covered if the {user} of the node has the only
+-  // edge, the two are in the same basic block, and there are no side-effects
+-  // in-between. The last check is crucial for soundness.
+-  // For pure nodes, CanCover(a,b) is checked to avoid duplicated execution:
+-  // If this is not the case, code for b must still be generated for other
+-  // users, and fusing is unlikely to improve performance.
++  // instruction. A node can be covered if {user} holds its single use edge
++  // (directly or via an implicitly covered intermediate input), no previously
++  // selected instruction already requires {node}'s value in a register, the
++  // two are in the same basic block, and there are no side-effects in-between.
++  // The single-use, unused-register, and effect checks are crucial for
++  // soundness, even for pure nodes (since covering a pure node can in turn
++  // cover an effectful input).
+   bool CanCover(turboshaft::OpIndex user, turboshaft::OpIndex node) const;
+ 
+   bool CanCoverTrappingLoad(turboshaft::OpIndex user,
 diff --git a/v8/src/compiler/backend/loong64/code-generator-loong64.cc b/v8/src/compiler/backend/loong64/code-generator-loong64.cc
 index 98084b6..a638579 100644
 --- a/v8/src/compiler/backend/loong64/code-generator-loong64.cc
