@@ -1,10 +1,10 @@
 Chromium 159.0.8154.100 + the later changes of its release branch, up to
-714c61e2413ab8bc2ed16a8679855876d0c531b6 (refs/branch-heads/8154@{#2741}), for the
+4a3d6e2591dca445ef3920b4faeaa8a79c057367 (refs/branch-heads/8154@{#2743}), for the
 159.0.8154.100 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.100.patch). The newest change it carries is
-8154@{#2740}.
+8154@{#2742}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..714c61e2413a and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..4a3d6e2591dc and
 the dependencies whose DEPS revision changed: Dawn 4a7467e9a2b2..3f639dde0145 (under
 third_party/dawn/), V8 b9b1968b93c6..acc05803fe17 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.100
@@ -41,6 +41,7 @@ Commits contributing to it (oldest first):
   8a67d226a117 [M159] [permissions] Guard PermissionPromptBubble::ShowBubble across Show() (8154@{#2738})
   8adb8671e998 Roll commits from side projects in M159 (V8 3a74984775b5..acc05803fe17, 8154@{#2739})
   1adfd4db1b38 [M159] [Vulnerability] Stop using map iterator after model notifications (8154@{#2740})
+  0df9c21e4fe3 [M159] [a11y] Guard AXBlockFlowData against null LayoutObject fragments (8154@{#2742})
 Dependency commits of those rolls that touch kept files:
   bca6dcd26423 [M159] [vulkan] Fix Win Intel multi-layer copy hang/crash (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.cpp)
   39a53a3d37bc [M159] [native] Fix off-by-one in oversized copy row thresholds (Dawn: src/dawn/native/BufferTextureCopyOversizedRow.cpp)
@@ -52,7 +53,7 @@ Dependency commits of those rolls that touch kept files:
   acc05803fe17 Version 15.9.128.65 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.100 tree; every patched file is byte-identical to its
-version at 714c61e2413a (or Dawn's 3f639dde0145) (or V8's acc05803fe17).
+version at 4a3d6e2591dc (or Dawn's 3f639dde0145) (or V8's acc05803fe17).
 
 Apply with git apply.
 
@@ -2190,6 +2191,101 @@ index dd834f5..3f6c62c1 100644
  
    // Returns true when the WorkerOrWorkletGlobalScope is closing (e.g. via
    // WorkerGlobalScope#close() method). If this returns true, the worker is
+diff --git a/third_party/blink/renderer/modules/accessibility/ax_block_flow_iterator.cc b/third_party/blink/renderer/modules/accessibility/ax_block_flow_iterator.cc
+index 94ae4cc..6e796269 100644
+--- a/third_party/blink/renderer/modules/accessibility/ax_block_flow_iterator.cc
++++ b/third_party/blink/renderer/modules/accessibility/ax_block_flow_iterator.cc
+@@ -60,11 +60,15 @@
+     return false;
+   }
+ 
++  const LayoutObject* layout_object = item.GetLayoutObject();
++  if (!layout_object) {
++    return false;
++  }
++
+   if (item.Style().ShouldPreserveWhiteSpaces()) {
+     return false;
+   }
+ 
+-  const LayoutObject* layout_object = item.GetLayoutObject();
+   const OffsetMapping* mapping = OffsetMapping::GetFor(layout_object);
+   if (!mapping) {
+     return false;
+@@ -89,13 +93,16 @@
+ LayoutText* AXBlockFlowData::GetFirstLetterPseudoLayoutText(
+     FragmentIndex index) const {
+   const FragmentItem* item = ItemAt(index);
+-  const auto it = layout_fragment_map_.find(item->GetLayoutObject());
++  const LayoutObject* layout_object = item->GetLayoutObject();
++  if (!layout_object) {
++    return nullptr;
++  }
++  const auto it = layout_fragment_map_.find(layout_object);
+   if (it == layout_fragment_map_.end() || it->value != index) {
+     return nullptr;
+   }
+ 
+-  const LayoutText* layout_text =
+-      DynamicTo<LayoutText>(item->GetLayoutObject());
++  const LayoutText* layout_text = DynamicTo<LayoutText>(layout_object);
+   if (!layout_text) {
+     return nullptr;
+   }
+@@ -177,17 +184,24 @@
+             index = MoveIndexToNeighbor(forward, index)) {
+     switch (it->Type()) {
+       case FragmentItem::kText:
+-      case FragmentItem::kGeneratedText:
+-        if (!it->GetLayoutObject()) [[unlikely]] {
++      case FragmentItem::kGeneratedText: {
++        const LayoutObject* layout_object = it->GetLayoutObject();
++        if (!layout_object) {
+           // A generated text fragment item may not have a backing LayoutObject.
+-          // For regular text, we expect them to always have one.
+-          CHECK_EQ(it->Type(), FragmentItem::kGeneratedText);
+-        } else if (it->GetLayoutObject()->IsText()) {
++          // A regular text fragment item can also have its LayoutObject nulled
++          // when destroyed or moved before relayout (e.g. inside a
++          // display-locked subtree).
++          CHECK(it->Type() == FragmentItem::kGeneratedText ||
++                block_flow_container_->NeedsLayout());
++          break;
++        }
++        if (layout_object->IsText()) {
+           // TODO(accessibility): Investigate when an item can be text, but its
+           // LayoutObject is not marked as such.
+-          return std::make_pair(it->GetLayoutObject(), index);
++          return std::make_pair(layout_object, index);
+         }
+         break;
++      }
+ 
+       case FragmentItem::kLine:
+         return FailureReason::kAtLineBoundary;
+@@ -279,9 +293,9 @@
+   std::optional<wtf_size_t> current_outermost_line_index;
+   for (auto it = items->Items().begin(); it != items->Items().end();
+        it++, fragment_index++) {
+-    const LayoutObject* layout_object = it->GetLayoutObject();
+-    auto range_it = layout_fragment_map_.find(layout_object);
+-    if (range_it == layout_fragment_map_.end()) {
++    if (const LayoutObject* layout_object = it->GetLayoutObject()) {
++      // HashMap::insert() does not overwrite existing entries, so this records
++      // only the first fragment index for `layout_object`.
+       layout_fragment_map_.insert(layout_object, fragment_index);
+     }
+ 
+@@ -320,6 +334,9 @@
+ 
+ const std::optional<wtf_size_t> AXBlockFlowData::FindFirstFragment(
+     const LayoutObject* layout_object) const {
++  if (!layout_object) {
++    return std::nullopt;
++  }
+   auto it = layout_fragment_map_.find(layout_object);
+   if (it != layout_fragment_map_.end()) {
+     return it->value;
 diff --git a/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc b/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc
 index df6a42a..e1b0bfe8 100644
 --- a/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc
