@@ -45,8 +45,8 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261104"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="8f644ae974c69af28134dd8b3b4ca4cf20bfe602"
-# 159.0.8154.79, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
-# of 159.0.8154.58 (the newest 159 tarball) plus files/chromium-159.0.8154.58-to-159.0.8154.79.patch
+# 159.0.8154.100, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
+# of 159.0.8154.58 (the newest 159 tarball) plus files/chromium-159.0.8154.58-to-159.0.8154.100.patch
 # (see its header).
 CHROMIUM_TARBALL_PV="159.0.8154.58"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.79 tag, up to #2666 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.100 tag, up to #2678 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -223,18 +223,18 @@ KEYWORDS="~amd64 ~arm64"
 # another document (crbug 591887568; merged to 160), ORB stripping the headers of blocked
 # responses in place, shared with cached signed exchanges (crbug 584002294; merged to 160),
 # Turboshaft's instruction selector covering a load it also materialized (crbug 585625637; in V8's
-# 16.0 branch), parser-initiated DOM removals skipping RemoveChild()'s pre-removal steps (crbug
-# 593211514; merged to 160), the contextual searchbox using a session destroyed by its own lookup
-# after a tab context fetch (crbug 590484048; merged to 160), the PDF viewer accepting scripting
-# messages from other origins (crbug 589392173; merged to 160), the PDF plugin client updating
-# Blink's selection and text input synchronously from plugin callbacks (crbug 585383535; merged to
-# 160), NavigationRequest destroyed during AddOrUpdateFrameEntry() (crbug 590077502; merged to
-# 160), the load event firing synchronously inside ResourceFetcher::StartLoad() (crbug 590435432;
-# merged to 160), IntersectionObserver computing stale entries of targets moved to another frame
-# (crbug 589824264; merged to 160), and ConnectJobs destroyed reentrantly while the socket pool
-# flushes its groups (crbug 589666177; merged to 160).
+# 16.0 branch), the contextual searchbox using a session destroyed by its own lookup after a tab
+# context fetch (crbug 590484048; merged to 160), the PDF viewer accepting scripting messages from
+# other origins (crbug 589392173; merged to 160), the PDF plugin client updating Blink's selection
+# and text input synchronously from plugin callbacks (crbug 585383535; merged to 160), the load
+# event firing synchronously inside ResourceFetcher::StartLoad() (crbug 590435432; merged to 160),
+# IntersectionObserver computing stale entries of targets moved to another frame (crbug 589824264;
+# merged to 160), ConnectJobs destroyed reentrantly while the socket pool flushes its groups
+# (crbug 589666177; merged to 160), editing commands continuing on a Document that a navigation
+# committed while they ran (crbug 589891966; merged to 160), and the native web contents modal
+# dialog manager used after a re-entrant close (crbug 590071831; merged to 160).
 CHROMIUM_FIXES=(
-	chromium-159.0.8154.79-branch-fixes.patch
+	chromium-159.0.8154.100-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
 	chromium-159-npw-dirty-layout-tree.patch
 	chromium-159-linear-timing-extreme-values.patch
@@ -265,14 +265,14 @@ CHROMIUM_FIXES=(
 	chromium-159-view-transition-owning-document-after-skip.patch
 	chromium-159-orb-blocked-headers-no-in-place-mutation.patch
 	chromium-159-v8-turboshaft-can-cover-exclusive-use.patch
-	chromium-159-parser-remove-child-shared-steps.patch
 	chromium-159-contextual-searchbox-tab-context-session-swap.patch
 	chromium-159-pdf-scripting-message-sender-origin.patch
 	chromium-159-pdf-plugin-client-defer-blink-updates.patch
-	chromium-159-navigation-request-frame-entry-lifetime.patch
 	chromium-159-resource-fetcher-start-load-no-sync-complete.patch
 	chromium-159-intersection-observer-prune-stale-entries.patch
 	chromium-159-connect-job-deferred-deletion.patch
+	chromium-159-editing-command-abort-on-document-change.patch
+	chromium-159-web-contents-modal-dialog-manager-views-reentrancy.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
