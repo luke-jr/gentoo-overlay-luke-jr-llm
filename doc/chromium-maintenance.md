@@ -52,8 +52,9 @@ was added with (and 156 updated from .12 to .47).
     `chromium-icu4x-datagen-160.0` and the `crubit-*_p20261126` builds) have no `KEYWORDS`
     either, and get `~amd64 ~arm64` with their Chromium: otherwise a user accepting `~amd64` for
     the Early Stable is upgraded to them for a Chromium they don't build.
-  - The line-up (2026-12-02): Stable 158.0.8127.107 (`amd64`); Early Stable 159.0.8154.59
-    (`159.0.8154.59_pre-r1`, official, `~amd64`), which replaced 159.0.8154.34_pre; the bleeding edge 159.0.8154.100_p2742_pre (`stable/fixes`); the Beta
+  - The line-up (2026-12-08): Stable 159.0.8154.58 (`amd64`), which replaced 158.0.8127.107;
+    Early Stable 159.0.8154.59 (`159.0.8154.59_pre-r1`, official, `~amd64`, Windows and Mac; kept
+    next to the Linux .58); the bleeding edge 159.0.8154.100_p2742_pre (`stable/fixes`); the Beta
     160.0.8195.18_p883_pre (`beta/fixes`: the bleeding edge of 160's branch; the Linux Beta is 160.0.8195.7; it was 160.0.8191.0, `canary`, until the branch point, then `unstable/fixes`).
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
     `chromium-<version>-linux.tar.xz` on GitHub, with a `.hashes` file) is the same content;
