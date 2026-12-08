@@ -43,8 +43,8 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 160.0.8195.17, the 160 branch's newest tag, has no tarball: built from Google's lite tarball
-# of 160.0.8195.11 (the newest 160 tarball) plus files/chromium-160.0.8195.11-to-160.0.8195.17.patch
+# 160.0.8195.18, the 160 branch's newest tag, has no tarball: built from Google's lite tarball
+# of 160.0.8195.11 (the newest 160 tarball) plus files/chromium-160.0.8195.11-to-160.0.8195.18.patch
 # (see its header).
 CHROMIUM_TARBALL_PV="160.0.8195.11"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
@@ -198,15 +198,13 @@ LICENSE+=" rar? ( unRAR )"
 # (accepted only explicitly, with **) until 160 is the Early Stable.
 SLOT="beta/fixes"
 
-# The 160 branch's changes after the 160.0.8195.17 tag, up to #748 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.18 tag, up to #832 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
-# main), FileChooser's re-entrant Mojo disconnect (crbug 589865723; merged to 159), HintsManager
-# callbacks re-entering its callback map (crbug 590513447; merged to 159) and prerender activation
-# using a destroyed NavigationRequest (crbug 591378379; merged to 159).
+# main), HintsManager callbacks re-entering its callback map (crbug 590513447; merged to 159) and
+# prerender activation using a destroyed NavigationRequest (crbug 591378379; merged to 159).
 CHROMIUM_FIXES=(
-	chromium-160.0.8195.17-branch-fixes.patch
+	chromium-160.0.8195.18-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
-	chromium-160-file-chooser-reentrant-disconnect.patch
 	chromium-160-hints-manager-gather-closures.patch
 	chromium-160-prerender-activation-weakptr.patch
 )
