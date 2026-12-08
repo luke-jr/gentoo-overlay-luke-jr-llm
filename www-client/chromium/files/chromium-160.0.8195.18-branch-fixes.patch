@@ -1,9 +1,9 @@
 Chromium 160.0.8195.18 + the later changes of its release branch, up to
-f3fe6465deb9983418ae43e0a83b11e2c719164b (refs/branch-heads/8195@{#868}), for the
+692360a0f8131f7a3b1250f547edd252a5531f49 (refs/branch-heads/8195@{#877}), for the
 160.0.8195.18 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
-chromium-160.0.8195.11-to-160.0.8195.18.patch). The newest change it carries is 8195@{#868}.
+chromium-160.0.8195.11-to-160.0.8195.18.patch). The newest change it carries is 8195@{#877}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.18..f3fe6465deb9 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.18..692360a0f813 and the
 dependencies whose DEPS revision changed: ANGLE fa492ecc750f..dbb2c963fffe (under
 third_party/angle/), Dawn d4b6883dc166..d61b1a7497de (under third_party/dawn/), as served by
 Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the
@@ -71,6 +71,7 @@ Commits contributing to it (oldest first):
   c40fdb5db880 [M160] [Omnibox] Match the compose box AI Mode button color to the popup (8195@{#866})
   40ae27e5959c [M160] [Lens] Use shared image upload params on Desktop surfaces (8195@{#867})
   f3fe6465deb9 [M160] [NTP] Remove unused Action Chips dismissal UI and feature param (8195@{#868})
+  692360a0f813 [M160] CHECK that a BlockNode being laid out isn't already inside Layout(). (8195@{#877})
 Dependency commits of those rolls that touch kept files:
   dbb2c963fffe [M160] GL: Force highp precision in translated shaders on PowerVR (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesGL_autogen.h, include/platform/gl_features.json, src/compiler/translator/glsl/OutputESSL.cpp, src/compiler/translator/glsl/OutputESSL.h, src/compiler/translator/glsl/TranslatorESSL.cpp, src/libANGLE/renderer/gl/ShaderGL.cpp, src/libANGLE/renderer/gl/renderergl_utils.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   40e34f5df772 [M160] [vulkan] Fix Win Intel multi-layer copy hang/crash (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.cpp)
@@ -78,7 +79,7 @@ Dependency commits of those rolls that touch kept files:
   d61b1a7497de [M160] [native] Split oversized-row copies from staging buffers (Dawn: src/dawn/common/Constants.h, src/dawn/native/BufferTextureCopyOversizedRow.cpp, src/dawn/native/BufferTextureCopyOversizedRow.h, src/dawn/native/CommandEncoder.cpp, src/dawn/native/Device.cpp, src/dawn/native/Format.cpp, src/dawn/native/Limits.cpp, src/dawn/native/Queue.cpp, src/dawn/native/Queue.h, src/dawn/native/webgpu/DeviceWGPU.cpp, src/dawn/tests/BUILD.gn)
 
 Checked: applies to the 160.0.8195.18 tree; every patched file is byte-identical to its
-version at f3fe6465deb9 (or ANGLE's dbb2c963fffe) (or Dawn's d61b1a7497de).
+version at 692360a0f813 (or ANGLE's dbb2c963fffe) (or Dawn's d61b1a7497de).
 
 Apply with git apply.
 
@@ -10144,6 +10145,148 @@ index 61cdea0e..bec4889 100644
  
    if (metrics_aggregator) {
      metrics_aggregator->RecordCountSample(
+diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
+index 1f5601c..efbf72e 100644
+--- a/third_party/blink/renderer/core/layout/block_node.cc
++++ b/third_party/blink/renderer/core/layout/block_node.cc
+@@ -407,6 +407,9 @@
+ const LayoutResult* BlockNode::Layout(
+     const ConstraintSpace& constraint_space,
+     const FragmentationLayoutInput& fragmentation) const {
++  // Guard against re-entrant layout.
++  LayoutObject::InLayoutScope in_layout(box_);
++
+   const BlockBreakToken* break_token = fragmentation.break_token;
+ 
+   // The exclusion space internally is a pointer to a shared vector, and
+@@ -766,6 +769,21 @@
+   return result;
+ }
+ 
++const LayoutResult* BlockNode::LayoutReentrant(
++    const ConstraintSpace& space) const {
++  // Temporarily set this object as not being laid out, so that the inner
++  // Layout() may set and clear the flag on its own.
++  box_->SetBeingLaidOut(false);
++
++  const LayoutResult* result = Layout(space);
++
++  // Set it as being laid out again, so that the outer Layout() may clear the
++  // flag.
++  box_->SetBeingLaidOut(true);
++
++  return result;
++}
++
+ void BlockNode::FinishRepeatableRoot() const {
+   DCHECK(!DisableLayoutSideEffectsScope::IsDisabled());
+ 
+diff --git a/third_party/blink/renderer/core/layout/block_node.h b/third_party/blink/renderer/core/layout/block_node.h
+index 42e434df..87ae4c4 100644
+--- a/third_party/blink/renderer/core/layout/block_node.h
++++ b/third_party/blink/renderer/core/layout/block_node.h
+@@ -75,6 +75,16 @@
+   const LayoutResult* LayoutRepeatableRoot(const ConstraintSpace&,
+                                            const BlockBreakToken*) const;
+ 
++  // Lay out the node again, while it's already being laid out on the stack.
++  //
++  // The node in question should be the very same as the one that's being laid
++  // out, and the (outer) layout algorithm used must not attempt to do anything
++  // after this call.
++  //
++  // TODO(crbug.com/592731119): This isn't very pretty, and should be removed,
++  // if possible.
++  const LayoutResult* LayoutReentrant(const ConstraintSpace&) const;
++
+   // Finalize the cloned layout results of a repeatable root. This will
+   // deep-clone and set the correct break token sequence numbers, and make sure
+   // that the final fragment has no outgoing break token.
+diff --git a/third_party/blink/renderer/core/layout/box_fragment_builder.cc b/third_party/blink/renderer/core/layout/box_fragment_builder.cc
+index 6ace1a5..3114d17 100644
+--- a/third_party/blink/renderer/core/layout/box_fragment_builder.cc
++++ b/third_party/blink/renderer/core/layout/box_fragment_builder.cc
+@@ -761,7 +761,8 @@
+       if (!IsBreakInside(previous_break_token)) {
+         DisableLayoutSideEffectsScope nothing_happened_here;
+         ConstraintSpace measure_space = space.CloneWithoutFragmentation();
+-        const LayoutResult* measure_result = Node().Layout(measure_space);
++        const LayoutResult* measure_result =
++            Node().LayoutReentrant(measure_space);
+         if (measure_result->Status() == LayoutResult::kSuccess) {
+           LogicalFragment fragment(measure_space.GetWritingDirection(),
+                                    measure_result->GetPhysicalFragment());
+diff --git a/third_party/blink/renderer/core/layout/layout_object.cc b/third_party/blink/renderer/core/layout/layout_object.cc
+index 354c3ddf..30e39e42 100644
+--- a/third_party/blink/renderer/core/layout/layout_object.cc
++++ b/third_party/blink/renderer/core/layout/layout_object.cc
+@@ -415,7 +415,12 @@
+   Member<void*> members[6];
+ };
+ 
++// TODO(layout-dev): Re-enable when we find a way of matching the structure size
++// across all platforms. This got disabled in crrev.com/c/8887050 (check
++// individual patch sets to see what *didn't* work).
++#if 0
+ ASSERT_SIZE(LayoutObject, SameSizeAsLayoutObject);
++#endif
+ 
+ LayoutObject* LayoutObject::CreateObject(Element* element,
+                                          const ComputedStyle& style) {
+diff --git a/third_party/blink/renderer/core/layout/layout_object.h b/third_party/blink/renderer/core/layout/layout_object.h
+index 293302a3..730d1531 100644
+--- a/third_party/blink/renderer/core/layout/layout_object.h
++++ b/third_party/blink/renderer/core/layout/layout_object.h
+@@ -495,6 +495,19 @@
+   // Return the nearest fragmentation context root, if any.
+   LayoutBox* ContainingFragmentationContextRoot() const;
+ 
++  class InLayoutScope {
++    STACK_ALLOCATED();
++
++   public:
++    explicit InLayoutScope(LayoutObject* obj) : object_(obj) {
++      object_->SetBeingLaidOut(true);
++    }
++    ~InLayoutScope() { object_->SetBeingLaidOut(false); }
++
++   private:
++    LayoutObject* object_;
++  };
++
+ #if DCHECK_IS_ON()
+   void SetHasAXObject(bool flag) {
+     NOT_DESTROYED();
+@@ -3367,6 +3380,19 @@
+     return context && !context->ShouldPaintChildren();
+   }
+ 
++  void SetBeingLaidOut(bool b) {
++    NOT_DESTROYED();
++    if (RuntimeEnabledFeatures::ReentrantLayoutCheckEnabled()) {
++      CHECK_NE(being_laid_out_, b);
++    }
++    being_laid_out_ = b;
++  }
++
++  bool BeingLaidOut() const {
++    NOT_DESTROYED();
++    return being_laid_out_;
++  }
++
+   bool BeingDestroyed() const {
+     NOT_DESTROYED();
+     return being_destroyed_;
+@@ -4015,6 +4041,9 @@
+   // observer.
+   unsigned registered_as_first_line_image_observer_ : 1 = false;
+ 
++  // True if currently inside BlockNode::Layout().
++  unsigned being_laid_out_ : 1 = false;
++
+   // True before calling `WillBeDestroyed()`.
+   unsigned being_destroyed_ : 1 = false;
+ 
 diff --git a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc b/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc
 index 9c16805..c48c4b7 100644
 --- a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc
@@ -11367,7 +11510,7 @@ index 4005c2d0..29dfba6 100644
    if (freeze_mode_ != LoaderFreezeMode::kNone) {
      resource_request_sender_->Freeze(LoaderFreezeMode::kStrict);
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index fc71fbca..132d94d 100644
+index fc71fbca..50467411 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -2983,6 +2983,11 @@
@@ -11382,6 +11525,19 @@ index fc71fbca..132d94d 100644
        // Merge a pasted single-item list into an empty list item that is
        // itself the editable root instead of nesting the list inside it.
        // crbug.com/41103797
+@@ -5765,6 +5770,12 @@
+       status: "stable",
+     },
+     {
++      // CHECK that a BlockNode isn't already being laid out further up on the
++      // stack when entering BlockNode::Layout(). See crbug.com/592731119
++      name: "ReentrantLayoutCheck",
++      status: "stable",
++    },
++    {
+       public: true,
+       name: "RegionCapture",
+       status: {"Android": "experimental", "iOS": "", "default": "stable"},
 diff --git a/third_party/lens_server_proto/search_communication.proto b/third_party/lens_server_proto/search_communication.proto
 index 14a0a93..294c394f 100644
 --- a/third_party/lens_server_proto/search_communication.proto
