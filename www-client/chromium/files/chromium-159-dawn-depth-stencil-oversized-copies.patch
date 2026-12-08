@@ -1,0 +1,387 @@
+Carried fix for restricted crbug 590159189 "[native] Fix oversized
+depth/stencil buffer copies": Dawn's CommandEncoder::CopyBufferToTexture and
+CopyTextureToBuffer split copies with oversized bytesPerRow (> 256 KiB) or
+texelsPerRow (> 16384) into per-row sub-copies, which is invalid for
+depth/stencil textures, whose copies must cover whole subresources (GPU
+process; WebGPU content chooses bytesPerRow). A multi-row depth/stencil copy
+with oversized strides now goes slice by slice through a compact temporary
+buffer, with one whole-subresource buffer<->texture copy per slice, and rows
+whose byte length isn't a multiple of 4 move their last 1-3 bytes through a
+small R8Uint scratch texture, so every command stays within the buffer.
+
+From Dawn main e1411c5725a3039c89be0ee351dfa86bd6332fe3, merged to Dawn's
+chromium/8195 branch (160) as e25e34c4945083ba7e8034a5e9d3b6c40a5c41a0;
+nothing proposed for chromium/8154 (159), whose Dawn (3f639dde0145) splits
+depth/stencil copies per row the same way. Without its tests. Backported:
+159's CommandEncoder has no TrackUsedRenderPipeline/TrackUsedComputePipeline,
+so the new TrackTopLevelBuffer() goes after TrackUsedQuerySet() (same code);
+the rest applies to Dawn 3f639dde0145's files cleanly. Drop this patch once
+159's Dawn roll includes the fix.
+
+diff --git a/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp b/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+index d9262ff..c0b47f3 100644
+--- a/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp
++++ b/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+@@ -33,6 +33,8 @@
+ #include "src/dawn/common/Math.h"
+ #include "src/dawn/native/Buffer.h"
+ #include "src/dawn/native/CommandAllocator.h"
++#include "src/dawn/native/CommandEncoder.h"
++#include "src/dawn/native/Device.h"
+ #include "src/dawn/native/Texture.h"
+ 
+ namespace dawn::native {
+@@ -61,6 +63,74 @@
+ // byte strides in signed 32-bit integers (e.g. NVIDIA Vulkan, crbug.com/583083283) wrap at 2 GiB.
+ constexpr uint64_t kMaxBytesPerImage = 1ull << 28;
+ 
++// TODO(crbug.com/590159189): Consider caching a single 3x1 R8Uint scratch texture on the device
++// rather than creating one per oversized copy if this workaround remains long-term.
++ResultOrError<Ref<TextureBase>> CreateUnalignedTailScratchTexture(DeviceBase* device,
++                                                                  uint32_t remBytes) {
++    TextureDescriptor scratchDesc = {};
++    scratchDesc.dimension = wgpu::TextureDimension::e2D;
++    scratchDesc.format = wgpu::TextureFormat::R8Uint;
++    scratchDesc.size = {remBytes, 1, 1};
++    scratchDesc.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc;
++    return device->CreateTexture(&scratchDesc);
++}
++
++// Copies `size` bytes from `srcBuffer[srcOffset]` to `dstBuffer[dstOffset]` (with 4-byte-aligned
++// offsets) without reading or writing past `size`. Copies the 4-byte-aligned prefix via
++// CopyBufferToBuffer and transfers any trailing 1-3 bytes through `*scratchTexture` (lazily
++// created as a `{remBytes, 1, 1}` R8Uint texture so callers can reuse it across rows).
++// TODO(crbug.com/590159189): Gate the scratch-texture tail behind a device toggle enabled only on
++// non-Apple Macs and WGPU, and remove it once unaligned CopyBufferToBuffer sizes are supported
++// (https://github.com/gpuweb/gpuweb/issues/5203).
++MaybeError CopyBufferToBufferWithUnalignedTail(CommandEncoder* commandEncoder,
++                                               CommandAllocator* allocator,
++                                               BufferBase* srcBuffer,
++                                               uint64_t srcOffset,
++                                               BufferBase* dstBuffer,
++                                               uint64_t dstOffset,
++                                               uint64_t size,
++                                               Ref<TextureBase>* scratchTexture) {
++    DAWN_ASSERT(srcOffset % kCopyBufferToBufferOffsetAlignment == 0);
++    DAWN_ASSERT(dstOffset % kCopyBufferToBufferOffsetAlignment == 0);
++    DAWN_ASSERT(srcOffset + size <= srcBuffer->GetSize());
++    DAWN_ASSERT(dstOffset + size <= dstBuffer->GetSize());
++
++    const uint64_t alignedBytes = AlignDown(size, kCopyBufferToBufferOffsetAlignment);
++    if (alignedBytes > 0) {
++        CopyBufferToBufferCmd* b2b =
++            allocator->Allocate<CopyBufferToBufferCmd>(Command::CopyBufferToBuffer);
++        b2b->source = srcBuffer;
++        b2b->sourceOffset = srcOffset;
++        b2b->destination = dstBuffer;
++        b2b->destinationOffset = dstOffset;
++        b2b->size = alignedBytes;
++    }
++
++    const uint32_t remBytes = checked_cast<uint32_t>(size - alignedBytes);
++    if (remBytes == 0) {
++        return {};
++    }
++
++    if (*scratchTexture == nullptr) {
++        DAWN_TRY_ASSIGN(*scratchTexture,
++                        CreateUnalignedTailScratchTexture(commandEncoder->GetDevice(), remBytes));
++    }
++    DAWN_ASSERT((*scratchTexture)->GetBaseSize().width >= remBytes);
++
++    TexelCopyBufferInfo tailSrc = {};
++    tailSrc.buffer = srcBuffer;
++    tailSrc.layout.offset = srcOffset + alignedBytes;
++    TexelCopyTextureInfo scratchInfo = {};
++    scratchInfo.texture = scratchTexture->Get();
++    TexelCopyBufferInfo tailDst = {};
++    tailDst.buffer = dstBuffer;
++    tailDst.layout.offset = dstOffset + alignedBytes;
++    const Extent3D tailExtent = {remBytes, 1, 1};
++    commandEncoder->APICopyBufferToTexture(&tailSrc, &scratchInfo, &tailExtent);
++    commandEncoder->APICopyTextureToBuffer(&scratchInfo, &tailDst, &tailExtent);
++    return {};
++}
++
+ }  // namespace
+ 
+ bool NeedsBufferTextureCopySplitForOversizedRow(const BufferCopy& bufferCopy,
+@@ -93,6 +163,19 @@
+     return NeedsBufferTextureCopySplitForOversizedRow(bufferCopy, copySize, blockInfo);
+ }
+ 
++bool NeedsTempBufferForOversizedRowCopy(const BufferCopy& bufferCopy,
++                                        const TextureCopy& textureCopy,
++                                        const BlockExtent3D& copySize,
++                                        const TypedTexelBlockInfo& blockInfo) {
++    DAWN_ASSERT(textureCopy.texture != nullptr);
++    if (!textureCopy.texture->GetFormat().HasDepthOrStencil() ||
++        copySize.height <= BlockCount{1u}) {
++        return false;
++    }
++    const BlockExtent3D sliceSize{copySize.width, copySize.height, BlockCount{1u}};
++    return NeedsBufferTextureCopySplitForOversizedRow(bufferCopy, sliceSize, blockInfo);
++}
++
+ MaybeError ForEachSplitBufferTextureCopyForOversizedRow(
+     const BufferCopy& bufferCopy,
+     const TextureCopy& textureCopy,
+@@ -169,6 +252,7 @@
+                                              const TextureCopy& textureCopy,
+                                              const BlockExtent3D& copySize,
+                                              const TypedTexelBlockInfo& blockInfo) {
++    DAWN_ASSERT(!NeedsTempBufferForOversizedRowCopy(bufferCopy, textureCopy, copySize, blockInfo));
+     MaybeError result = ForEachSplitBufferTextureCopyForOversizedRow(
+         bufferCopy, textureCopy, copySize, blockInfo,
+         [&](const BufferCopy& subBufferCopy, const TextureCopy& subTextureCopy,
+@@ -192,6 +276,7 @@
+                                              const TextureCopy& textureCopy,
+                                              const BlockExtent3D& copySize,
+                                              const TypedTexelBlockInfo& blockInfo) {
++    DAWN_ASSERT(!NeedsTempBufferForOversizedRowCopy(bufferCopy, textureCopy, copySize, blockInfo));
+     MaybeError result = ForEachSplitBufferTextureCopyForOversizedRow(
+         bufferCopy, textureCopy, copySize, blockInfo,
+         [&](const BufferCopy& subBufferCopy, const TextureCopy& subTextureCopy,
+@@ -210,4 +295,129 @@
+     DAWN_ASSERT(!result.IsError());
+ }
+ 
++MaybeError CopyBufferToTextureViaTempBufferForOversizedRow(CommandEncoder* commandEncoder,
++                                                           CommandAllocator* allocator,
++                                                           const BufferCopy& bufferCopy,
++                                                           const TextureCopy& textureCopy,
++                                                           const BlockExtent3D& copySize,
++                                                           const TypedTexelBlockInfo& blockInfo) {
++    DeviceBase* device = commandEncoder->GetDevice();
++    DAWN_ASSERT(device->IsLockedByCurrentThreadIfNeeded());
++    DAWN_CHECK(!copySize.IsEmpty());
++    DAWN_ASSERT(NeedsTempBufferForOversizedRowCopy(bufferCopy, textureCopy, copySize, blockInfo));
++
++    const uint64_t rowBytes = blockInfo.ToBytes(copySize.width);
++    const uint64_t copyRowBytes = Align(rowBytes, kCopyBufferToBufferOffsetAlignment);
++    const uint64_t compactBytesPerRow = Align(rowBytes, uint64_t{kTextureBytesPerRowAlignment});
++    const uint64_t sliceHeight = static_cast<uint64_t>(copySize.height);
++    const uint64_t compactSliceBytes = compactBytesPerRow * (sliceHeight - 1) + copyRowBytes;
++
++    BufferDescriptor tempBufferDesc = {};
++    tempBufferDesc.size = compactSliceBytes;
++    tempBufferDesc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc;
++    Ref<BufferBase> tempBuffer;
++    DAWN_TRY_ASSIGN(tempBuffer, device->CreateBuffer(&tempBufferDesc));
++    commandEncoder->TrackTopLevelBuffer(tempBuffer.Get());
++    // Every row read by CopyBufferToTexture is written before each slice copy, and row padding
++    // bytes are never read.
++    tempBuffer->SetInitialized(true);
++
++    const uint64_t srcBytesPerRow = blockInfo.ToBytes(bufferCopy.blocksPerRow);
++    const uint64_t srcBytesPerImage =
++        blockInfo.ToBytes(bufferCopy.blocksPerRow * bufferCopy.rowsPerImage);
++    const BlockOrigin3D dstOrigin = blockInfo.ToBlock(textureCopy.origin);
++    const BlockExtent3D sliceSize{copySize.width, copySize.height, BlockCount{1u}};
++
++    Ref<TextureBase> scratchTexture;
++    for (BlockCount z{0u}; z < copySize.depthOrArrayLayers; z += BlockCount{1u}) {
++        const uint64_t layerOffset =
++            bufferCopy.offset + static_cast<uint64_t>(z) * srcBytesPerImage;
++        for (BlockCount y{0u}; y < copySize.height; y += BlockCount{1u}) {
++            const uint64_t rowOffset = layerOffset + static_cast<uint64_t>(y) * srcBytesPerRow;
++            const uint64_t dstRowOffset = static_cast<uint64_t>(y) * compactBytesPerRow;
++            // Round up to 4 bytes when trailing source bytes are available so only a tightly sized
++            // final row needs the R8Uint tail copy.
++            const uint64_t bytesToCopy = (rowOffset + copyRowBytes <= bufferCopy.buffer->GetSize())
++                                             ? copyRowBytes
++                                             : rowBytes;
++            DAWN_TRY(CopyBufferToBufferWithUnalignedTail(
++                commandEncoder, allocator, bufferCopy.buffer.Get(), rowOffset, tempBuffer.Get(),
++                dstRowOffset, bytesToCopy, &scratchTexture));
++        }
++
++        CopyBufferToTextureCmd* b2t =
++            allocator->Allocate<CopyBufferToTextureCmd>(Command::CopyBufferToTexture);
++        b2t->source.buffer = tempBuffer;
++        b2t->source.offset = 0;
++        b2t->source.blocksPerRow = blockInfo.BytesToBlocks(compactBytesPerRow);
++        b2t->source.rowsPerImage = copySize.height;
++        b2t->destination = textureCopy;
++        b2t->destination.origin =
++            blockInfo.ToTexel(BlockOrigin3D{dstOrigin.x, dstOrigin.y, dstOrigin.z + z});
++        b2t->copySize = blockInfo.ToTexel(sliceSize);
++        DAWN_ASSERT(!NeedsBufferTextureCopySplitForOversizedRow(b2t->source, sliceSize, blockInfo));
++    }
++    return {};
++}
++
++MaybeError CopyTextureToBufferViaTempBufferForOversizedRow(CommandEncoder* commandEncoder,
++                                                           CommandAllocator* allocator,
++                                                           const TextureCopy& textureCopy,
++                                                           const BufferCopy& bufferCopy,
++                                                           const BlockExtent3D& copySize,
++                                                           const TypedTexelBlockInfo& blockInfo) {
++    DeviceBase* device = commandEncoder->GetDevice();
++    DAWN_ASSERT(device->IsLockedByCurrentThreadIfNeeded());
++    DAWN_CHECK(!copySize.IsEmpty());
++    DAWN_ASSERT(NeedsTempBufferForOversizedRowCopy(bufferCopy, textureCopy, copySize, blockInfo));
++
++    const uint64_t rowBytes = blockInfo.ToBytes(copySize.width);
++    const uint64_t copyRowBytes = Align(rowBytes, kCopyBufferToBufferOffsetAlignment);
++    const uint64_t compactBytesPerRow = Align(rowBytes, uint64_t{kTextureBytesPerRowAlignment});
++    const uint64_t sliceHeight = static_cast<uint64_t>(copySize.height);
++    const uint64_t compactSliceBytes = compactBytesPerRow * (sliceHeight - 1) + copyRowBytes;
++
++    BufferDescriptor tempBufferDesc = {};
++    tempBufferDesc.size = compactSliceBytes;
++    tempBufferDesc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc;
++    Ref<BufferBase> tempBuffer;
++    DAWN_TRY_ASSIGN(tempBuffer, device->CreateBuffer(&tempBufferDesc));
++    commandEncoder->TrackTopLevelBuffer(tempBuffer.Get());
++    // Every byte read from tempBuffer is written by the preceding CopyTextureToBuffer.
++    tempBuffer->SetInitialized(true);
++
++    Ref<TextureBase> scratchTexture;
++    const uint64_t dstBytesPerRow = blockInfo.ToBytes(bufferCopy.blocksPerRow);
++    const uint64_t dstBytesPerImage =
++        blockInfo.ToBytes(bufferCopy.blocksPerRow * bufferCopy.rowsPerImage);
++    const BlockOrigin3D srcOrigin = blockInfo.ToBlock(textureCopy.origin);
++    const BlockExtent3D sliceSize{copySize.width, copySize.height, BlockCount{1u}};
++
++    for (BlockCount z{0u}; z < copySize.depthOrArrayLayers; z += BlockCount{1u}) {
++        CopyTextureToBufferCmd* t2b =
++            allocator->Allocate<CopyTextureToBufferCmd>(Command::CopyTextureToBuffer);
++        t2b->source = textureCopy;
++        t2b->source.origin =
++            blockInfo.ToTexel(BlockOrigin3D{srcOrigin.x, srcOrigin.y, srcOrigin.z + z});
++        t2b->destination.buffer = tempBuffer;
++        t2b->destination.offset = 0;
++        t2b->destination.blocksPerRow = blockInfo.BytesToBlocks(compactBytesPerRow);
++        t2b->destination.rowsPerImage = copySize.height;
++        t2b->copySize = blockInfo.ToTexel(sliceSize);
++        DAWN_ASSERT(
++            !NeedsBufferTextureCopySplitForOversizedRow(t2b->destination, sliceSize, blockInfo));
++
++        const uint64_t layerOffset =
++            bufferCopy.offset + static_cast<uint64_t>(z) * dstBytesPerImage;
++        for (BlockCount y{0u}; y < copySize.height; y += BlockCount{1u}) {
++            const uint64_t srcRowOffset = static_cast<uint64_t>(y) * compactBytesPerRow;
++            const uint64_t dstRowOffset = layerOffset + static_cast<uint64_t>(y) * dstBytesPerRow;
++            DAWN_TRY(CopyBufferToBufferWithUnalignedTail(
++                commandEncoder, allocator, tempBuffer.Get(), srcRowOffset, bufferCopy.buffer.Get(),
++                dstRowOffset, rowBytes, &scratchTexture));
++        }
++    }
++    return {};
++}
++
+ }  // namespace dawn::native
+diff --git a/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.h b/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.h
+index 18a195f..287e7e4 100644
+--- a/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.h
++++ b/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.h
+@@ -36,6 +36,7 @@
+ namespace dawn::native {
+ 
+ class CommandAllocator;
++class CommandEncoder;
+ 
+ // Determines whether a buffer<->texture copy needs to be split for oversized rows. This happens
+ // when `bufferCopy`'s bytes per row, texels per row, or multi-slice bytes per image overflows the
+@@ -52,6 +53,15 @@
+                                                 const BlockExtent3D& copySize,
+                                                 const TypedTexelBlockInfo& blockInfo);
+ 
++// Returns true when an oversized buffer<->texture copy cannot be split directly per row (because
++// it is a multi-row depth/stencil copy whose single-slice per-row strides exceed limits, and
++// depth/stencil copies must cover whole subresources) and must instead go through a compact
++// temporary buffer.
++bool NeedsTempBufferForOversizedRowCopy(const BufferCopy& bufferCopy,
++                                        const TextureCopy& textureCopy,
++                                        const BlockExtent3D& copySize,
++                                        const TypedTexelBlockInfo& blockInfo);
++
+ // Splits {bufferCopy, textureCopy, copySize} as needed so each sub-copy stays within
+ // kMaxTexelsPerRow, kMaxBytesPerRow, and kMaxBytesPerImage, invoking `func` for each one in order:
+ // a single copy unchanged if no split is needed, one sub-copy per slice if only multi-slice
+@@ -83,6 +93,29 @@
+                                              const BlockExtent3D& copySize,
+                                              const TypedTexelBlockInfo& blockInfo);
+ 
++// Copies each slice of an oversized multi-row buffer-to-texture copy from `bufferCopy.buffer` into
++// a compact temporary buffer, then allocates one full-slice CopyBufferToTextureCmd per slice into
++// `allocator`. Requires the device guard to be held, `NeedsTempBufferForOversizedRowCopy` to be
++// true, and 4-byte-aligned `bufferCopy.offset` and row byte stride.
++MaybeError CopyBufferToTextureViaTempBufferForOversizedRow(CommandEncoder* commandEncoder,
++                                                           CommandAllocator* allocator,
++                                                           const BufferCopy& bufferCopy,
++                                                           const TextureCopy& textureCopy,
++                                                           const BlockExtent3D& copySize,
++                                                           const TypedTexelBlockInfo& blockInfo);
++
++// Copies each slice of an oversized multi-row texture-to-buffer copy into a compact temporary
++// buffer by allocating one full-slice CopyTextureToBufferCmd per slice into `allocator`, then
++// copies each row into `bufferCopy.buffer`. Requires the device guard to be held,
++// `NeedsTempBufferForOversizedRowCopy` to be true, and 4-byte-aligned `bufferCopy.offset` and row
++// byte stride.
++MaybeError CopyTextureToBufferViaTempBufferForOversizedRow(CommandEncoder* commandEncoder,
++                                                           CommandAllocator* allocator,
++                                                           const TextureCopy& textureCopy,
++                                                           const BufferCopy& bufferCopy,
++                                                           const BlockExtent3D& copySize,
++                                                           const TypedTexelBlockInfo& blockInfo);
++
+ }  // namespace dawn::native
+ 
+ #endif  // SRC_DAWN_NATIVE_BUFFERTEXTURECOPYOVERSIZEDROW_H_
+diff --git a/third_party/dawn/src/dawn/native/CommandEncoder.cpp b/third_party/dawn/src/dawn/native/CommandEncoder.cpp
+index fbac832..e9b777f 100644
+--- a/third_party/dawn/src/dawn/native/CommandEncoder.cpp
++++ b/third_party/dawn/src/dawn/native/CommandEncoder.cpp
+@@ -1385,6 +1385,10 @@
+     mUsedQuerySets.insert(querySet);
+ }
+ 
++void CommandEncoder::TrackTopLevelBuffer(BufferBase* buffer) {
++    mTopLevelBuffers.insert(buffer);
++}
++
+ ityp::vector<PassIndex, IndirectDrawMetadata> CommandEncoder::AcquireIndirectDrawMetadata() {
+     return mEncodingContext.AcquireIndirectDrawMetadata();
+ }
+@@ -1965,6 +1969,14 @@
+ 
+                 return {};
+             }
++            if (NeedsTempBufferForOversizedRowCopy(src, dst, blockCopySize, blockInfo)) {
++                // TODO(crbug.com/dawn/1618): Create temp resources at submit time so locking
++                // isn't needed here.
++                auto deviceGuard = GetDevice()->GetGuard();
++                DAWN_TRY(CopyBufferToTextureViaTempBufferForOversizedRow(this, allocator, src, dst,
++                                                                         blockCopySize, blockInfo));
++                return {};
++            }
+             // Emit the copy, splitting into per-slice or per-row sub-copies if oversized.
+             SplitCopyBufferToTextureForOversizedRow(allocator, src, dst, blockCopySize, blockInfo);
+             return {};
+@@ -2061,6 +2073,14 @@
+                 return {};
+             }
+ 
++            if (NeedsTempBufferForOversizedRowCopy(dst, src, blockCopySize, blockInfo)) {
++                // TODO(crbug.com/dawn/1618): Create temp resources at submit time so locking
++                // isn't needed here.
++                auto deviceGuard = GetDevice()->GetGuard();
++                DAWN_TRY(CopyTextureToBufferViaTempBufferForOversizedRow(this, allocator, src, dst,
++                                                                         blockCopySize, blockInfo));
++                return {};
++            }
+             // Emit the copy, splitting into per-slice or per-row sub-copies if oversized.
+             SplitCopyTextureToBufferForOversizedRow(allocator, dst, src, blockCopySize, blockInfo);
+             return {};
+diff --git a/third_party/dawn/src/dawn/native/CommandEncoder.h b/third_party/dawn/src/dawn/native/CommandEncoder.h
+index 9aa768e..990f48e 100644
+--- a/third_party/dawn/src/dawn/native/CommandEncoder.h
++++ b/third_party/dawn/src/dawn/native/CommandEncoder.h
+@@ -67,4 +67,5 @@
+     void TrackUsedQuerySet(QuerySetBase* querySet);
++    void TrackTopLevelBuffer(BufferBase* buffer);
+ 
+     // Dawn API
+     ComputePassEncoder* APIBeginComputePass(const ComputePassDescriptor* descriptor);
