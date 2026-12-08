@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.100 tag, up to #2740 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.100 tag, up to #2742 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -234,8 +234,16 @@ KEYWORDS="~amd64 ~arm64"
 # manager used after a re-entrant close (crbug 590071831; merged to 160), same-document history
 # navigations sending a frame entry's state to a RenderFrameHost of another site (crbugs
 # 584893933, 586072209; merged to 160), SimpleCache entry files ending in stale bytes before
-# Close() writes their EOF record (crbug 589852955; merged to 160), and content settings observers
-# notified twice after the first call destroyed them (crbug 591887565; merged to 160).
+# Close() writes their EOF record (crbug 589852955; merged to 160), content settings observers
+# notified twice after the first call destroyed them (crbug 591887565; merged to 160), Dawn
+# splitting oversized depth/stencil buffer copies into per-row sub-copies (crbug 590159189; in
+# Dawn's 160 branch; backported), Dawn's Stencil8 texture-to-buffer blit ORing copied bytes into
+# the buffer's old contents (crbug 590159189; in Dawn's 160 branch), TextTracks left registered
+# with a media element's old document's StyleEngine after removal or adoption (crbug 591253717;
+# merged to 160; backported), Turboshaft's graph builder taking Phi inputs and frame states from
+# blocks that ended early (crbug 592581501; in V8's 16.0 branch; backported), and Dawn's integer
+# range analysis on AMD Mesa, whose driver mishandles the unclamped array accesses (crbug
+# 591582668; in Dawn's 159 branch, not yet rolled).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.100-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -278,6 +286,11 @@ CHROMIUM_FIXES=(
 	chromium-159-history-navigation-check-rfh.patch
 	chromium-159-simple-cache-zeroed-eof-slot.patch
 	chromium-159-content-settings-observer-single-call.patch
+	chromium-159-dawn-depth-stencil-oversized-copies.patch
+	chromium-159-dawn-stencil8-blit-mask.patch
+	chromium-159-text-track-style-engine-registration.patch
+	chromium-159-v8-turboshaft-graph-builder-emitted-control.patch
+	chromium-159-dawn-amd-mesa-no-range-analysis.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
