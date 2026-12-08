@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.100 tag, up to #2713 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.100 tag, up to #2740 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -221,13 +221,12 @@ KEYWORDS="~amd64 ~arm64"
 # to 160), TurboFan's ReduceJSToObject() widening the receiver type (crbug 592586831; in V8's 16.0
 # branch), view transitions kept by the old document after SkipTransition() moved their element to
 # another document (crbug 591887568; merged to 160), ORB stripping the headers of blocked
-# responses in place, shared with cached signed exchanges (crbug 584002294; merged to 160),
-# Turboshaft's instruction selector covering a load it also materialized (crbug 585625637; in V8's
-# 16.0 branch), the contextual searchbox using a session destroyed by its own lookup after a tab
-# context fetch (crbug 590484048; merged to 160), the PDF viewer accepting scripting messages from
-# other origins (crbug 589392173; merged to 160), the PDF plugin client updating Blink's selection
-# and text input synchronously from plugin callbacks (crbug 585383535; merged to 160), the load
-# event firing synchronously inside ResourceFetcher::StartLoad() (crbug 590435432; merged to 160),
+# responses in place, shared with cached signed exchanges (crbug 584002294; merged to 160), the
+# contextual searchbox using a session destroyed by its own lookup after a tab context fetch
+# (crbug 590484048; merged to 160), the PDF viewer accepting scripting messages from other origins
+# (crbug 589392173; merged to 160), the PDF plugin client updating Blink's selection and text
+# input synchronously from plugin callbacks (crbug 585383535; merged to 160), the load event
+# firing synchronously inside ResourceFetcher::StartLoad() (crbug 590435432; merged to 160),
 # IntersectionObserver computing stale entries of targets moved to another frame (crbug 589824264;
 # merged to 160), ConnectJobs destroyed reentrantly while the socket pool flushes its groups
 # (crbug 589666177; merged to 160), editing commands continuing on a Document that a navigation
@@ -235,10 +234,8 @@ KEYWORDS="~amd64 ~arm64"
 # manager used after a re-entrant close (crbug 590071831; merged to 160), same-document history
 # navigations sending a frame entry's state to a RenderFrameHost of another site (crbugs
 # 584893933, 586072209; merged to 160), SimpleCache entry files ending in stale bytes before
-# Close() writes their EOF record (crbug 589852955; merged to 160), local mask-image references
-# shared across tree scopes by the MatchedPropertiesCache (crbug 591913153; merged to 160), and
-# content settings observers notified twice after the first call destroyed them (crbug 591887565;
-# merged to 160).
+# Close() writes their EOF record (crbug 589852955; merged to 160), and content settings observers
+# notified twice after the first call destroyed them (crbug 591887565; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.100-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -270,7 +267,6 @@ CHROMIUM_FIXES=(
 	chromium-159-v8-js-to-object-type-guard.patch
 	chromium-159-view-transition-owning-document-after-skip.patch
 	chromium-159-orb-blocked-headers-no-in-place-mutation.patch
-	chromium-159-v8-turboshaft-can-cover-exclusive-use.patch
 	chromium-159-contextual-searchbox-tab-context-session-swap.patch
 	chromium-159-pdf-scripting-message-sender-origin.patch
 	chromium-159-pdf-plugin-client-defer-blink-updates.patch
@@ -281,7 +277,6 @@ CHROMIUM_FIXES=(
 	chromium-159-web-contents-modal-dialog-manager-views-reentrancy.patch
 	chromium-159-history-navigation-check-rfh.patch
 	chromium-159-simple-cache-zeroed-eof-slot.patch
-	chromium-159-mask-image-local-tree-scoped.patch
 	chromium-159-content-settings-observer-single-call.patch
 )
 
