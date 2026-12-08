@@ -1,10 +1,10 @@
 Chromium 159.0.8154.100 + the later changes of its release branch, up to
-bebbd097ca87559720f74d109c687da42c7c9211 (refs/branch-heads/8154@{#2759}), for the
+1bccae4f3bd1d28c8f2badf73ff009ccbde11dff (refs/branch-heads/8154@{#2762}), for the
 159.0.8154.100 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.100.patch). The newest change it carries is
-8154@{#2757}.
+8154@{#2762}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..bebbd097ca87 and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..1bccae4f3bd1 and
 the dependencies whose DEPS revision changed: Dawn 4a7467e9a2b2..9281163a15e7 (under
 third_party/dawn/), Skia 0cd6a1608149..8dd5129a3385 (under third_party/skia/), V8
 b9b1968b93c6..acc05803fe17 (under v8/), as served by Gitiles, with scripts/chromium-
@@ -46,6 +46,8 @@ Commits contributing to it (oldest first):
   28334ef4b685 Roll commits from side projects in M159 (Dawn 3f639dde0145..9281163a15e7, 8154@{#2747})
   7f5b0ca9d6f3 [M159] Keep FrameNavigationDisabler active across FrameLoader::CommitDocumentLoader() (8154@{#2754})
   4a18864e8a46 Roll commits from side projects in M159 (Skia 0cd6a1608149..8dd5129a3385, 8154@{#2757})
+  4687e2657ec8 [M159] [MimeHandlerView] Clear frame containers on navigation (8154@{#2761})
+  1bccae4f3bd1 [M159] Fix case where ConnectJobs cancel other ConnectJobs on destruction. (8154@{#2762})
 Dependency commits of those rolls that touch kept files:
   bca6dcd26423 [M159] [vulkan] Fix Win Intel multi-layer copy hang/crash (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.cpp)
   39a53a3d37bc [M159] [native] Fix off-by-one in oversized copy row thresholds (Dawn: src/dawn/native/BufferTextureCopyOversizedRow.cpp)
@@ -59,7 +61,7 @@ Dependency commits of those rolls that touch kept files:
   acc05803fe17 Version 15.9.128.65 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.100 tree; every patched file is byte-identical to its
-version at bebbd097ca87 (or Dawn's 9281163a15e7) (or Skia's 8dd5129a3385) (or V8's
+version at 1bccae4f3bd1 (or Dawn's 9281163a15e7) (or Skia's 8dd5129a3385) (or V8's
 acc05803fe17).
 
 Apply with git apply.
@@ -883,6 +885,506 @@ index a1b68f1..e2381068 100644
   public:
    struct SwitchCalibrationData {
      SwitchCalibrationData();
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
+index def9a888..433bbcd 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
+@@ -141,12 +141,15 @@
+ void MimeHandlerViewContainerManager::ReadyToCommitNavigation(
+     blink::WebDocumentLoader* document_loader) {
+   // At this point the <embed> element is not yet attached to the DOM and the
+-  // |post_message_support_|, if any, had been created for a previous page. Note
+-  // that this scenario comes up when a same-process navigation between two PDF
+-  // files happens in the same RenderFrame (e.g., some of
++  // `post_message_support_` and `frame_containers_`, if any, had been created
++  // for a previous page. Note that this scenario comes up when a same-process
++  // navigation reuses the same RenderFrame (e.g., navigating away from an
++  // initial empty document, or between two PDF files in some
+   // PDFExtensionLoadTest tests).
+   post_message_support_.reset();
+   plugin_element_ = blink::WebElement();
++  frame_containers_.clear();
++  SelfDeleteIfNecessary();
+ }
+ 
+ void MimeHandlerViewContainerManager::OnDestruct() {
+@@ -199,27 +202,34 @@
+     post_message_support_->SetActive();
+     return;
+   }
+-  for (auto& frame_container : frame_containers_) {
+-    if (frame_container->post_message_support()->is_active())
++  for (auto it = frame_containers_.begin(); it != frame_containers_.end();) {
++    MimeHandlerViewFrameContainer* frame_container = it->get();
++    if (frame_container->post_message_support()->is_active()) {
++      ++it;
+       continue;
+-    if (frame_container->resource_url() != resource_url)
++    }
++    if (frame_container->resource_url() != resource_url) {
++      ++it;
+       continue;
++    }
+     // To ensure the postMessages will be sent to the right target frame, we
+     // double check with the browser if the target frame's Routing ID makes
+     // sense.
+     if (!frame_container->AreFramesAlive()) {
+-      // At this point we expect a content frame inside the |plugin_element|
++      // At this point we expect a content frame inside the `plugin_element`
+       // as well as a first child corresponding to the <iframe> used to attach
+-      // MimeHandlerViewGuest.
+-      return;
++      // MimeHandlerViewGuest, still owned by this frame's current document.
++      // Remove the stale container and continue searching so a subsequent
++      // valid container with the same URL can still be activated.
++      it = frame_containers_.erase(it);
++      continue;
+     }
+ 
+     frame_container->set_element_instance_id(element_instance_id);
+     auto* content_frame = frame_container->GetContentFrame();
+     blink::FrameToken content_frame_token = content_frame->GetFrameToken();
+-    blink::FrameToken guest_frame_token;
+-    if (content_frame->FirstChild())
+-      guest_frame_token = content_frame->FirstChild()->GetFrameToken();
++    blink::FrameToken guest_frame_token =
++        content_frame->FirstChild()->GetFrameToken();
+     // TODO(ekaramad); The FrameTokens here might have changed since the plugin
+     // has been navigated to load MimeHandlerView. We should double check these
+     // with the browser first (https://crbug.com/40624996).
+@@ -230,6 +240,7 @@
+ 
+     return;
+   }
++  SelfDeleteIfNecessary();
+ }
+ 
+ MimeHandlerViewFrameContainer*
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
+index 65311f90c..0324726 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
+@@ -97,6 +97,8 @@
+   PostMessageSupport* GetPostMessageSupport();
+ 
+   // content::RenderFrameObserver.
++  // Note: Calling this function may delete `this` if not serving a full-page
++  // MimeHandlerView.
+   void ReadyToCommitNavigation(
+       blink::WebDocumentLoader* document_loader) override;
+   void OnDestruct() override;
+@@ -141,7 +143,8 @@
+   // is no web-accessible scriptable object exposed.
+   std::unique_ptr<PostMessageSupport> post_message_support_;
+ 
+-  // Contains all the MimeHandlerViewFrameContainers under |render-frame()|.
++  // Contains all the MimeHandlerViewFrameContainers under `render_frame()`'s
++  // current document. Cleared when a new document commits in `render_frame()`.
+   std::vector<std::unique_ptr<MimeHandlerViewFrameContainer>> frame_containers_;
+ 
+   // Used to match against plugin elements that request a scriptable object. The
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
+index 8a9e50b9..f5dbd60 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
+@@ -55,11 +55,13 @@
+ }
+ 
+ bool MimeHandlerViewFrameContainer::AreFramesAlive() {
+-  if (!GetContentFrame() || !GetContentFrame()->FirstChild()) {
+-    container_manager_->RemoveFrameContainer(this, false /* retain_manager */);
++  blink::WebFrame* content_frame = GetContentFrame();
++  if (!content_frame || !content_frame->FirstChild()) {
+     return false;
+   }
+-  return true;
++  blink::WebLocalFrame* source_frame = GetSourceFrame();
++  return plugin_element_.GetDocument() == source_frame->GetDocument() &&
++         content_frame->Parent() == source_frame;
+ }
+ 
+ void MimeHandlerViewFrameContainer::SetFrameTokens(
+@@ -74,9 +76,8 @@
+ }
+ 
+ bool MimeHandlerViewFrameContainer::AreFramesValid() {
+-  if (!AreFramesAlive())
+-    return false;
+-  if (content_frame_token_ == GetContentFrame()->GetFrameToken() &&
++  if (AreFramesAlive() &&
++      content_frame_token_ == GetContentFrame()->GetFrameToken() &&
+       guest_frame_token_ == GetContentFrame()->FirstChild()->GetFrameToken()) {
+     return true;
+   }
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
+index 177086e..8c11cf5b 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
+@@ -62,9 +62,9 @@
+ 
+   blink::WebFrame* GetContentFrame() const;
+ 
+-  // Verifies if the frames are valid and if so, the proxy IDs match the
+-  // expected values. Note: calling this method might lead to the destruction of
+-  // MimeHandlerViewFrameContainer (if the frames are not alive).
++  // Verifies that `plugin_element_` still belongs to `GetSourceFrame()`'s
++  // current document and that its content frame (parented by
++  // `GetSourceFrame()`) and first child (guest) frame are alive.
+   bool AreFramesAlive();
+ 
+   // Establishes the expected FrameTokens for the content frame and its first
+diff --git a/net/socket/connect_job.cc b/net/socket/connect_job.cc
+index cd070a0..43303c4 100644
+--- a/net/socket/connect_job.cc
++++ b/net/socket/connect_job.cc
+@@ -8,6 +8,7 @@
+ #include <string>
+ #include <utility>
+ 
++#include "base/check.h"
+ #include "base/containers/flat_set.h"
+ #include "base/trace_event/trace_event.h"
+ #include "net/base/connection_endpoint_metadata.h"
+@@ -104,8 +105,9 @@
+ 
+ ConnectJob::~ConnectJob() {
+   // Log end of Connect event if ConnectJob was still in-progress when
+-  // destroyed.
+-  if (delegate_) {
++  // destroyed. `net_error_` is used instead of `delegate_`, since the delegate
++  // may have been detached.
++  if (!net_error_.has_value()) {
+     StopTimerAndLogConnectCompletion(ERR_ABORTED);
+   }
+   if (top_level_job_) {
+@@ -122,6 +124,13 @@
+   ChangePriorityInternal(priority);
+ }
+ 
++void ConnectJob::DetachDelegate() {
++  // Completion isn't logged until destruction, so subclasses can destroy nested
++  // ConnectJobs that share `net_log_` first, and their events end first.
++  timer_.Stop();
++  delegate_ = nullptr;
++}
++
+ int ConnectJob::Connect() {
+   if (!timeout_duration_.is_zero()) {
+     timer_.Start(FROM_HERE, timeout_duration_, this, &ConnectJob::OnTimeout);
+@@ -193,6 +202,9 @@
+ }
+ 
+ void ConnectJob::NotifyDelegateOfCompletion(int rv) {
++  // Not valid after completion or DetachDelegate().
++  CHECK(delegate_);
++
+   TRACE_EVENT0(NetTracingCategory(), "ConnectJob::NotifyDelegateOfCompletion");
+   // The delegate will own |this|.
+   Delegate* delegate = delegate_;
+@@ -206,6 +218,8 @@
+     const HttpResponseInfo& response,
+     HttpAuthController* auth_controller,
+     base::OnceClosure restart_with_auth_callback) {
++  // Not valid after completion or DetachDelegate().
++  CHECK(delegate_);
+   delegate_->OnNeedsProxyAuth(response, auth_controller,
+                               std::move(restart_with_auth_callback), this);
+ }
+diff --git a/net/socket/connect_job.h b/net/socket/connect_job.h
+index 741268c..b9e2019 100644
+--- a/net/socket/connect_job.h
++++ b/net/socket/connect_job.h
+@@ -223,6 +223,14 @@
+ 
+   void ChangePriority(RequestPriority priority);
+ 
++  // Detaches the ConnectJob from its delegate, which will not be notified of
++  // anything else, and stops the timeout timer. If the ConnectJob is still in
++  // progress, it logs that it was aborted when destroyed. Used when the
++  // ConnectJob may be destroyed after its delegate. The ConnectJob must be
++  // destroyed before returning to the message loop, as it will CHECK if it
++  // tries to notify the delegate.
++  void DetachDelegate();
++
+   // Begins connecting the socket.  Returns OK on success, ERR_IO_PENDING if it
+   // cannot complete synchronously without blocking, or another net error code
+   // on error.  In asynchronous completion, the ConnectJob will notify
+diff --git a/net/socket/transport_client_socket_pool.cc b/net/socket/transport_client_socket_pool.cc
+index 8ff9221..f88b0ea0 100644
+--- a/net/socket/transport_client_socket_pool.cc
++++ b/net/socket/transport_client_socket_pool.cc
+@@ -17,6 +17,7 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/location.h"
+ #include "base/memory/ptr_util.h"
++#include "base/memory/stack_allocated.h"
+ #include "base/notreached.h"
+ #include "base/strings/string_util.h"
+ #include "base/task/bind_post_task.h"
+@@ -128,6 +129,41 @@
+   base::TimeTicks start_time;
+ };
+ 
++class TransportClientSocketPool::ScopedDeferConnectJobDestruction {
++  STACK_ALLOCATED();
++
++ public:
++  explicit ScopedDeferConnectJobDestruction(TransportClientSocketPool* pool)
++      : pool_(pool) {
++    ++pool_->defer_connect_job_destruction_depth_;
++  }
++
++  ScopedDeferConnectJobDestruction(const ScopedDeferConnectJobDestruction&) =
++      delete;
++  ScopedDeferConnectJobDestruction& operator=(
++      const ScopedDeferConnectJobDestruction&) = delete;
++
++  ~ScopedDeferConnectJobDestruction() {
++    // Only the outermost instance destroys ConnectJobs. Destroy them before
++    // decrementing the depth, so ConnectJobs removed by re-entrant calls
++    // during destruction are also queued, and destroyed by the loop below,
++    // rather than by the re-entrant calls themselves.
++    if (pool_->defer_connect_job_destruction_depth_ == 1) {
++      while (!pool_->connect_jobs_to_destroy_.empty()) {
++        // Move into a local vector before destroying jobs, in case a
++        // ConnectJob's destructor re-entrantly queues more ConnectJobs.
++        std::vector<std::unique_ptr<ConnectJob>> jobs =
++            std::move(pool_->connect_jobs_to_destroy_);
++        pool_->connect_jobs_to_destroy_.clear();
++      }
++    }
++    --pool_->defer_connect_job_destruction_depth_;
++  }
++
++ private:
++  TransportClientSocketPool* const pool_;
++};
++
+ TransportClientSocketPool::TransportClientSocketPool(
+     size_t socket_soft_cap,
+     size_t max_sockets_per_group,
+@@ -149,10 +185,15 @@
+                                 /*connect_backup_jobs_enabled=*/true) {}
+ 
+ TransportClientSocketPool::~TransportClientSocketPool() {
++  // `this` must not be destroyed re-entrantly, e.g. by a ConnectJob it's
++  // destroying.
++  CHECK_EQ(defer_connect_job_destruction_depth_, 0u);
++
+   // Clean up any idle sockets and pending connect jobs.  Assert that we have no
+   // remaining active sockets or pending requests.  They should have all been
+   // cleaned up prior to |this| being destroyed.
+   FlushWithError(ERR_ABORTED, kSocketPoolDestroyed);
++  DCHECK(connect_jobs_to_destroy_.empty());
+   DCHECK(group_map_.empty());
+   DCHECK(pending_callback_map_.empty());
+   DCHECK_EQ(0u, connecting_socket_count_);
+@@ -620,6 +661,7 @@
+ void TransportClientSocketPool::CancelRequest(const GroupId& group_id,
+                                               ClientSocketHandle* handle,
+                                               bool cancel_connect_job) {
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
+   auto callback_it = pending_callback_map_.find(handle);
+   if (callback_it != pending_callback_map_.end()) {
+     int result = callback_it->second.result;
+@@ -878,6 +920,7 @@
+       break;
+   };
+ 
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
+   base::TimeTicks now = base::TimeTicks::Now();
+   for (auto it = group_map_.begin(); it != group_map_.end();) {
+     it = RefreshGroup(it, now, message);
+@@ -888,6 +931,8 @@
+ // TODO(crbug.com/40181080): Get `server` as SchemeHostPort?
+ void TransportClientSocketPool::OnSSLConfigForServersChanged(
+     const base::flat_set<HostPortPair>& servers) {
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
++
+   // Current time value. Retrieving it once at the function start rather than
+   // inside the inner loop, since it shouldn't change by any meaningful amount.
+   //
+@@ -1164,6 +1209,7 @@
+ void TransportClientSocketPool::FlushWithError(
+     int error,
+     const char* net_log_reason_utf8) {
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
+   CancelAllConnectJobs();
+   CloseIdleSockets(net_log_reason_utf8);
+   CancelAllRequestsWithError(error);
+@@ -1179,7 +1225,17 @@
+   connecting_socket_count_--;
+ 
+   DCHECK(group);
+-  group->RemoveUnboundJob(job);
++  DestroyConnectJobLater(group->RemoveUnboundJob(job));
++}
++
++void TransportClientSocketPool::DestroyConnectJobLater(
++    std::unique_ptr<ConnectJob> job) {
++  // A missing ScopedDeferConnectJobDestruction would leave `job` detached from
++  // its delegate, but alive across message loop iterations.
++  CHECK_GT(defer_connect_job_destruction_depth_, 0u);
++  // The job's delegate is a Group, which may be deleted before `job` is.
++  job->DetachDelegate();
++  connect_jobs_to_destroy_.push_back(std::move(job));
+ }
+ 
+ void TransportClientSocketPool::OnAvailableSocketSlot(const GroupId& group_id,
+@@ -1341,8 +1397,11 @@
+   DCHECK_EQ(group, &group_map_.find(group->group_id())->second);
+   DCHECK(result != OK || job->socket() != nullptr);
+ 
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
++
+   // Check if the ConnectJob is already bound to a Request. If so, result is
+-  // returned to that specific request.
++  // returned to that specific request. Either this or RemoveConnectJob() below
++  // queues `job` for destruction, so it remains usable until this returns.
+   std::optional<Group::BoundRequest> bound_request =
+       group->FindAndRemoveBoundRequestForConnectJob(job);
+   Request* request = nullptr;
+@@ -1377,15 +1436,20 @@
+ 
+     request = bound_request->request.get();
+   } else {
+-    // In this case, RemoveConnectJob(job, _) must be called before exiting this
+-    // method. Otherwise, |job| will be leaked.
+     owned_request = group->PopNextUnboundRequest();
+     request = owned_request.get();
+ 
++    // `job` isn't bound to a request, so remove it from `group`. This only
++    // queues it for destruction, so it can still be used below. This must
++    // happen after popping the request: If the popped request was assigned
++    // `job`, popping it passes `job` on to the next request without a job, or
++    // to the unassigned job list. Removing `job` then won't take a job from a
++    // lower priority request, needlessly changing that job's priority.
++    RemoveConnectJob(job, group);
++
+     if (!request) {
+       if (result == OK)
+         AddIdleSocket(job->PassSocket(), group);
+-      RemoveConnectJob(job, group);
+       if (result != OK) {
+         UpdateExpandabilityAfterRelease();
+       }
+@@ -1412,9 +1476,6 @@
+                                               result);
+   InvokeUserCallbackLater(request->handle(), request->release_callback(),
+                           result, request->socket_tag());
+-  if (!bound_request) {
+-    RemoveConnectJob(job, group);
+-  }
+   // If no socket was handed out, there's a new socket slot available.
+   if (!request->handle()->socket()) {
+     UpdateExpandabilityAfterRelease();
+@@ -1837,7 +1898,11 @@
+   // fails, `this` has been deleted, likely through some reentrancy issue.
+   CHECK(client_socket_pool_->HasGroup(group_id_));
+ 
+-  // Delete active jobs.
++  // Remove active jobs. They're destroyed later, as their destructors may
++  // re-enter the socket pool.
++  for (auto& job : jobs_) {
++    client_socket_pool_->DestroyConnectJobLater(std::move(job));
++  }
+   jobs_.clear();
+   // Stop backup job timer.
+   backup_job_timer_.Stop();
+@@ -1969,6 +2034,7 @@
+       continue;
+     BoundRequest ret = std::move(*bound_pair);
+     bound_requests_.erase(bound_pair);
++    client_socket_pool_->DestroyConnectJobLater(std::move(ret.connect_job));
+     return std::move(ret);
+   }
+   return std::nullopt;
+@@ -1982,6 +2048,8 @@
+     if (bound_pair->request->handle() != client_socket_handle)
+       continue;
+     std::unique_ptr<Request> request = std::move(bound_pair->request);
++    client_socket_pool_->DestroyConnectJobLater(
++        std::move(bound_pair->connect_job));
+     bound_requests_.erase(bound_pair);
+     return request;
+   }
+diff --git a/net/socket/transport_client_socket_pool.h b/net/socket/transport_client_socket_pool.h
+index 28dec21..2e37718 100644
+--- a/net/socket/transport_client_socket_pool.h
++++ b/net/socket/transport_client_socket_pool.h
+@@ -394,6 +394,8 @@
+     // Remove `job` from this group, which must already own `job`. Returns the
+     // removed ConnectJob.
+     std::unique_ptr<ConnectJob> RemoveUnboundJob(ConnectJob* job);
++    // Removes all unbound ConnectJobs, and passes them to the pool's
++    // DestroyConnectJobLater().
+     void RemoveAllUnboundJobs();
+ 
+     bool has_unbound_requests() const { return !unbound_requests_.empty(); }
+@@ -437,13 +439,15 @@
+     const Request* BindRequestToConnectJob(ConnectJob* connect_job);
+ 
+     // Finds the request, if any, bound to `connect_job`, and returns the
+-    // BoundRequest or std::nullopt if there was none.
++    // BoundRequest or std::nullopt if there was none. Passes `connect_job` to
++    // the pool's DestroyConnectJobLater(), so the returned BoundRequest's
++    // `connect_job` is null.
+     std::optional<BoundRequest> FindAndRemoveBoundRequestForConnectJob(
+         ConnectJob* connect_job);
+ 
+     // Finds the bound request, if any, corresponding to `client_socket_handle`
+-    // and returns it. Destroys the ConnectJob bound to the request, if there
+-    // was one.
++    // and returns it. Passes the ConnectJob bound to the request to the pool's
++    // DestroyConnectJobLater().
+     std::unique_ptr<Request> FindAndRemoveBoundRequest(
+         ClientSocketHandle* client_socket_handle);
+ 
+@@ -655,9 +659,22 @@
+   // by `this`.
+   bool FindTopStalledGroup(Group** group, GroupId* group_id);
+ 
+-  // Removes |job| from |group|, which must already own |job|.
++  // Removes |job| from |group|, which must already own |job|, and queues it for
++  // destruction with DestroyConnectJobLater().
+   void RemoveConnectJob(ConnectJob* job, Group* group);
+ 
++  // Destroying a ConnectJob may synchronously re-enter `this`. For example,
++  // destroying a TCP ConnectJob waiting on a DNS-over-HTTPS lookup may cancel
++  // the DoH request, which may be waiting on a socket from `this`.
++  //
++  // To avoid this, ConnectJobs removed from Groups are detached from their
++  // delegate and queued. They're destroyed when the outermost
++  // ScopedDeferConnectJobDestruction goes away, once nothing is iterating over
++  // `group_map_` or holding Group pointers. Public methods and
++  // ConnectJob::Delegate callbacks that may remove ConnectJobs must create one.
++  class ScopedDeferConnectJobDestruction;
++  void DestroyConnectJobLater(std::unique_ptr<ConnectJob> job);
++
+   // Tries to see if we can handle any more requests for |group|.
+   void OnAvailableSocketSlot(const GroupId& group_id, Group* group);
+ 
+@@ -751,7 +768,7 @@
+   // Closes all idle sockets and cancels all unbound ConnectJobs associated with
+   // |it->second|. Also increments the group's generation number, ensuring any
+   // currently existing handed out socket will be silently closed when it is
+-  // returned to the socket pool. Bound ConnectJobs will only be destroyed on
++  // returned to the socket pool. Bound ConnectJobs will only be destroyed
+   // once they complete, as they may be waiting on user input. No request
+   // (including bound ones) will be failed as a result of this call - instead,
+   // new ConnectJobs will be created.
+@@ -815,6 +832,11 @@
+ 
+   std::vector<std::unique_ptr<StreamSocket>> sockets_queued_for_destruction_;
+ 
++  // ConnectJobs waiting to be destroyed. See DestroyConnectJobLater().
++  std::vector<std::unique_ptr<ConnectJob>> connect_jobs_to_destroy_;
++  // Number of live ScopedDeferConnectJobDestructions.
++  size_t defer_connect_job_destruction_depth_ = 0;
++
+ #if DCHECK_IS_ON()
+   // Reentrancy guard for RequestSocketInternal().
+   bool request_in_process_ = false;
 diff --git a/services/device/serial/bluetooth_serial_port_impl.cc b/services/device/serial/bluetooth_serial_port_impl.cc
 index 7498c83..7ab0b1b 100644
 --- a/services/device/serial/bluetooth_serial_port_impl.cc
