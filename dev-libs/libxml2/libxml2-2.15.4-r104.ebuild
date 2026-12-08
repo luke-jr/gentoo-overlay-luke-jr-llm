@@ -9,7 +9,9 @@ EAPI=8
 # carried: Chromium's struct changes to tree.h (xml-attr-extra, widen-extra-field: public
 # ABI), remove-getentropy (its own build), and what 2.15.4 already has. -r100 and up: above
 # ::gentoo's revisions of 2.15.4 (follow them here when there are any), below its next
-# version. Drop each patch once ::gentoo's libxml2 has it.
+# version. Drop each patch once ::gentoo's libxml2 has it. html-uri-angle-brackets-test-results
+# updates the test suite's expected output for escape-angle-brackets-in-html-uri (Chromium
+# deletes libxml's tests); it goes with that patch.
 #
 # Also (-r102, -r103): fixes for libxml2 bugs upstream hasn't fixed as of 2026-12-01: the
 # xmlreader and xmlBufferAddHead ones of CVE-2026-137067 to -137069 and -137072 to -137075,
@@ -72,6 +74,9 @@ PATCHES=(
 	"${FILESDIR}"/${PN}-2.14.2-no-git.patch
 	"${FILESDIR}"/${PN}-2.15.4-chromium-check-xmlGrowCapacity-result.patch
 	"${FILESDIR}"/${PN}-2.15.4-chromium-parser-check-eof-trailing-whitespace.patch
+	"${FILESDIR}"/${PN}-2.15.4-chromium-escape-angle-brackets-in-html-uri.patch
+	"${FILESDIR}"/${PN}-2.15.4-chromium-html-serializer-rawtext-parent.patch
+	"${FILESDIR}"/${PN}-2.15.4-html-uri-angle-brackets-test-results.patch
 	"${FILESDIR}"/${PN}-2.15.4-sec-01-buffer-addhead-nul.patch
 	"${FILESDIR}"/${PN}-2.15.4-sec-02-reader-walker-input-double-free.patch
 	"${FILESDIR}"/${PN}-2.15.4-sec-03-reader-encoding-null-input.patch
