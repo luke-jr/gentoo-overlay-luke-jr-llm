@@ -1,0 +1,1773 @@
+Chromium 159.0.8154.100 + the later changes of its release branch, up to
+5925f0c0e6f78ca0c64d1ca76f505db464004d62 (refs/branch-heads/8154@{#2671}), for the
+159.0.8154.100 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
+chromium-159.0.8154.58-to-159.0.8154.100.patch). The newest change it carries is
+8154@{#2671}.
+
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..5925f0c0e6f7 and
+the dependency whose DEPS revision changed: Dawn 4a7467e9a2b2..39a53a3d37bc (under
+third_party/dawn/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
+(filter.py --branch-fixes, against the 159.0.8154.100 tree's files): left out are files not
+in the release tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN
+files kept), translations other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer
+updates. chrome/VERSION (the branch's "Incrementing VERSION" commits after the
+159.0.8154.100 tag are not tags yet), the DEPS files and the stamp files stay at
+159.0.8154.100.
+
+Commits contributing to it (oldest first):
+  99245f91d639 [M159] Ask WebContentsViewDelegate for top level window when detached (8154@{#2656})
+  d12ba1705d2a [M159] Postpone layout detach of moved elements until slot assignment is clean (8154@{#2658})
+  6012c1b84b36 [M159] Fix UAF in SafetyTipPageInfoBubbleView::RenderFrameDeleted (8154@{#2659})
+  38bfe2440d0f [M159] [frame] Prevent mutating `LocalFrameView::plugins_` while iterating (8154@{#2660})
+  a84a5b5014e7 [M159] Track BFCache buffered bytes via RAII on loaders (8154@{#2661})
+  d526109377cf [M159] Delete RenderProcessHostIsReadyObserver before running its task (8154@{#2663})
+  545391474da2 [M159] bluetooth: Avoid reentry during WebBluetoothServiceImpl destruction (8154@{#2666})
+  9309aa081c77 [M159] Guard NavigationRequest lifetime across AddOrUpdateFrameEntry (8154@{#2667})
+  e3e426868e4f Roll commits from side projects in M159 (Dawn 4a7467e9a2b2..39a53a3d37bc, 8154@{#2669})
+  5925f0c0e6f7 [M159] Ignore trailing dots when computing a site's shard (8154@{#2671})
+Dependency commits of those rolls that touch kept files:
+  bca6dcd26423 [M159] [vulkan] Fix Win Intel multi-layer copy hang/crash (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.cpp)
+  39a53a3d37bc [M159] [native] Fix off-by-one in oversized copy row thresholds (Dawn: src/dawn/native/BufferTextureCopyOversizedRow.cpp)
+
+Checked: applies to the 159.0.8154.100 tree; every patched file is byte-identical to its
+version at 5925f0c0e6f7 (or Dawn's 39a53a3d37bc).
+
+Apply with git apply.
+
+diff --git a/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc b/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
+index a6efd958..7c703ca 100644
+--- a/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
++++ b/chrome/browser/lookalikes/safety_tip_web_contents_observer.cc
+@@ -20,6 +20,7 @@
+ #include "components/security_state/core/security_state.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/common/page_visibility_state.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/metrics/public/cpp/ukm_source_id.h"
+@@ -168,8 +169,9 @@
+     ukm::SourceId navigation_source_id,
+     bool called_from_visibility_check,
+     bool record_ukm_if_tip_not_shown) {
+-  if (web_contents()->GetPrimaryMainFrame()->GetVisibilityState() !=
+-      content::PageVisibilityState::kVisible) {
++  if (!web_contents()->GetPrimaryMainFrame()->IsRenderFrameLive() ||
++      web_contents()->GetPrimaryMainFrame()->GetVisibilityState() !=
++          content::PageVisibilityState::kVisible) {
+     MaybeCallSafetyTipCheckCallback(false);
+     return;
+   }
+diff --git a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
+index 944a6ba2..c8324b2 100644
+--- a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
++++ b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
+@@ -121,11 +121,10 @@
+   }
+ }
+ 
+-void PageInfoBubbleViewBase::RenderFrameDeleted(
+-    content::RenderFrameHost* render_frame_host) {
+-  if (render_frame_host->IsInPrimaryMainFrame() &&
+-      !web_contents()->IsBeingDestroyed()) {
+-    GetWidget()->Close();
++void PageInfoBubbleViewBase::PrimaryMainFrameRenderProcessGone(
++    base::TerminationStatus status) {
++  if (views::Widget* widget = GetWidget()) {
++    widget->Close();
+   }
+ }
+ 
+@@ -141,6 +140,7 @@
+ }
+ 
+ void PageInfoBubbleViewBase::WebContentsDestroyed() {
++  OnWebContentsDestroyed();
+   if (PageInfoBubbleTracker::GetBubble(web_contents()) == this) {
+     PageInfoBubbleTracker::FromWebContents(web_contents())->SetBubble(nullptr);
+   }
+diff --git a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h
+index eed9e07..9f03ff3 100644
+--- a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h
++++ b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_PAGE_INFO_PAGE_INFO_BUBBLE_VIEW_BASE_H_
+ #define CHROME_BROWSER_UI_VIEWS_PAGE_INFO_PAGE_INFO_BUBBLE_VIEW_BASE_H_
+ 
++#include "base/process/kill.h"
+ #include "components/page_info/page_info_ui.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "ui/base/interaction/element_identifier.h"
+@@ -77,11 +78,16 @@
+   // WebContentsObserver:
+   void WebContentsDestroyed() final;
+ 
++  // Called from WebContentsDestroyed() before the bubble is synchronously
++  // closed. Subclasses may override this to record state prior to closure.
++  virtual void OnWebContentsDestroyed() {}
++
+  private:
+   friend class SafetyTipPageInfoBubbleViewBrowserTest;
+ 
+   // WebContentsObserver:
+-  void RenderFrameDeleted(content::RenderFrameHost* render_frame_host) override;
++  void PrimaryMainFrameRenderProcessGone(
++      base::TerminationStatus status) override;
+   void OnVisibilityChanged(content::Visibility visibility) override;
+   void PrimaryPageChanged(content::Page& page) override;
+ 
+diff --git a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
+index 67fa89c..7986b51 100644
+--- a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
++++ b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
+@@ -176,21 +176,10 @@
+   OpenHelpCenterFromSafetyTip(web_contents());
+ }
+ 
+-void SafetyTipPageInfoBubbleView::RenderFrameDeleted(
+-    content::RenderFrameHost* render_frame_host) {
+-  if (!render_frame_host->IsInPrimaryMainFrame()) {
+-    return;
+-  }
+-
++void SafetyTipPageInfoBubbleView::OnWebContentsDestroyed() {
+   if (action_taken_ == SafetyTipInteraction::kNoAction) {
+     action_taken_ = SafetyTipInteraction::kCloseTab;
+   }
+-
+-  if (!web_contents()->IsBeingDestroyed()) {
+-    // There's no great ClosedReason for this, so we use kUnspecified to signal
+-    // that a more specific action_taken_ may have already been set.
+-    GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
+-  }
+ }
+ 
+ void SafetyTipPageInfoBubbleView::OnVisibilityChanged(
+@@ -199,7 +188,8 @@
+     return;
+   }
+ 
+-  if (action_taken_ == SafetyTipInteraction::kNoAction) {
++  if (action_taken_ == SafetyTipInteraction::kNoAction &&
++      !web_contents()->IsCrashed()) {
+     action_taken_ = SafetyTipInteraction::kSwitchTab;
+   }
+ 
+diff --git a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h
+index 24f89b1e..5f73733 100644
+--- a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h
++++ b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.h
+@@ -62,8 +62,10 @@
+ 
+   views::Button* GetLeaveButtonForTesting() { return leave_button_; }
+ 
++  // PageInfoBubbleViewBase:
++  void OnWebContentsDestroyed() override;
++
+   // WebContentsObserver:
+-  void RenderFrameDeleted(content::RenderFrameHost* render_frame_host) override;
+   void OnVisibilityChanged(content::Visibility visibility) override;
+   void PrimaryPageChanged(content::Page& page) override;
+ 
+diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
+index 3fdb521..b486175 100644
+--- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
++++ b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
+@@ -1650,11 +1650,14 @@
+     drag_data_.tab_drag_data_[i].attached_view = views[i];
+   }
+ 
++  auto ref = weak_factory_.GetWeakPtr();
+   ResetSelection(attached_context_->GetTabStripModel());
++  CHECK(ref);
+ 
+   // This should be called after ResetSelection() in order to generate
+   // bounds correctly. http://crbug.com/40573140
+   OnContextStartedDragging(views);
++  CHECK(ref);
+ 
+   // Make sure the window has capture. This is important so that if activation
+   // changes the drag isn't prematurely canceled.
+@@ -3415,12 +3418,15 @@
+ void TabDragController::UpdateDragTarget(TabDragTarget* new_target,
+                                          const gfx::Point& point_in_screen) {
+   if (current_drag_target_ != new_target) {
++    auto ref = weak_factory_.GetWeakPtr();
+     if (current_drag_target_) {
+       current_drag_target_->OnTabDragExited(point_in_screen);
++      CHECK(ref);
+     }
+     current_drag_target_ = new_target;
+     if (current_drag_target_) {
+       current_drag_target_->OnTabDragEntered();
++      CHECK(ref);
+       drag_target_destroyed_subscription_ =
+           current_drag_target_->RegisterWillDestroyCallback(base::BindOnce(
+               &TabDragController::ResetDragTarget, base::Unretained(this)));
+diff --git a/content/browser/bluetooth/web_bluetooth_service_impl.cc b/content/browser/bluetooth/web_bluetooth_service_impl.cc
+index e62e4faa..0de70b4 100644
+--- a/content/browser/bluetooth/web_bluetooth_service_impl.cc
++++ b/content/browser/bluetooth/web_bluetooth_service_impl.cc
+@@ -438,6 +438,13 @@
+ WebBluetoothServiceImpl::~WebBluetoothServiceImpl() {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+ 
++  // Stop observing WebContents and BluetoothDelegate before tearing down
++  // controllers or members. Closing UI (such as the chooser or scanning prompt)
++  // can synchronously fire visibility, focus, or permission callbacks that
++  // would otherwise re-enter `this` during destruction.
++  Observe(nullptr);
++  observer_.Reset();
++
+ #if PAIR_BLUETOOTH_ON_DEMAND()
+   // Destroy the pairing manager before releasing the adapter to give it an
+   // opportunity to cancel pairing operations that are in progress.
+@@ -446,9 +453,10 @@
+ 
+   BluetoothAdapterFactoryWrapper::Get().ReleaseAdapter(this);
+ 
+-  // Force destructor of device_scanning_prompt_controller_ happening before
+-  // members destruction stage to prevent use-after-free accessing
+-  // scanning_clients_.empty().
++  // Reset before member destruction since its destructor calls back into `this`
++  // via WeakPtr and accesses `scanning_clients_`. `device_chooser_controller_`
++  // can rely on normal member destruction because WeakPtrs and observers are
++  // already cleared by then.
+   device_scanning_prompt_controller_.reset();
+ }
+ 
+@@ -532,7 +540,7 @@
+     BluetoothDelegate* delegate =
+         GetContentClient()->browser()->GetBluetoothDelegate();
+     if (delegate) {
+-      delegate->BlockBluetoothScanning(web_contents()->GetBrowserContext(),
++      delegate->BlockBluetoothScanning(render_frame_host().GetBrowserContext(),
+                                        requesting_origin, embedding_origin);
+     }
+   } else if (event == BluetoothScanningPrompt::Event::kCanceled) {
+diff --git a/content/browser/browser_context_impl.cc b/content/browser/browser_context_impl.cc
+index c115a49..045b0c9 100644
+--- a/content/browser/browser_context_impl.cc
++++ b/content/browser/browser_context_impl.cc
+@@ -492,6 +492,11 @@
+     CHECK(!site.opaque()) << "Opaque sites can't be put in a shard.";
+     CHECK(site.GetURL().SchemeIsHTTPOrHTTPS())
+         << "Only HTTP(S) sites can be put in a shard: " << site;
++    // SiteInfo::GetShardForUrlInfo() strips trailing dots before looking up
++    // the shard, so that https://foo.com. is in the same shard as
++    // https://foo.com. A site with a trailing dot would never match.
++    CHECK(!site.GetURL().host().ends_with('.'))
++        << "Sites with a trailing dot can't be put in a shard: " << site;
+   }
+   embedder_shard_sites_ = sites;
+ }
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index 910f2f2..7cb6ae9 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -5885,12 +5885,13 @@
+     if (nav_entry && !nav_entry->GetURL().IsAboutBlank() &&
+         !SiteInstance::ShouldAssignSiteForURL(nav_entry->GetURL()) &&
+         SiteInstanceImpl::ShouldAssignSiteForUrlInfo(GetUrlInfo())) {
+-      scoped_refptr<FrameNavigationEntry> frame_entry =
+-          nav_entry->root_node()->frame_entry;
++      base::WeakPtr<NavigationRequest> weak_self(weak_factory_.GetWeakPtr());
+       if (!base::FeatureList::IsEnabled(
+               features::
+                   kKeepUnassignedSiteInstanceInOriginalBrowsingInstance) ||
+-          frame_entry->site_instance() == instance) {
++          nav_entry->root_node()->frame_entry->site_instance() == instance) {
++        scoped_refptr<FrameNavigationEntry> frame_entry =
++            nav_entry->root_node()->frame_entry;
+         scoped_refptr<SiteInstanceImpl> new_site_instance =
+             base::WrapRefCounted<SiteInstanceImpl>(
+                 static_cast<SiteInstanceImpl*>(
+@@ -5911,6 +5912,18 @@
+                 ? frame_entry->policy_container_policies()->ClonePtr()
+                 : nullptr);
+       }
++      // When the `SiteInstance` changes, `AddOrUpdateFrameEntry()` replaces the
++      // root `FrameNavigationEntry` and clears its child entries. Dropping
++      // those child entries (or releasing `frame_entry` at the end of the `if`
++      // block above) can drop the last `SiteInstanceImpl` reference in a
++      // `SiteInstanceGroup` and synchronously run
++      // `RenderProcessHostImpl::Cleanup()`, which may evict a BackForwardCache
++      // entry and destroy `this`.
++      if (!weak_self) {
++        // DO NOT ADD CODE after this. Replacing the root `FrameNavigationEntry`
++        // above has destroyed the NavigationRequest.
++        return;
++      }
+     }
+   }
+ 
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 03bdfa5..a9e7322 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -476,10 +476,16 @@
+ 
+   void CallTask() {
+     CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M152);
+-    if (render_process_host_->IsReady())
+-      std::move(task_).Run();
+-
++    // Destroy `this` before running `task_` so that if `task_` synchronously
++    // triggers `RenderProcessHostDestroyed()`, this observer is already
++    // unregistered and won't be deleted a second time.
++    const bool is_ready = render_process_host_->IsReady();
++    base::OnceClosure task = std::move(task_);
+     delete this;
++
++    if (is_ready) {
++      std::move(task).Run();
++    }
+   }
+ 
+   raw_ptr<RenderProcessHost> render_process_host_;
+diff --git a/content/browser/site_info.cc b/content/browser/site_info.cc
+index 9769cfc..e08f752 100644
+--- a/content/browser/site_info.cc
++++ b/content/browser/site_info.cc
+@@ -1427,7 +1427,15 @@
+     return SiteShard::kDefault;
+   }
+ 
+-  return browser_context_impl->GetShardForSite(net::SchemefulSite(url));
++  // A trailing dot shouldn't be able to move a site out of its shard: if
++  // https://foo.com is in a shard, https://foo.com. should be in the same
++  // shard. net::SchemefulSite preserves the trailing dot, so strip it before
++  // the lookup. Configured sites never have a trailing dot (see
++  // BrowserContextImpl::SetSitesForEmbedderShard()).
++  const std::optional<GURL> url_without_trailing_dot =
++      IsolatedOriginUtil::RemoveTrailingDotFromUrlIfNecessary(url);
++  return browser_context_impl->GetShardForSite(
++      net::SchemefulSite(url_without_trailing_dot.value_or(url)));
+ }
+ 
+ // static
+diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
+index cca6a287..1a39200 100644
+--- a/content/browser/web_contents/web_contents_view_aura.cc
++++ b/content/browser/web_contents/web_contents_view_aura.cc
+@@ -950,11 +950,16 @@
+ 
+ gfx::NativeWindow WebContentsViewAura::GetTopLevelNativeWindow() const {
+   gfx::NativeWindow window = window_->GetToplevelWindow();
+-  if (window)
++  if (window && window != window_.get()) {
+     return window;
+-  if (delegate_)
+-    return delegate_->GetNativeWindow();
+-  return nullptr;
++  }
++
++  if (delegate_) {
++    if (gfx::NativeWindow delegate_window = delegate_->GetNativeWindow()) {
++      return delegate_window;
++    }
++  }
++  return window;
+ }
+ 
+ gfx::Rect WebContentsViewAura::GetContainerBounds() const {
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index f36114d9..2e5b2cb 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -79,6 +79,7 @@
+ #include "third_party/blink/renderer/core/css/style_sheet_collection.h"
+ #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
+ #include "third_party/blink/renderer/core/css/vision_deficiency.h"
++#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/document_lifecycle.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+@@ -1135,6 +1136,7 @@
+   style_invalidation_root_.Clear();
+   style_recalc_root_.Clear();
+   layout_tree_rebuild_root_.Clear();
++  flat_tree_moved_nodes_.clear();
+   if (font_selector_) {
+     font_selector_->GetFontFaceCache()->ClearAll();
+   }
+@@ -4521,6 +4523,9 @@
+   if (IsRootOrSibling(style_invalidation_root_.GetRootNode(), node)) {
+     return AncestorAnalysis::kStyleRoot;
+   }
++  if (flat_tree_moved_nodes_.Contains(const_cast<Node*>(&node))) {
++    return AncestorAnalysis::kStyleRoot;
++  }
+   if (auto* element = DynamicTo<Element>(node)) {
+     if (ComputedStyle::IsInterleavingRoot(element->GetComputedStyle())) {
+       return AncestorAnalysis::kInterleavingRoot;
+@@ -4995,9 +5000,52 @@
+   visitor->Trace(random_base_value_cache_);
+   visitor->Trace(element_keeps_random_caching_key_alive_);
+   visitor->Trace(navigation_locations_);
++  visitor->Trace(flat_tree_moved_nodes_);
+   FontSelectorClient::Trace(visitor);
+ }
+ 
++void StyleEngine::DetachDisplayLockedFlatTreeMovedNodesIfNeeded() {
++  if (flat_tree_moved_nodes_.empty()) {
++    return;
++  }
++  HeapHashSet<WeakMember<Node>> moved_nodes;
++  moved_nodes.swap(flat_tree_moved_nodes_);
++  if (GetDocument().GetDisplayLockDocumentState().LockedDisplayLockCount() ==
++      0) {
++    return;
++  }
++  for (Node* node : moved_nodes) {
++    if (!node || !node->isConnected()) {
++      continue;
++    }
++    const ComputedStyle* style =
++        node->IsElementNode() ? To<Element>(node)->GetComputedStyle() : nullptr;
++    if (!node->IsDirtyForStyleRecalc() && !node->ChildNeedsStyleRecalc() &&
++        !style && !node->GetLayoutObject()) {
++      continue;
++    }
++    if (DisplayLockUtilities::LockedAncestorPreventingStyle(*node)) {
++      {
++        DetachLayoutTreeScope detach_scope(*this);
++        node->DetachLayoutTree();
++        if (Node* root_node = style_recalc_root_.GetRootNode();
++            root_node && !root_node->IsDocumentNode() &&
++            !root_node->IsDirtyForStyleRecalc() &&
++            !root_node->ChildNeedsStyleRecalc()) {
++          style_recalc_root_.Clear();
++          if (Element* document_element = GetDocument().documentElement();
++              document_element && (document_element->IsDirtyForStyleRecalc() ||
++                                   document_element->ChildNeedsStyleRecalc())) {
++            style_recalc_root_.Update(nullptr, &GetDocument());
++          }
++        }
++      }
++      node->SetStyleChangeOnInsertion();
++      node->SetForceReattachLayoutTree();
++    }
++  }
++}
++
+ namespace {
+ 
+ inline bool MayHaveFlatTreeChildren(const Element& element) {
+diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
+index 41d86ad..4607a5a 100644
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -605,6 +605,11 @@
+   void FlatTreePositionChanged(Node& node) {
+     style_recalc_root_.FlatTreePositionChanged(node);
+   }
++  void AddFlatTreeMovedNode(Node& node) {
++    flat_tree_moved_nodes_.insert(&node);
++  }
++  bool HasFlatTreeMovedNodes() const { return !flat_tree_moved_nodes_.empty(); }
++  void DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
+   void PseudoElementRemoved(Element& originating_element) {
+     layout_tree_rebuild_root_.SubtreeModified(originating_element);
+   }
+@@ -1336,6 +1341,11 @@
+ 
+   // URLPattern entries defined by @location rules.
+   HeapHashMap<AtomicString, Member<URLPattern>> navigation_locations_;
++
++  // Nodes whose flat-tree parent changed while retaining style or layout state.
++  // Drained in DetachDisplayLockedFlatTreeMovedNodesIfNeeded() once slot
++  // assignments are clean.
++  HeapHashSet<WeakMember<Node>> flat_tree_moved_nodes_;
+ };
+ 
+ void PossiblyScheduleNthPseudoInvalidations(Node& node);
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 4be41b3..5776388 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -2511,6 +2511,9 @@
+   if (style_engine_->NeedsStyleRecalc()) {
+     return StyleAndLayoutTreeUpdate::kAnalyzed;
+   }
++  if (style_engine_->HasFlatTreeMovedNodes()) {
++    return StyleAndLayoutTreeUpdate::kAnalyzed;
++  }
+   if (style_engine_->NeedsStyleInvalidation()) {
+     return StyleAndLayoutTreeUpdate::kAnalyzed;
+   }
+@@ -2834,6 +2837,8 @@
+ 
+   UpdateOverscrollCommandTargets();
+ 
++  style_engine.DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
++
+   style_engine.UpdateActiveStyle();
+   style_engine.UpdateCounterStyles();
+   style_engine.InvalidatePositionTryStyles();
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 82bf537..2feaec9 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -5226,6 +5226,7 @@
+     // subtree is no longer skipped.
+     if (child->GetForceReattachLayoutTree()) {
+       child->DetachLayoutTree();
++      child->SetStyleChangeOnInsertion();
+       child->SetForceReattachLayoutTree();
+     } else if (child->ChildNeedsStyleRecalc()) {
+       if (auto* child_element = DynamicTo<Element>(child)) {
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index 8290949..ef74da8 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -3946,12 +3946,14 @@
+   }
+   const ComputedStyle* style =
+       IsElementNode() ? To<Element>(this)->GetComputedStyle() : nullptr;
++  const bool had_style_or_layout = IsDirtyForStyleRecalc() ||
++                                   ChildNeedsStyleRecalc() || style ||
++                                   GetLayoutObject();
+   if (ShouldSkipMarkingStyleDirty()) {
+     // If we should not mark the node dirty in the new flat tree position,
+     // detach to make sure all computes styles, layout objects, and dirty
+     // flags are cleared.
+-    if (IsDirtyForStyleRecalc() || ChildNeedsStyleRecalc() || style ||
+-        GetLayoutObject()) {
++    if (had_style_or_layout) {
+       StyleEngine& engine = GetDocument().GetStyleEngine();
+       StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+       DetachLayoutTree();
+@@ -3984,6 +3986,10 @@
+     // We also need to force a layout tree re-attach since the layout tree
+     // parent box may have changed.
+     SetForceReattachLayoutTree();
++    if (had_style_or_layout) {
++      GetDocument().GetStyleEngine().AddFlatTreeMovedNode(*this);
++      GetDocument().ScheduleLayoutTreeUpdateIfNeeded();
++    }
+   }
+   if (auto* element = DynamicTo<Element>(this)) {
+     bool is_in_canvas_subtree = false;
+diff --git a/third_party/blink/renderer/core/dom/slot_assignment.cc b/third_party/blink/renderer/core/dom/slot_assignment.cc
+index 461acee..b08621d 100644
+--- a/third_party/blink/renderer/core/dom/slot_assignment.cc
++++ b/third_party/blink/renderer/core/dom/slot_assignment.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/auto_reset.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
++#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/flat_tree_traversal_forbidden_scope.h"
+@@ -346,22 +347,15 @@
+     // Defense in depth: script is not supposed to run here, but
+     // DidRecalcAssignedNodes() still can (crbug.com/574469802) and add or
+     // remove slots. Iterate over a copy and skip slots that left this root.
++    const bool has_display_locks = owner_->GetDocument()
++                                       .GetDisplayLockDocumentState()
++                                       .LockedDisplayLockCount() > 0;
+     const HeapVector<Member<HTMLSlotElement>> slots = Slots();
+     for (auto& slot : slots) {
+       if (slot->ContainingShadowRoot() != owner_) {
+         continue;
+       }
+-      // TODO(crbug.com/1208573): Consider if we really need to be using
+-      // IsInLockedSubtreeCrossingFrames, or if
+-      // LockedInclusiveAncestorPreventingStyleWithinTreeScope is good enough
+-      // as-is.
+-      //
+-      // If we have an ancestor that blocks style recalc, we should let
+-      // DidRecalcAssignNodes know this, since we may need to do work that
+-      // would otherwise be done in layout tree building.
+-      slot->DidRecalcAssignedNodes(
+-          !!DisplayLockUtilities::
+-               LockedInclusiveAncestorPreventingStyleWithinTreeScope(*slot));
++      slot->DidRecalcAssignedNodes(has_display_locks);
+     }
+   }
+ 
+diff --git a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
+index 7361d1e..1ba794a 100644
+--- a/third_party/blink/renderer/core/execution_context/execution_context.h
++++ b/third_party/blink/renderer/core/execution_context/execution_context.h
+@@ -260,7 +260,7 @@
+ 
+   virtual void RemoveURLFromMemoryCache(const KURL&);
+ 
+-  virtual void SetIsInBackForwardCache(bool);
++  void SetIsInBackForwardCache(bool);
+   bool is_in_back_forward_cache() const { return is_in_back_forward_cache_; }
+ 
+   void SetLifecycleState(mojom::FrameLifecycleState);
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index 02f36e5..89ce52f 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -145,7 +145,6 @@
+ #include "third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.h"
+ #include "third_party/blink/renderer/core/trustedtypes/trusted_types_util.h"
+ #include "third_party/blink/renderer/core/view_transition/view_transition_supplement.h"
+-#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ #include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+@@ -1077,11 +1076,6 @@
+ LocalDOMWindow::~LocalDOMWindow() = default;
+ 
+ void LocalDOMWindow::Dispose() {
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          total_bytes_buffered_while_in_back_forward_cache_);
+-  total_bytes_buffered_while_in_back_forward_cache_ = 0;
+-
+   // Oilpan: should the LocalDOMWindow be GCed along with its LocalFrame without
+   // the frame having first notified its observers of imminent destruction, the
+   // LocalDOMWindow will not have had an opportunity to remove event listeners.
+@@ -1117,10 +1111,6 @@
+   TRACE_EVENT0("navigation", "LocalDOMWindow::FrameDestroyed");
+   base::ScopedUmaHistogramTimer histogram_timer(
+       "Navigation.LocalDOMWindow.FrameDestroyed");
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          total_bytes_buffered_while_in_back_forward_cache_);
+-  total_bytes_buffered_while_in_back_forward_cache_ = 0;
+ 
+   // Some unit tests manually call FrameDestroyed(). Don't run it a second time.
+   if (!GetFrame()) {
+@@ -2752,25 +2742,6 @@
+   return display_capture_request_token_.ConsumeIfActive();
+ }
+ 
+-void LocalDOMWindow::SetIsInBackForwardCache(bool is_in_back_forward_cache) {
+-  ExecutionContext::SetIsInBackForwardCache(is_in_back_forward_cache);
+-  if (!is_in_back_forward_cache) {
+-    BackForwardCacheBufferLimitTracker::Get()
+-        .DidRemoveFrameOrWorkerFromBackForwardCache(
+-            total_bytes_buffered_while_in_back_forward_cache_);
+-    total_bytes_buffered_while_in_back_forward_cache_ = 0;
+-  }
+-}
+-
+-void LocalDOMWindow::DidBufferLoadWhileInBackForwardCache(
+-    bool update_process_wide_count,
+-    size_t num_bytes) {
+-  total_bytes_buffered_while_in_back_forward_cache_ += num_bytes;
+-  if (update_process_wide_count) {
+-    BackForwardCacheBufferLimitTracker::Get().DidBufferBytes(num_bytes);
+-  }
+-}
+-
+ bool LocalDOMWindow::credentialless() const {
+   return GetExecutionContext()
+       ->GetPolicyContainer()
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.h b/third_party/blink/renderer/core/frame/local_dom_window.h
+index 1540c489..165180f 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.h
++++ b/third_party/blink/renderer/core/frame/local_dom_window.h
+@@ -223,7 +223,6 @@
+       // If source_file is set to empty string,
+       // current JS file would be used as source_file instead.
+       const String& source_file = g_empty_string) const final;
+-  void SetIsInBackForwardCache(bool) final;
+   net::StorageAccessApiStatus GetStorageAccessApiStatus() const final;
+   std::optional<mojom::blink::PolicyDisposition> GetGuardrailsPolicyState()
+       const final;
+@@ -581,11 +580,6 @@
+     digital_credentials_get_token_.Activate();
+   }
+ 
+-  // Called when a network request buffered an additional `num_bytes` while this
+-  // frame is in back-forward cache.
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes);
+-
+   // Whether the window is credentialless or not.
+   bool credentialless() const;
+ 
+@@ -761,11 +755,6 @@
+   // Fire "online" and "offline" events.
+   Member<NetworkStateObserver> network_state_observer_;
+ 
+-  // The total bytes buffered by all network requests in this frame while frozen
+-  // due to back-forward cache. This number gets reset when the frame gets out
+-  // of the back-forward cache.
+-  size_t total_bytes_buffered_while_in_back_forward_cache_ = 0;
+-
+   Member<CrashReportContext> crash_report_storage_;
+ 
+   Member<CloseWatcher::WatcherStack> closewatcher_stack_;
+diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
+index 64d0e9b..9804aa2 100644
+--- a/third_party/blink/renderer/core/frame/local_frame.cc
++++ b/third_party/blink/renderer/core/frame/local_frame.cc
+@@ -3654,13 +3654,6 @@
+       std::move(reason), std::move(source));
+ }
+ 
+-void LocalFrame::DidBufferLoadWhileInBackForwardCache(
+-    bool update_process_wide_count,
+-    size_t num_bytes) {
+-  DomWindow()->DidBufferLoadWhileInBackForwardCache(update_process_wide_count,
+-                                                    num_bytes);
+-}
+-
+ void LocalFrame::SetScaleFactor(float scale_factor) {
+   DCHECK(!GetDocument() || !GetDocument()->Printing());
+   DCHECK(IsMainFrame());
+diff --git a/third_party/blink/renderer/core/frame/local_frame.h b/third_party/blink/renderer/core/frame/local_frame.h
+index e0244fb..2a1bea4 100644
+--- a/third_party/blink/renderer/core/frame/local_frame.h
++++ b/third_party/blink/renderer/core/frame/local_frame.h
+@@ -278,8 +278,6 @@
+   // BackForwardCacheLoaderHelperImpl::Delegate:
+   void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason,
+                                  SourceLocation* source_location) override;
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override;
+ 
+   void DidChangeThemeColor(bool update_theme_color_cache);
+   void DidChangeBackgroundColor(SkColor4f background_color, bool color_adjust);
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 3b0fcbae..49ee6cb 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -31,11 +31,13 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/function_ref.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/field_trial_params.h"
++#include "base/numerics/checked_math.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/timer/lap_timer.h"
+ #include "base/trace_event/typed_macros.h"
+@@ -432,6 +434,30 @@
+   visitor->Trace(pending_scroll_marker_selection_updates_);
+ }
+ 
++void LocalFrameView::ForAllPlugins(
++    base::FunctionRef<void(WebPluginContainerImpl&)> function) {
++  if (plugins_.empty()) {
++    return;
++  }
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    base::AutoReset<int> iterating_plugins(
++        &plugins_iteration_count_,
++        base::CheckAdd(plugins_iteration_count_, 1).ValueOrDie());
++    for (const auto& plugin : plugins_) {
++      function(*plugin);
++    }
++    return;
++  }
++  // Kill-switch fallback: iterate a snapshot so mutating `plugins_` does not
++  // invalidate active iterators.
++  HeapVector<Member<WebPluginContainerImpl>, 4> plugins(plugins_);
++  for (const auto& plugin : plugins) {
++    if (plugins_.Contains(plugin)) {
++      function(*plugin);
++    }
++  }
++}
++
+ void LocalFrameView::ForAllChildViewsAndPlugins(
+     base::FunctionRef<void(EmbeddedContentView&)> function) {
+ #if DCHECK_IS_ON()
+@@ -451,9 +477,8 @@
+ #endif
+   }
+ 
+-  for (const auto& plugin : plugins_) {
+-    function(*plugin);
+-  }
++  ForAllPlugins(
++      [&function](WebPluginContainerImpl& plugin) { function(plugin); });
+ }
+ 
+ void LocalFrameView::ForAllChildLocalFrameViews(
+@@ -3698,9 +3723,9 @@
+   // TODO(rendering-core) This currently runs the entire lifecycle on plugin
+   // WebViews. We should have a way to only run these other Documents to the
+   // same lifecycle stage as this frame.
+-  for (const auto& plugin : plugins_) {
+-    plugin->UpdateAllLifecyclePhases();
+-  }
++  ForAllPlugins([](WebPluginContainerImpl& plugin) {
++    plugin.UpdateAllLifecyclePhases();
++  });
+   CheckDoesNotNeedLayout();
+ 
+   // FIXME: Calling layout() shouldn't trigger script execution or have any
+@@ -4353,6 +4378,12 @@
+ }
+ 
+ void LocalFrameView::AddPlugin(WebPluginContainerImpl* plugin) {
++  // Mutating `plugins_` while iterating it (e.g., via lazy slot assignment
++  // recalc detaching a plugin during lifecycle updates) can rehash the set and
++  // invalidate active iterators.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(!plugins_.Contains(plugin));
+   plugins_.insert(plugin);
+   plugin->UpdateRenderThrottlingStatus(IsHiddenForThrottling(),
+@@ -4360,6 +4391,10 @@
+ }
+ 
+ void LocalFrameView::RemovePlugin(WebPluginContainerImpl* plugin) {
++  // See comment in `AddPlugin()`.
++  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
++    CHECK_EQ(plugins_iteration_count_, 0);
++  }
+   DCHECK(plugins_.Contains(plugin));
+   plugins_.erase(plugin);
+ }
+@@ -5374,10 +5409,10 @@
+   if (was_hidden != IsHiddenForThrottling() ||
+       was_subtree_throttled != IsSubtreeThrottled() ||
+       was_display_locked != IsDisplayLocked()) {
+-    for (const auto& plugin : plugins_) {
+-      plugin->UpdateRenderThrottlingStatus(
++    ForAllPlugins([this](WebPluginContainerImpl& plugin) {
++      plugin.UpdateRenderThrottlingStatus(
+           IsHiddenForThrottling(), IsSubtreeThrottled(), IsDisplayLocked());
+-    }
++    });
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.h b/third_party/blink/renderer/core/frame/local_frame_view.h
+index 8859e129..ec3487f2 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.h
++++ b/third_party/blink/renderer/core/frame/local_frame_view.h
+@@ -1120,6 +1120,7 @@
+   static bool CollectDraggableRegions(LayoutObject&,
+                                       Vector<DraggableRegionValue>&);
+ 
++  void ForAllPlugins(base::FunctionRef<void(WebPluginContainerImpl&)>);
+   void ForAllChildViewsAndPlugins(
+       base::FunctionRef<void(EmbeddedContentView&)>);
+ 
+@@ -1272,6 +1273,7 @@
+ #endif
+ 
+   PluginSet plugins_;
++  int plugins_iteration_count_ = 0;
+   HeapHashSet<Member<Scrollbar>> scrollbars_;
+ 
+   // TODO(bokan): This is unneeded when root-layer-scrolls is turned on.
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.cc b/third_party/blink/renderer/core/html/html_slot_element.cc
+index 688b381..1166316 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.cc
++++ b/third_party/blink/renderer/core/html/html_slot_element.cc
+@@ -330,22 +330,19 @@
+   }
+ }
+ 
+-void HTMLSlotElement::DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded() {
+-  // If the assigned node is now under a display locked subtree and its layout
+-  // is in 'forced reattach' mode, it means that this node potentially changed
+-  // slots into a display locked subtree. We would normally update its layout
++void HTMLSlotElement::MarkAssignedNodesForDisplayLockDetachCheck() {
++  // If an assigned node is now under a display locked subtree and its layout is
++  // in 'forced reattach' mode, it means that this node potentially changed
++  // slots into a display locked subtree.  We would normally update its layout
+   // tree during a layout tree update phase, but that is skipped in display
+   // locked subtrees. In order to avoid a corrupt layout tree as a result, we
+-  // detach the node's layout tree.
++  // need to detach the node's layout tree.  We don't know authoritatively
++  // whether this slot is in a display-locked subtree until style recalc, so we
++  // register the assigned nodes to be reexamined at that time.
+   StyleEngine& style_engine = GetDocument().GetStyleEngine();
+-  StyleEngine::DetachLayoutTreeScope detach_scope(style_engine);
+-  const HeapVector<Member<Node>> assigned_nodes = assigned_nodes_;
+-  for (auto& current : assigned_nodes) {
++  for (auto& current : assigned_nodes_) {
+     if (current->GetForceReattachLayoutTree()) {
+-      current->DetachLayoutTree();
+-      // Restore the force-reattach state for when it's no longer display
+-      // locked.
+-      current->SetForceReattachLayoutTree();
++      style_engine.AddFlatTreeMovedNode(*current);
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/html/html_slot_element.h b/third_party/blink/renderer/core/html/html_slot_element.h
+index dc67a64c..ecf13b8 100644
+--- a/third_party/blink/renderer/core/html/html_slot_element.h
++++ b/third_party/blink/renderer/core/html/html_slot_element.h
+@@ -85,8 +85,9 @@
+   void DidRecalcAssignedNodes(bool display_locked_subtree) {
+     UpdateFlatTreeNodeDataForAssignedNodes();
+     RecalcFlatTreeChildren();
+-    if (display_locked_subtree)
+-      DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded();
++    if (display_locked_subtree) {
++      MarkAssignedNodesForDisplayLockDetachCheck();
++    }
+   }
+ 
+   void AttachLayoutTreeForSlotChildren(AttachContext&);
+@@ -170,7 +171,7 @@
+   void RecalcFlatTreeChildren();
+   void UpdateFlatTreeNodeDataForAssignedNodes();
+   void ClearAssignedNodesAndFlatTreeChildren();
+-  void DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded();
++  void MarkAssignedNodesForDisplayLockDetachCheck();
+ 
+   void UpdateDirAutoAncestorsForSupportsAssignmentChange();
+ 
+diff --git a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc b/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc
+index 9c16805..c48c4b7 100644
+--- a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc
++++ b/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc
+@@ -23,15 +23,6 @@
+   delegate_->EvictFromBackForwardCache(reason, /*source_location=*/nullptr);
+ }
+ 
+-void BackForwardCacheLoaderHelperImpl::DidBufferLoadWhileInBackForwardCache(
+-    bool update_process_wide_count,
+-    size_t num_bytes) {
+-  if (!delegate_)
+-    return;
+-  delegate_->DidBufferLoadWhileInBackForwardCache(update_process_wide_count,
+-                                                  num_bytes);
+-}
+-
+ void BackForwardCacheLoaderHelperImpl::Detach() {
+   delegate_ = nullptr;
+ }
+diff --git a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.h b/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.h
+index 8fada5f5..158b6de 100644
+--- a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.h
++++ b/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.h
+@@ -29,23 +29,12 @@
+     virtual void EvictFromBackForwardCache(
+         mojom::blink::RendererEvictionReason reason,
+         SourceLocation* source_location) = 0;
+-
+-    // Called when a network request buffered an additional `num_bytes` while
+-    // the delegate is in back-forward cache. Updates the total amount of bytes
+-    // buffered for back-forward cache in the delegate and in the process. Note
+-    // that `num_bytes` is the amount of additional bytes that are newly
+-    // buffered, on top of any previously buffered bytes for this delegate.
+-    virtual void DidBufferLoadWhileInBackForwardCache(
+-        bool update_process_wide_count,
+-        size_t num_bytes) = 0;
+   };
+ 
+   explicit BackForwardCacheLoaderHelperImpl(Delegate& delegate);
+ 
+   void EvictFromBackForwardCache(
+       mojom::blink::RendererEvictionReason reason) override;
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override;
+   void Detach() override;
+   void Trace(Visitor*) const override;
+ 
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
+index 2af3021..229d147 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.cc
+@@ -69,7 +69,6 @@
+ #include "third_party/blink/renderer/core/workers/worker_classic_script_loader.h"
+ #include "third_party/blink/renderer/core/workers/worker_clients.h"
+ #include "third_party/blink/renderer/core/workers/worker_module_tree_client.h"
+-#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/bindings/source_location.h"
+@@ -224,10 +223,6 @@
+ DedicatedWorkerGlobalScope::~DedicatedWorkerGlobalScope() = default;
+ 
+ void DedicatedWorkerGlobalScope::Dispose() {
+-  BackForwardCacheBufferLimitTracker::Get()
+-      .DidRemoveFrameOrWorkerFromBackForwardCache(
+-          total_bytes_buffered_while_in_back_forward_cache_);
+-  total_bytes_buffered_while_in_back_forward_cache_ = 0;
+   WorkerGlobalScope::Dispose();
+ }
+ 
+@@ -576,26 +571,6 @@
+       /*reason=*/std::move(reason), /*source=*/nullptr);
+ }
+ 
+-void DedicatedWorkerGlobalScope::DidBufferLoadWhileInBackForwardCache(
+-    bool update_process_wide_count,
+-    size_t num_bytes) {
+-  total_bytes_buffered_while_in_back_forward_cache_ += num_bytes;
+-  if (update_process_wide_count) {
+-    BackForwardCacheBufferLimitTracker::Get().DidBufferBytes(num_bytes);
+-  }
+-}
+-
+-void DedicatedWorkerGlobalScope::SetIsInBackForwardCache(
+-    bool is_in_back_forward_cache) {
+-  WorkerGlobalScope::SetIsInBackForwardCache(is_in_back_forward_cache);
+-  if (!is_in_back_forward_cache) {
+-    BackForwardCacheBufferLimitTracker::Get()
+-        .DidRemoveFrameOrWorkerFromBackForwardCache(
+-            total_bytes_buffered_while_in_back_forward_cache_);
+-    total_bytes_buffered_while_in_back_forward_cache_ = 0;
+-  }
+-}
+-
+ net::StorageAccessApiStatus
+ DedicatedWorkerGlobalScope::GetStorageAccessApiStatus() const {
+   return storage_access_api_status_;
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h
+index deb3321..0374321 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h
++++ b/third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h
+@@ -95,7 +95,6 @@
+   ~DedicatedWorkerGlobalScope() override;
+ 
+   // Implements ExecutionContext.
+-  void SetIsInBackForwardCache(bool) override;
+   bool IsDedicatedWorkerGlobalScope() const override { return true; }
+   net::StorageAccessApiStatus GetStorageAccessApiStatus() const override;
+ 
+@@ -154,8 +153,6 @@
+   // Implements BackForwardCacheLoaderHelperImpl::Delegate.
+   void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason,
+                                  SourceLocation* source_location) override;
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override;
+ 
+   // Called by the bindings (dedicated_worker_global_scope.idl).
+   const String name() const;
+@@ -252,11 +249,6 @@
+   HeapMojoRemote<mojom::blink::BackForwardCacheControllerHost>
+       back_forward_cache_controller_host_{this};
+ 
+-  // The total bytes buffered by all network requests in this worker while
+-  // frozen due to back-forward cache. This number gets reset when the worker
+-  // gets out of the back-forward cache.
+-  size_t total_bytes_buffered_while_in_back_forward_cache_ = 0;
+-
+   // The worker's Storage Access API status (inherited from the parent
+   // ExecutionContext).
+   net::StorageAccessApiStatus storage_access_api_status_;
+diff --git a/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h b/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h
+index dd834f5..3f6c62c1 100644
+--- a/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h
++++ b/third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h
+@@ -103,8 +103,6 @@
+   // BackForwardCacheLoaderHelperImpl::Delegate
+   void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason,
+                                  SourceLocation* source_location) override {}
+-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
+-                                            size_t num_bytes) override {}
+ 
+   // Returns true when the WorkerOrWorkletGlobalScope is closing (e.g. via
+   // WorkerGlobalScope#close() method). If this returns true, the worker is
+diff --git a/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc b/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc
+index df6a42a..e1b0bfe8 100644
+--- a/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc
++++ b/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ 
++#include <utility>
++
+ #include "base/synchronization/lock.h"
+ #include "base/trace_event/trace_event.h"
+ #include "third_party/blink/renderer/platform/back_forward_cache_utils.h"
+@@ -19,6 +21,27 @@
+ 
+ namespace blink {
+ 
++BackForwardCacheBufferLimitTracker::ScopedBufferedBytes::
++    ~ScopedBufferedBytes() {
++  Reset();
++}
++
++void BackForwardCacheBufferLimitTracker::ScopedBufferedBytes::Add(
++    size_t num_bytes) {
++  if (num_bytes == 0) {
++    return;
++  }
++  num_bytes_ += num_bytes;
++  BackForwardCacheBufferLimitTracker::Get().DidBufferBytes(num_bytes);
++}
++
++void BackForwardCacheBufferLimitTracker::ScopedBufferedBytes::Reset() {
++  if (num_bytes_ > 0) {
++    BackForwardCacheBufferLimitTracker::Get().DidRemoveBytes(
++        std::exchange(num_bytes_, 0));
++  }
++}
++
+ BackForwardCacheBufferLimitTracker& BackForwardCacheBufferLimitTracker::Get() {
+   DEFINE_THREAD_SAFE_STATIC_LOCAL(BackForwardCacheBufferLimitTracker, instance,
+                                   ());
+@@ -38,16 +61,13 @@
+                "added_bytes", static_cast<int>(num_bytes));
+ }
+ 
+-void BackForwardCacheBufferLimitTracker::
+-    DidRemoveFrameOrWorkerFromBackForwardCache(size_t total_bytes) {
++void BackForwardCacheBufferLimitTracker::DidRemoveBytes(size_t total_bytes) {
+   base::AutoLock lock(lock_);
+   DCHECK(total_bytes_buffered_ >= total_bytes);
+   total_bytes_buffered_ -= total_bytes;
+-  TRACE_EVENT2("loading",
+-               "BackForwardCacheBufferLimitTracker::"
+-               "DidRemoveFrameOrWorkerFromBackForwardCache",
++  TRACE_EVENT2("loading", "BackForwardCacheBufferLimitTracker::DidRemoveBytes",
+                "total_bytes_buffered", static_cast<int>(total_bytes_buffered_),
+-               "substracted_bytes", static_cast<int>(total_bytes));
++               "subtracted_bytes", static_cast<int>(total_bytes));
+ }
+ 
+ bool BackForwardCacheBufferLimitTracker::IsUnderPerProcessBufferLimit() {
+@@ -60,4 +80,16 @@
+   return total_bytes_buffered_;
+ }
+ 
++size_t
++BackForwardCacheBufferLimitTracker::SetMaxBufferedBytesPerProcessForTesting(
++    size_t max_bytes) {
++  base::AutoLock lock(lock_);
++  return std::exchange(max_buffered_bytes_per_process_, max_bytes);
++}
++
++void BackForwardCacheBufferLimitTracker::ResetForTesting() {
++  base::AutoLock lock(lock_);
++  total_bytes_buffered_ = 0;
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h b/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h
+index 3cb82d9..9da320ad 100644
+--- a/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h
++++ b/third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h
+@@ -14,37 +14,61 @@
+ namespace blink {
+ 
+ // Singleton utility class for process-wide back-forward cache buffer limit
+-// tracking. All the methods are concurrent-safe.
++// tracking. All methods on BackForwardCacheBufferLimitTracker are
++// concurrent-safe. Distinct ScopedBufferedBytes instances are safe across
++// threads, while a single ScopedBufferedBytes instance is not thread-safe
++// without external synchronization.
+ class PLATFORM_EXPORT BackForwardCacheBufferLimitTracker {
+  public:
++  // RAII helper that tracks bytes buffered while in back-forward cache in the
++  // process-wide tracker and releases them on Reset() or destruction.
++  class PLATFORM_EXPORT ScopedBufferedBytes {
++   public:
++    ScopedBufferedBytes() = default;
++    ScopedBufferedBytes(ScopedBufferedBytes&&) = delete;
++    ScopedBufferedBytes& operator=(ScopedBufferedBytes&&) = delete;
++    ScopedBufferedBytes(const ScopedBufferedBytes&) = delete;
++    ScopedBufferedBytes& operator=(const ScopedBufferedBytes&) = delete;
++    ~ScopedBufferedBytes();
++
++    void Add(size_t num_bytes);
++    void Reset();
++
++   private:
++    size_t num_bytes_ = 0;
++  };
++
+   // Returns the singleton instance of this class.
+   static BackForwardCacheBufferLimitTracker& Get();
+ 
+-  // Called when a network request buffered an additional `num_bytes` while in
+-  // back-forward cache. May be called multiple times.
+-  void DidBufferBytes(size_t num_bytes) LOCKS_EXCLUDED(lock_);
+-
+-  void DidRemoveFrameOrWorkerFromBackForwardCache(size_t total_bytes)
+-      LOCKS_EXCLUDED(lock_);
+-
+   bool IsUnderPerProcessBufferLimit() LOCKS_EXCLUDED(lock_);
+ 
+   size_t total_bytes_buffered_for_testing() LOCKS_EXCLUDED(lock_);
+ 
++  // Overrides the per-process buffer limit for testing and returns the previous
++  // limit.
++  size_t SetMaxBufferedBytesPerProcessForTesting(size_t max_bytes)
++      LOCKS_EXCLUDED(lock_);
++
++  // Resets the process-wide buffered byte count to zero for testing.
++  void ResetForTesting() LOCKS_EXCLUDED(lock_);
++
+   BackForwardCacheBufferLimitTracker(BackForwardCacheBufferLimitTracker&) =
+       delete;
+ 
+  private:
+   BackForwardCacheBufferLimitTracker();
+ 
+-  const size_t max_buffered_bytes_per_process_;
++  void DidBufferBytes(size_t num_bytes) LOCKS_EXCLUDED(lock_);
++  void DidRemoveBytes(size_t total_bytes) LOCKS_EXCLUDED(lock_);
+ 
+   base::Lock lock_;
+ 
+-  // The total bytes buffered by all network requests in frames or workers while
+-  // frozen due to back-forward cache. This number gets reset for when the
+-  // process gets out of the back-forward cache. As this variable is accessed
+-  // from frames and workers, this must be protected by `lock_`.
++  size_t max_buffered_bytes_per_process_ GUARDED_BY(lock_);
++
++  // The total bytes buffered by all network requests while frozen due to
++  // back-forward cache. Protected by `lock_` since requests may run on main or
++  // background threads.
+   size_t total_bytes_buffered_ GUARDED_BY(lock_) = 0;
+ };
+ 
+diff --git a/third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h b/third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h
+index 192f92d..362543a0 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h
++++ b/third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h
+@@ -23,12 +23,6 @@
+   virtual void EvictFromBackForwardCache(
+       mojom::blink::RendererEvictionReason reason) = 0;
+ 
+-  // Called when a network request buffered an additional `num_bytes` while the
+-  // in back-forward cache. May be called multiple times.
+-  virtual void DidBufferLoadWhileInBackForwardCache(
+-      bool update_process_wide_count,
+-      size_t num_bytes) = 0;
+-
+   virtual void Detach() = 0;
+ 
+   virtual void Trace(Visitor*) const {}
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
+index 239c797..5a46083 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
+@@ -1385,6 +1385,9 @@
+ void ResourceLoader::Dispose() {
+   loader_ = nullptr;
+   progress_receiver_.reset();
++  if (response_body_loader_) {
++    response_body_loader_->ResetBackForwardCacheBufferedBytes();
++  }
+ 
+   // Release() should be called to release |scheduler_client_id_| beforehand in
+   // DidFinishLoading() or DidFail(), but when a timer to call Cancel() is
+diff --git a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
+index 223b17d..a93d536e 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.cc
+@@ -680,12 +680,16 @@
+   back_forward_cache_loader_helper_->EvictFromBackForwardCache(reason);
+ }
+ 
++void ResponseBodyLoader::ResetBackForwardCacheBufferedBytes() {
++  bfcache_buffered_bytes_.Reset();
++}
++
+ void ResponseBodyLoader::DidBufferLoadWhileInBackForwardCache(
+     size_t num_bytes) {
+-  if (!back_forward_cache_loader_helper_)
++  if (!IsSuspendedForBackForwardCache()) {
+     return;
+-  back_forward_cache_loader_helper_->DidBufferLoadWhileInBackForwardCache(
+-      /*update_process_wide_count=*/true, num_bytes);
++  }
++  bfcache_buffered_bytes_.Add(num_bytes);
+ }
+ 
+ void ResponseBodyLoader::Start() {
+@@ -716,6 +720,7 @@
+     return;
+ 
+   aborted_ = true;
++  bfcache_buffered_bytes_.Reset();
+ 
+   if (bytes_consumer_ && !in_two_phase_read_) {
+     bytes_consumer_->Cancel();
+@@ -733,6 +738,9 @@
+   bool was_suspended = (suspended_state_ == LoaderFreezeMode::kStrict);
+ 
+   suspended_state_ = mode;
++  if (mode != LoaderFreezeMode::kBufferIncoming) {
++    bfcache_buffered_bytes_.Reset();
++  }
+   if (IsSuspendedForBackForwardCache()) {
+     DCHECK(IsInflightNetworkRequestBackForwardCacheSupportEnabled());
+     // If we're already suspended (but not for back-forward cache), we might've
+@@ -762,6 +770,7 @@
+ 
+   DCHECK(IsSuspended());
+   suspended_state_ = LoaderFreezeMode::kNone;
++  bfcache_buffered_bytes_.Reset();
+ 
+   if (IsAbortedOrFinished()) {
+     return;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h
+index 6ea454c..ef620b7 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h
++++ b/third_party/blink/renderer/platform/loader/fetch/response_body_loader.h
+@@ -10,6 +10,7 @@
+ #include "base/memory/scoped_refptr.h"
+ #include "mojo/public/cpp/system/data_pipe.h"
+ #include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom-blink-forward.h"
++#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/member.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/bytes_consumer.h"
+@@ -122,6 +123,10 @@
+   // passed and drained as bytes consumer.
+   void EvictFromBackForwardCacheIfDrainedAsBytesConsumer();
+ 
++  // Releases any process-wide BFCache buffered bytes tracked by this loader.
++  // Safe to call from pre-finalizers (does not allocate).
++  void ResetBackForwardCacheBufferedBytes();
++
+   void Trace(Visitor*) const override;
+ 
+  private:
+@@ -155,6 +160,8 @@
+   Member<DelegatingBytesConsumer> delegating_bytes_consumer_;
+   const Member<ResponseBodyLoaderClient> client_;
+   WeakMember<BackForwardCacheLoaderHelper> back_forward_cache_loader_helper_;
++  BackForwardCacheBufferLimitTracker::ScopedBufferedBytes
++      bfcache_buffered_bytes_;
+   LoaderFreezeMode suspended_state_ = LoaderFreezeMode::kNone;
+   bool started_ = false;
+   bool aborted_ = false;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader.cc
+index e2250d0..07d59cb 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader.cc
+@@ -7,6 +7,7 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <memory>
++#include <utility>
+ #include <variant>
+ 
+ #include "base/byte_size.h"
+@@ -166,6 +167,7 @@
+     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+     canceled_ = true;
+     client_ = nullptr;
++    bfcache_buffered_bytes_.Reset();
+     PostCrossThreadTask(
+         *background_task_runner_, FROM_HERE,
+         CrossThreadBindOnce(&Context::CancelOnBackground, scoped_refptr(this)));
+@@ -181,9 +183,14 @@
+       return;
+     }
+     freeze_mode_ = mode;
++    ++freeze_epoch_;
++    if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
++      bfcache_buffered_bytes_.Reset();
++    }
+     PostCrossThreadTask(*background_task_runner_, FROM_HERE,
+                         CrossThreadBindOnce(&Context::FreezeOnBackground,
+-                                            scoped_refptr(this), mode));
++                                            scoped_refptr(this), mode,
++                                            freeze_epoch_));
+ 
+     if (freeze_mode_ == LoaderFreezeMode::kNone) {
+       PostCrossThreadTask(*unfreezable_task_runner_, FROM_HERE,
+@@ -405,9 +412,8 @@
+             ? &background_code_cache_host_->GetCodeCacheHost(
+                   background_task_runner_)
+             : nullptr,
+-        base::BindOnce(&Context::EvictFromBackForwardCacheOnBackground, this),
+-        base::BindRepeating(
+-            &Context::DidBufferLoadWhileInBackForwardCacheOnBackground, this));
++        base::BindRepeating(&Context::EvictFromBackForwardCacheOnBackground,
++                            this));
+   }
+ 
+   void CancelOnBackground() {
+@@ -420,8 +426,9 @@
+     }
+   }
+ 
+-  void FreezeOnBackground(LoaderFreezeMode mode) {
++  void FreezeOnBackground(LoaderFreezeMode mode, uint64_t freeze_epoch) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
++    background_freeze_epoch_ = freeze_epoch;
+     if (request_id_ != -1) {
+       resource_request_sender_->Freeze(mode);
+     }
+@@ -527,6 +534,8 @@
+       std::optional<network::URLLoaderCompletionStatus> deferred_status,
+       int request_id) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
++    did_finish_background_response_processor_ = true;
++    bfcache_buffered_bytes_.Reset();
+ 
+     OnReceivedResponse(std::move(head), std::move(body),
+                        std::move(cached_metadata), request_id);
+@@ -560,53 +569,30 @@
+   void EvictFromBackForwardCacheOnBackground(
+       mojom::blink::RendererEvictionReason reason) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
+-    PostCrossThreadTask(*unfreezable_task_runner_, FROM_HERE,
+-                        CrossThreadBindOnce(&Context::EvictFromBackForwardCache,
+-                                            scoped_refptr(this), reason));
++    PostCrossThreadTask(
++        *unfreezable_task_runner_, FROM_HERE,
++        CrossThreadBindOnce(&Context::EvictFromBackForwardCache,
++                            scoped_refptr(this), reason,
++                            background_freeze_epoch_));
+   }
+-  void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason) {
++  void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason,
++                                 uint64_t freeze_epoch) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
++    if (canceled_ || freeze_mode_ != LoaderFreezeMode::kBufferIncoming ||
++        freeze_epoch != freeze_epoch_) {
++      return;
++    }
+     if (back_forward_cache_loader_helper_ &&
+         *back_forward_cache_loader_helper_) {
+       (*back_forward_cache_loader_helper_)->EvictFromBackForwardCache(reason);
+     }
+   }
+-  void DidBufferLoadWhileInBackForwardCacheOnBackground(size_t num_bytes) {
+-    DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
+-    // Need to update the process wide count in the background thread.
+-    BackForwardCacheBufferLimitTracker::Get().DidBufferBytes(num_bytes);
+-    PostCrossThreadTask(
+-        *unfreezable_task_runner_, FROM_HERE,
+-        CrossThreadBindOnce(&Context::DidBufferLoadWhileInBackForwardCache,
+-                            scoped_refptr(this), num_bytes));
+-  }
+-  void DidBufferLoadWhileInBackForwardCache(size_t num_bytes) {
+-    DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+-    if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
+-      // This happens when the page was restored from BFCache, and
+-      // Context::Freeze(LoaderFreezeMode::kNone) was called in the main thread,
+-      // but Context::FreezeOnBackground(LoaderFreezeMode::kNone) was not called
+-      // in the background thread when MojoURLLoaderClient::BodyBuffer received
+-      // the data. In that case, we need to decrease the process-wide total
+-      // byte count tracked by BackForwardCacheBufferLimitTracker because we
+-      // have updated it in DidBufferLoadWhileInBackForwardCacheOnBackground().
+-      BackForwardCacheBufferLimitTracker::Get()
+-          .DidRemoveFrameOrWorkerFromBackForwardCache(num_bytes);
+-      return;
+-    }
+-    if (back_forward_cache_loader_helper_ &&
+-        *back_forward_cache_loader_helper_) {
+-      // We updated the process wide count in the background thread, so setting
+-      // `update_process_wide_count` to false.
+-      (*back_forward_cache_loader_helper_)
+-          ->DidBufferLoadWhileInBackForwardCache(
+-              /*update_process_wide_count=*/false, num_bytes);
+-    }
+-  }
+-
+   void DidReadDataByBackgroundResponseProcessorOnBackground(
+       size_t total_read_size) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
++    if (canceled_.load(std::memory_order_relaxed)) {
++      return;
++    }
+     PostCrossThreadTask(
+         *unfreezable_task_runner_, FROM_HERE,
+         CrossThreadBindOnce(&Context::DidReadDataByBackgroundResponseProcessor,
+@@ -615,16 +601,15 @@
+ 
+   void DidReadDataByBackgroundResponseProcessor(size_t total_read_size) {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+-    if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming ||
+-        !back_forward_cache_loader_helper_ ||
+-        !*back_forward_cache_loader_helper_) {
++    if (canceled_ || did_finish_background_response_processor_ ||
++        freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
+       return;
+     }
+-    (*back_forward_cache_loader_helper_)
+-        ->DidBufferLoadWhileInBackForwardCache(
+-            /*update_process_wide_count=*/true, total_read_size);
++    bfcache_buffered_bytes_.Add(total_read_size);
+     if (!BackForwardCacheBufferLimitTracker::Get()
+-             .IsUnderPerProcessBufferLimit()) {
++             .IsUnderPerProcessBufferLimit() &&
++        back_forward_cache_loader_helper_ &&
++        *back_forward_cache_loader_helper_) {
+       (*back_forward_cache_loader_helper_)
+           ->EvictFromBackForwardCache(
+               mojom::blink::RendererEvictionReason::kNetworkExceedsBufferLimit);
+@@ -670,6 +655,13 @@
+   std::unique_ptr<ResourceRequestSender> resource_request_sender_
+       GUARDED_BY_CONTEXT(background_sequence_checker_);
+   int request_id_ GUARDED_BY_CONTEXT(background_sequence_checker_) = -1;
++  bool did_finish_background_response_processor_
++      GUARDED_BY_CONTEXT(main_thread_sequence_checker_) = false;
++  uint64_t freeze_epoch_ GUARDED_BY_CONTEXT(main_thread_sequence_checker_) = 0;
++  BackForwardCacheBufferLimitTracker::ScopedBufferedBytes
++      bfcache_buffered_bytes_ GUARDED_BY_CONTEXT(main_thread_sequence_checker_);
++  uint64_t background_freeze_epoch_
++      GUARDED_BY_CONTEXT(background_sequence_checker_) = 0;
+ 
+   std::atomic<bool> canceled_ = false;
+   SEQUENCE_CHECKER(main_thread_sequence_checker_);
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.cc
+index d45c8c59..c5e7076e 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.cc
+@@ -252,10 +252,8 @@
+     scoped_refptr<base::SequencedTaskRunner> task_runner,
+     bool bypass_redirect_checks,
+     const GURL& request_url,
+-    base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
++    base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
+         evict_from_bfcache_callback,
+-    base::RepeatingCallback<void(size_t)>
+-        did_buffer_load_while_in_bfcache_callback,
+     bool keepalive)
+     : back_forward_cache_timeout_(
+           base::Seconds(GetLoadingTasksUnfreezableParamAsInt(
+@@ -268,8 +266,6 @@
+       bypass_redirect_checks_(bypass_redirect_checks),
+       last_loaded_url_(request_url),
+       evict_from_bfcache_callback_(std::move(evict_from_bfcache_callback)),
+-      did_buffer_load_while_in_bfcache_callback_(
+-          std::move(did_buffer_load_while_in_bfcache_callback)),
+       keepalive_(keepalive) {}
+ 
+ MojoURLLoaderClient::~MojoURLLoaderClient() = default;
+@@ -280,6 +276,8 @@
+     // Back/forward cache eviction should only be triggered when `freeze_mode_`
+     // is kBufferIncoming.
+     StopBackForwardCacheEvictionTimer();
++    bfcache_buffered_bytes_.Reset();
++    has_evicted_in_current_freeze_ = false;
+   }
+   if (mode == LoaderFreezeMode::kNone) {
+     task_runner_->PostTask(
+@@ -353,18 +351,20 @@
+     mojom::blink::RendererEvictionReason reason) {
+   DCHECK_EQ(freeze_mode_, LoaderFreezeMode::kBufferIncoming);
+   StopBackForwardCacheEvictionTimer();
+-  if (!evict_from_bfcache_callback_) {
++  if (has_evicted_in_current_freeze_ || !evict_from_bfcache_callback_) {
+     return;
+   }
+-  std::move(evict_from_bfcache_callback_).Run(reason);
++  has_evicted_in_current_freeze_ = true;
++  auto callback = evict_from_bfcache_callback_;
++  callback.Run(reason);
+ }
+ 
+ void MojoURLLoaderClient::DidBufferLoadWhileInBackForwardCache(
+     size_t num_bytes) {
+-  if (!did_buffer_load_while_in_bfcache_callback_) {
++  if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
+     return;
+   }
+-  did_buffer_load_while_in_bfcache_callback_.Run(num_bytes);
++  bfcache_buffered_bytes_.Add(num_bytes);
+ }
+ 
+ bool MojoURLLoaderClient::CanContinueBufferingWhileInBackForwardCache() {
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.h b/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.h
+index 6e42240..e049f74c 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.h
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/mojo_url_loader_client.h
+@@ -20,6 +20,7 @@
+ #include "services/network/public/mojom/url_loader.mojom.h"
+ #include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom-blink-forward.h"
+ #include "third_party/blink/public/platform/web_common.h"
++#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/loader_freeze_mode.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+@@ -49,10 +50,8 @@
+       scoped_refptr<base::SequencedTaskRunner> task_runner,
+       bool bypass_redirect_checks,
+       const GURL& request_url,
+-      base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
++      base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
+           evict_from_bfcache_callback,
+-      base::RepeatingCallback<void(size_t)>
+-          did_buffer_load_while_in_bfcache_callback,
+       bool keepalive);
+   ~MojoURLLoaderClient() override;
+ 
+@@ -114,10 +113,11 @@
+   scoped_refptr<base::SequencedTaskRunner> task_runner_;
+   bool bypass_redirect_checks_ = false;
+   KURL last_loaded_url_;
+-  base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
++  base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
+       evict_from_bfcache_callback_;
+-  base::RepeatingCallback<void(size_t)>
+-      did_buffer_load_while_in_bfcache_callback_;
++  BackForwardCacheBufferLimitTracker::ScopedBufferedBytes
++      bfcache_buffered_bytes_;
++  bool has_evicted_in_current_freeze_ = false;
+   bool keepalive_;
+ 
+   base::WeakPtrFactory<MojoURLLoaderClient> weak_factory_{this};
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
+index 1281a11c..ae4bf13 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.cc
+@@ -229,10 +229,8 @@
+     std::unique_ptr<ResourceLoadInfoNotifierWrapper>
+         resource_load_info_notifier_wrapper,
+     CodeCacheHost* code_cache_host,
+-    base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
+-        evict_from_bfcache_callback,
+-    base::RepeatingCallback<void(size_t)>
+-        did_buffer_load_while_in_bfcache_callback) {
++    base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
++        evict_from_bfcache_callback) {
+   loading_task_runner_ = loading_task_runner;
+   CheckSchemeForReferrerPolicy(*request);
+ 
+@@ -289,8 +287,7 @@
+ 
+   auto url_loader_client = std::make_unique<MojoURLLoaderClient>(
+       this, loading_task_runner, url_loader_factory->BypassRedirectChecks(),
+-      request->url, std::move(evict_from_bfcache_callback),
+-      std::move(did_buffer_load_while_in_bfcache_callback), request->keepalive);
++      request->url, std::move(evict_from_bfcache_callback), request->keepalive);
+ 
+   std::vector<std::string> std_cors_exempt_header_list =
+       base::ToVector(cors_exempt_header_list,
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.h b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.h
+index 2ca69ff..5798186c 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.h
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/resource_request_sender.h
+@@ -115,10 +115,8 @@
+       std::unique_ptr<ResourceLoadInfoNotifierWrapper>
+           resource_load_info_notifier_wrapper,
+       CodeCacheHost* code_cache_host,
+-      base::OnceCallback<void(mojom::blink::RendererEvictionReason)>
+-          evict_from_bfcache_callback,
+-      base::RepeatingCallback<void(size_t)>
+-          did_buffer_load_while_in_bfcache_callback);
++      base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>
++          evict_from_bfcache_callback);
+ 
+   // Cancels the current request and `request_info_` will be released.
+   virtual void Cancel(scoped_refptr<base::SequencedTaskRunner> task_runner);
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
+index a4fb749f..d035298 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
+@@ -128,9 +128,7 @@
+       std::move(resource_load_info_notifier_wrapper),
+       /*code_cache_host=*/nullptr,
+       /*evict_from_bfcache_callback=*/
+-      base::OnceCallback<void(mojom::blink::RendererEvictionReason)>(),
+-      /*did_buffer_load_while_in_bfcache_callback=*/
+-      base::RepeatingCallback<void(size_t)>());
++      base::RepeatingCallback<void(mojom::blink::RendererEvictionReason)>());
+ }
+ 
+ SyncLoadContext::SyncLoadContext(
+diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.cc
+index c7866d8e..0da22f1 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.cc
+@@ -299,12 +299,9 @@
+       cors_exempt_header_list_, base::WrapRefCounted(this), url_loader_factory_,
+       std::move(throttles), std::move(resource_load_info_notifier_wrapper),
+       code_cache_host,
+-      base::BindOnce(&BackForwardCacheLoaderHelper::EvictFromBackForwardCache,
+-                     back_forward_cache_loader_helper_),
+       base::BindRepeating(
+-          &BackForwardCacheLoaderHelper::DidBufferLoadWhileInBackForwardCache,
+-          back_forward_cache_loader_helper_,
+-          /*update_process_wide_count=*/true));
++          &BackForwardCacheLoaderHelper::EvictFromBackForwardCache,
++          back_forward_cache_loader_helper_));
+ 
+   if (freeze_mode_ != LoaderFreezeMode::kNone) {
+     resource_request_sender_->Freeze(LoaderFreezeMode::kStrict);
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 8aefcca..620fdbf7 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -4265,6 +4265,13 @@
+       status: "stable",
+     },
+     {
++      // CHECKs that LocalFrameView::plugins_ is not mutated during iteration.
++      // When disabled, falls back to iterating a snapshot.
++      // https://crbug.com/591965513
++      name: "LocalFrameViewCheckPluginsIteration",
++      status: "stable",
++    },
++    {
+       // Reverse origin trial allowing sites to opt out of Local Network Access
+       // restrictions for WebRTC.
+       name: "LocalNetworkAccessForWebRTCOptOut",
+diff --git a/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp b/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+index 44ea551..e5f8f9b 100644
+--- a/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp
++++ b/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp
+@@ -39,11 +39,12 @@
+ 
+ namespace {
+ 
+-// Intel GPUs store a buffer<->texture copy's bytes per row and texels per row in two separate
+-// hardware register fields: bytes per row is 18 bits and texels per row is 14 bits. The two must
+-// be checked independently: bytesPerRow == texelsPerRow * bytesPerBlock, so a format with a small
+-// bytesPerBlock (e.g. R8Unorm, 1 byte/texel) can push texelsPerRow past 2^14 while bytesPerRow is
+-// still nowhere near 2^18. See crbug.com/481934465.
++// Intel GPUs encode a buffer<->texture copy's bytes per row and texels per row as (value - 1) in
++// 18-bit and 14-bit hardware register fields, so up to 2^18 bytes (256 KiB) and 2^14 (16384)
++// texels inclusive fit without wrapping. The two must be checked independently:
++// bytesPerRow == texelsPerRow * bytesPerBlock, so a format with a small bytesPerBlock (e.g.
++// R8Unorm, 1 byte/texel) can push texelsPerRow past 2^14 while bytesPerRow is still nowhere near
++// 2^18. See crbug.com/481934465.
+ // These thresholds also cover the larger row pitch overflow / wrap-around limits on ARM Mali
+ // (2^28 bytes, crbug.com/569161611), ImgTec PowerVR (2^28 bytes, crbug.com/529867799),
+ // Qualcomm Adreno (2^28 bytes, crbug.com/380487895), and NVIDIA (2^31 bytes, crbug.com/583083283).
+@@ -88,9 +89,9 @@
+                                                 const BlockExtent3D& copySize,
+                                                 const TypedTexelBlockInfo& blockInfo) {
+     const uint64_t bytesPerRow = blockInfo.ToBytes(bufferCopy.blocksPerRow);
+-    const bool exceedsMaxBytesPerRow = bytesPerRow >= kMaxBytesPerRow;
++    const bool exceedsMaxBytesPerRow = bytesPerRow > kMaxBytesPerRow;
+     const bool exceedsMaxTexelsPerRow =
+-        static_cast<uint64_t>(blockInfo.ToTexelWidth(bufferCopy.blocksPerRow)) >= kMaxTexelsPerRow;
++        static_cast<uint64_t>(blockInfo.ToTexelWidth(bufferCopy.blocksPerRow)) > kMaxTexelsPerRow;
+     const bool exceedsMaxBytesPerImage =
+         copySize.depthOrArrayLayers > BlockCount{1u} &&
+         blockInfo.ToBytes(bufferCopy.blocksPerRow * bufferCopy.rowsPerImage) >= kMaxBytesPerImage;
+diff --git a/third_party/dawn/src/dawn/native/Toggles.cpp b/third_party/dawn/src/dawn/native/Toggles.cpp
+index 3757951..28f1592 100644
+--- a/third_party/dawn/src/dawn/native/Toggles.cpp
++++ b/third_party/dawn/src/dawn/native/Toggles.cpp
+@@ -513,9 +513,11 @@
+      {"vulkan_split_buffer_texture_copy_for_array_layers",
+       "Split a multi-layer buffer-to-texture / texture-to-buffer copy into one vkCmdCopy*Image "
+       "region per array layer / depth slice, each with an explicit per-layer buffer offset, "
+-      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs, whose "
+-      "drivers mis-stride the buffer between layers when bufferImageHeight is padded, corrupting "
+-      "every layer after the first.",
++      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs "
++      "(crbug.com/520126486), whose drivers mis-stride the buffer between layers when "
++      "bufferImageHeight is padded, corrupting every layer after the first, and for Windows Intel "
++      "Vulkan drivers (crbug.com/590790716) that can hang or crash on multi-layer host-visible "
++      "buffer copies with bytesPerRow >= 16 KiB.",
+       "https://issues.chromium.org/issues/520126486", ToggleStage::Device}},
+     {Toggle::VulkanForceAlphaWriteForAlphaToCoverage,
+      {"vulkan_force_alpha_write_for_alpha_to_coverage",
+diff --git a/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 391d71c..14261d4 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1265,6 +1265,10 @@
+         // Dynamically indexed stores on boolean vectors cause crashes on Intel Windows Vulkan
+         // (crbug.com/556809584).
+         deviceToggles->Default(Toggle::PolyfillBoolVecDynamicStore, true);
++
++        // Multi-layer buffer-to-texture copies from host-visible buffers with bytesPerRow >= 16 KiB
++        // can hang or crash the GPU driver on Intel Windows Vulkan (crbug.com/590790716).
++        deviceToggles->Default(Toggle::VulkanSplitBufferTextureCopyForArrayLayers, true);
+     }
+ 
+     // The environment can request to various options for depth-stencil formats that could be
