@@ -231,8 +231,9 @@ KEYWORDS="~amd64 ~arm64"
 # 160), the load event firing synchronously inside ResourceFetcher::StartLoad() (crbug 590435432;
 # merged to 160), IntersectionObserver computing stale entries of targets moved to another frame
 # (crbug 589824264; merged to 160), ConnectJobs destroyed reentrantly while the socket pool
-# flushes its groups (crbug 589666177; merged to 160), and editing commands continuing on a
-# Document committed by a navigation they triggered (crbug 589891966; merged to 160).
+# flushes its groups (crbug 589666177; merged to 160), editing commands continuing on a Document
+# committed by a navigation they triggered (crbug 589891966; merged to 160), and the native web
+# contents modal dialog manager used after a re-entrant close (crbug 590071831; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.100-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -273,6 +274,7 @@ CHROMIUM_FIXES=(
 	chromium-159-intersection-observer-prune-stale-entries.patch
 	chromium-159-connect-job-deferred-deletion.patch
 	chromium-159-editing-command-abort-on-document-change.patch
+	chromium-159-web-contents-modal-dialog-manager-views-reentrancy.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
