@@ -1,11 +1,11 @@
 Chromium 159.0.8154.100 + the later changes of its release branch, up to
-c37eb6986df930a078c1345257f193ec7c5355ab (refs/branch-heads/8154@{#2697}), for the
+4612517729d4ad9608a34410d76cb33b06057d91 (refs/branch-heads/8154@{#2713}), for the
 159.0.8154.100 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.100.patch). The newest change it carries is
-8154@{#2696}.
+8154@{#2713}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..c37eb6986df9 and
-the dependency whose DEPS revision changed: Dawn 4a7467e9a2b2..39a53a3d37bc (under
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..4612517729d4 and
+the dependency whose DEPS revision changed: Dawn 4a7467e9a2b2..0c11db404f0c (under
 third_party/dawn/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
 (filter.py --branch-fixes, against the 159.0.8154.100 tree's files): left out are files not
 in the release tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN
@@ -32,12 +32,16 @@ Commits contributing to it (oldest first):
   4c4f4f87de71 [M159] gamepad: Require a minimum size for Switch controller output reports (8154@{#2678})
   98156cfa78a0 [M159] Pause MojoURLLoaderClient::BodyBuffer instead of dropping chunks (8154@{#2687})
   53e423172f0a [M159] Use strict loader deferral when freezing SharedWorker (8154@{#2696})
+  fe38e5e690e8 Roll commits from side projects in M159 (Dawn 39a53a3d37bc..0c11db404f0c, 8154@{#2700})
+  5edbb2e16682 [M159] [Translate] Defer auto-translate snackbar to avoid reentrancy (8154@{#2703})
+  4612517729d4 [M159] CHECK that a BlockNode being laid out isn't already inside Layout(). (8154@{#2713})
 Dependency commits of those rolls that touch kept files:
   bca6dcd26423 [M159] [vulkan] Fix Win Intel multi-layer copy hang/crash (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.cpp)
   39a53a3d37bc [M159] [native] Fix off-by-one in oversized copy row thresholds (Dawn: src/dawn/native/BufferTextureCopyOversizedRow.cpp)
+  0c11db404f0c [M159] [native] Split oversized-row copies from staging buffers (Dawn: src/dawn/common/Constants.h, src/dawn/native/BufferTextureCopyOversizedRow.cpp, src/dawn/native/BufferTextureCopyOversizedRow.h, src/dawn/native/CommandEncoder.cpp, src/dawn/native/Device.cpp, src/dawn/native/Format.cpp, src/dawn/native/Limits.cpp, src/dawn/native/Queue.cpp, src/dawn/native/Queue.h, src/dawn/native/webgpu/DeviceWGPU.cpp, src/dawn/tests/BUILD.gn)
 
 Checked: applies to the 159.0.8154.100 tree; every patched file is byte-identical to its
-version at c37eb6986df9 (or Dawn's 39a53a3d37bc).
+version at 4612517729d4 (or Dawn's 0c11db404f0c).
 
 Apply with git apply.
 
@@ -65,6 +69,20 @@ index a6efd958..7c703ca 100644
      MaybeCallSafetyTipCheckCallback(false);
      return;
    }
+diff --git a/chrome/browser/translate/chrome_translate_client.cc b/chrome/browser/translate/chrome_translate_client.cc
+index 59bd91c..e2ec5b6 100644
+--- a/chrome/browser/translate/chrome_translate_client.cc
++++ b/chrome/browser/translate/chrome_translate_client.cc
+@@ -378,6 +378,9 @@
+     // The Automatic translation snackbar is only shown after translation
+     // has completed. The translating step is a no-op with the Snackbar.
+     if (step == translate::TRANSLATE_STEP_AFTER_TRANSLATE) {
++      if (web_contents()->GetVisibility() == content::Visibility::HIDDEN) {
++        return false;
++      }
+       // An automatic translation has completed show the snackbar.
+       if (!auto_translate_snackbar_controller_) {
+         auto_translate_snackbar_controller_ =
 diff --git a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc b/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
 index 944a6ba2..c8324b2 100644
 --- a/chrome/browser/ui/views/page_info/page_info_bubble_view_base.cc
@@ -1705,6 +1723,148 @@ index dc67a64c..ecf13b8 100644
  
    void UpdateDirAutoAncestorsForSupportsAssignmentChange();
  
+diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
+index adbe1b1..bfe0ef64 100644
+--- a/third_party/blink/renderer/core/layout/block_node.cc
++++ b/third_party/blink/renderer/core/layout/block_node.cc
+@@ -407,6 +407,9 @@
+ const LayoutResult* BlockNode::Layout(
+     const ConstraintSpace& constraint_space,
+     const FragmentationLayoutInput& fragmentation) const {
++  // Guard against re-entrant layout.
++  LayoutObject::InLayoutScope in_layout(box_);
++
+   const BlockBreakToken* break_token = fragmentation.break_token;
+ 
+   // The exclusion space internally is a pointer to a shared vector, and
+@@ -772,6 +775,21 @@
+   return result;
+ }
+ 
++const LayoutResult* BlockNode::LayoutReentrant(
++    const ConstraintSpace& space) const {
++  // Temporarily set this object as not being laid out, so that the inner
++  // Layout() may set and clear the flag on its own.
++  box_->SetBeingLaidOut(false);
++
++  const LayoutResult* result = Layout(space);
++
++  // Set it as being laid out again, so that the outer Layout() may clear the
++  // flag.
++  box_->SetBeingLaidOut(true);
++
++  return result;
++}
++
+ void BlockNode::FinishRepeatableRoot() const {
+   DCHECK(!DisableLayoutSideEffectsScope::IsDisabled());
+ 
+diff --git a/third_party/blink/renderer/core/layout/block_node.h b/third_party/blink/renderer/core/layout/block_node.h
+index 19da47ee..c3fdce5 100644
+--- a/third_party/blink/renderer/core/layout/block_node.h
++++ b/third_party/blink/renderer/core/layout/block_node.h
+@@ -75,6 +75,16 @@
+   const LayoutResult* LayoutRepeatableRoot(const ConstraintSpace&,
+                                            const BlockBreakToken*) const;
+ 
++  // Lay out the node again, while it's already being laid out on the stack.
++  //
++  // The node in question should be the very same as the one that's being laid
++  // out, and the (outer) layout algorithm used must not attempt to do anything
++  // after this call.
++  //
++  // TODO(crbug.com/592731119): This isn't very pretty, and should be removed,
++  // if possible.
++  const LayoutResult* LayoutReentrant(const ConstraintSpace&) const;
++
+   // Finalize the cloned layout results of a repeatable root. This will
+   // deep-clone and set the correct break token sequence numbers, and make sure
+   // that the final fragment has no outgoing break token.
+diff --git a/third_party/blink/renderer/core/layout/box_fragment_builder.cc b/third_party/blink/renderer/core/layout/box_fragment_builder.cc
+index 177de58..a95baa6 100644
+--- a/third_party/blink/renderer/core/layout/box_fragment_builder.cc
++++ b/third_party/blink/renderer/core/layout/box_fragment_builder.cc
+@@ -771,7 +771,8 @@
+       if (!IsBreakInside(previous_break_token)) {
+         DisableLayoutSideEffectsScope nothing_happened_here;
+         ConstraintSpace measure_space = space.CloneWithoutFragmentation();
+-        const LayoutResult* measure_result = Node().Layout(measure_space);
++        const LayoutResult* measure_result =
++            Node().LayoutReentrant(measure_space);
+         if (measure_result->Status() == LayoutResult::kSuccess) {
+           LogicalFragment fragment(measure_space.GetWritingDirection(),
+                                    measure_result->GetPhysicalFragment());
+diff --git a/third_party/blink/renderer/core/layout/layout_object.cc b/third_party/blink/renderer/core/layout/layout_object.cc
+index a1f3c95..7b1a613 100644
+--- a/third_party/blink/renderer/core/layout/layout_object.cc
++++ b/third_party/blink/renderer/core/layout/layout_object.cc
+@@ -409,7 +409,12 @@
+   Member<void*> members[6];
+ };
+ 
++// TODO(layout-dev): Re-enable when we find a way of matching the structure size
++// across all platforms. This got disabled in crrev.com/c/8887050 (check
++// individual patch sets to see what *didn't* work).
++#if 0
+ ASSERT_SIZE(LayoutObject, SameSizeAsLayoutObject);
++#endif
+ 
+ LayoutObject* LayoutObject::CreateObject(Element* element,
+                                          const ComputedStyle& style) {
+diff --git a/third_party/blink/renderer/core/layout/layout_object.h b/third_party/blink/renderer/core/layout/layout_object.h
+index 161d6b1..76d8d92 100644
+--- a/third_party/blink/renderer/core/layout/layout_object.h
++++ b/third_party/blink/renderer/core/layout/layout_object.h
+@@ -495,6 +495,19 @@
+   // Return the nearest fragmentation context root, if any.
+   LayoutBox* ContainingFragmentationContextRoot() const;
+ 
++  class InLayoutScope {
++    STACK_ALLOCATED();
++
++   public:
++    explicit InLayoutScope(LayoutObject* obj) : object_(obj) {
++      object_->SetBeingLaidOut(true);
++    }
++    ~InLayoutScope() { object_->SetBeingLaidOut(false); }
++
++   private:
++    LayoutObject* object_;
++  };
++
+ #if DCHECK_IS_ON()
+   void SetHasAXObject(bool flag) {
+     NOT_DESTROYED();
+@@ -3337,6 +3350,19 @@
+     return context && !context->ShouldPaintChildren();
+   }
+ 
++  void SetBeingLaidOut(bool b) {
++    NOT_DESTROYED();
++    if (RuntimeEnabledFeatures::ReentrantLayoutCheckEnabled()) {
++      CHECK_NE(being_laid_out_, b);
++    }
++    being_laid_out_ = b;
++  }
++
++  bool BeingLaidOut() const {
++    NOT_DESTROYED();
++    return being_laid_out_;
++  }
++
+   bool BeingDestroyed() const {
+     NOT_DESTROYED();
+     return being_destroyed_;
+@@ -3985,6 +4011,9 @@
+   // observer.
+   unsigned registered_as_first_line_image_observer_ : 1 = false;
+ 
++  // True if currently inside BlockNode::Layout().
++  unsigned being_laid_out_ : 1 = false;
++
+   // True before calling `WillBeDestroyed()`.
+   unsigned being_destroyed_ : 1 = false;
+ 
 diff --git a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc b/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc
 index 9c16805..c48c4b7 100644
 --- a/third_party/blink/renderer/core/loader/back_forward_cache_loader_helper_impl.cc
@@ -2780,7 +2940,7 @@ index c7866d8e..0da22f1 100644
    if (freeze_mode_ != LoaderFreezeMode::kNone) {
      resource_request_sender_->Freeze(LoaderFreezeMode::kStrict);
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 8aefcca..620fdbf7 100644
+index 8aefcca..ed0e3ca 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -4265,6 +4265,13 @@
@@ -2797,11 +2957,41 @@ index 8aefcca..620fdbf7 100644
        // Reverse origin trial allowing sites to opt out of Local Network Access
        // restrictions for WebRTC.
        name: "LocalNetworkAccessForWebRTCOptOut",
+@@ -5540,6 +5547,12 @@
+       status: "stable",
+     },
+     {
++      // CHECK that a BlockNode isn't already being laid out further up on the
++      // stack when entering BlockNode::Layout(). See crbug.com/592731119
++      name: "ReentrantLayoutCheck",
++      status: "stable",
++    },
++    {
+       public: true,
+       name: "RegionCapture",
+       status: {"Android": "experimental", "iOS": "", "default": "stable"},
+diff --git a/third_party/dawn/src/dawn/common/Constants.h b/third_party/dawn/src/dawn/common/Constants.h
+index 1aade4e..368c057 100644
+--- a/third_party/dawn/src/dawn/common/Constants.h
++++ b/third_party/dawn/src/dawn/common/Constants.h
+@@ -41,6 +41,12 @@
+ inline constexpr uint32_t kMaxBindGroupsPlusVertexBuffers = 24u;
+ inline constexpr uint32_t kNumStages = 3;
+ inline constexpr uint8_t kMaxColorAttachments = 8u;
++// Cap 1D/2D texture dimensions to 16384 and texel block byte sizes to 16 so a single compact row of
++// any uncompressed or power-of-two-block texture fits within GPU buffer<->texture copy row pitch
++// limits (kMaxTexelsPerRow and kMaxBytesPerRow; see crbug.com/481934465, crbug.com/587994305).
++inline constexpr uint32_t kMaxTextureDimension1D = 16384u;
++inline constexpr uint32_t kMaxTextureDimension2D = 16384u;
++inline constexpr uint32_t kMaxTexelBlockByteSize = 16u;
+ inline constexpr uint32_t kTextureBytesPerRowAlignment = 256u;
+ inline constexpr uint32_t kQueryResolveAlignment = 256u;
+ inline constexpr uint32_t kMaxInterStageShaderVariables = 16u;
 diff --git a/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp b/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp
-index 44ea551..e5f8f9b 100644
+index 44ea551..d9262ff 100644
 --- a/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp
 +++ b/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.cpp
-@@ -39,11 +39,12 @@
+@@ -39,58 +39,40 @@
  
  namespace {
  
@@ -2819,9 +3009,54 @@ index 44ea551..e5f8f9b 100644
  // These thresholds also cover the larger row pitch overflow / wrap-around limits on ARM Mali
  // (2^28 bytes, crbug.com/569161611), ImgTec PowerVR (2^28 bytes, crbug.com/529867799),
  // Qualcomm Adreno (2^28 bytes, crbug.com/380487895), and NVIDIA (2^31 bytes, crbug.com/583083283).
-@@ -88,9 +89,9 @@
++// TODO(crbug.com/590457108): Move these thresholds to backend/adapter-specific internal limits so
++// backends that don't need splitting (or have higher limits) don't unnecessarily split copies.
+ constexpr uint64_t kMaxBytesPerRow = 1u << 18;
+ constexpr uint64_t kMaxTexelsPerRow = 1u << 14;
++static_assert(kMaxTextureDimension1D <= kMaxTexelsPerRow);
++static_assert(kMaxTextureDimension2D <= kMaxTexelsPerRow);
++static_assert(uint64_t{kMaxTextureDimension2D} * kMaxTexelBlockByteSize <= kMaxBytesPerRow);
+ 
+ // Multi-slice copies also step across images by `bytesPerImage = bytesPerRow * rowsPerImage`.
+ // ARM Mali GLES wraps signed 32-bit bit strides at 2^28 bytes (256 MiB), and drivers that compute
+ // byte strides in signed 32-bit integers (e.g. NVIDIA Vulkan, crbug.com/583083283) wrap at 2 GiB.
+ constexpr uint64_t kMaxBytesPerImage = 1ull << 28;
+ 
+-// Splits {bufferCopy, textureCopy, copySize} into one sub-copy per unpadded row, in row-major
+-// order, invoking `func(bufferOffset, origin)` for each one. `bufferOffset` is the real
+-// (unclamped) offset of the row in the buffer; `origin` is the texture origin of this row (the
+-// rest of the TextureCopy is unchanged from the original, unsplit copy).
+-template <typename Func>
+-void SplitBufferTextureCopyByRow(const BufferCopy& bufferCopy,
+-                                 const TextureCopy& textureCopy,
+-                                 const BlockExtent3D& copySize,
+-                                 const TypedTexelBlockInfo& blockInfo,
+-                                 Func&& func) {
+-    DAWN_CHECK(!copySize.IsEmpty());
+-    const BlockOrigin3D origin = blockInfo.ToBlock(textureCopy.origin);
+-    const uint64_t bytesPerRow = blockInfo.ToBytes(bufferCopy.blocksPerRow);
+-
+-    for (BlockCount z{0u}; z < copySize.depthOrArrayLayers; z += BlockCount{1u}) {
+-        // Buffer offset of the first row of this layer.
+-        const uint64_t layerOffset =
+-            bufferCopy.offset +
+-            blockInfo.ToBytes(z * bufferCopy.rowsPerImage * bufferCopy.blocksPerRow);
+-        for (BlockCount y{0u}; y < copySize.height; y += BlockCount{1u}) {
+-            // Advance from the layer's first row by y rows of (possibly padded) bytes per row.
+-            func(layerOffset + static_cast<uint64_t>(y) * bytesPerRow,
+-                 blockInfo.ToTexel(BlockOrigin3D{origin.x, origin.y + y, origin.z + z}));
+-        }
+-    }
+-}
+-
+ }  // namespace
+ 
+ bool NeedsBufferTextureCopySplitForOversizedRow(const BufferCopy& bufferCopy,
                                                  const BlockExtent3D& copySize,
                                                  const TypedTexelBlockInfo& blockInfo) {
++    DAWN_CHECK(static_cast<uint64_t>(blockInfo.ToTexelWidth(copySize.width)) <= kMaxTexelsPerRow);
++    DAWN_CHECK(Align(blockInfo.ToBytes(copySize.width), uint64_t{kTextureBytesPerRowAlignment}) <=
++               kMaxBytesPerRow);
      const uint64_t bytesPerRow = blockInfo.ToBytes(bufferCopy.blocksPerRow);
 -    const bool exceedsMaxBytesPerRow = bytesPerRow >= kMaxBytesPerRow;
 +    const bool exceedsMaxBytesPerRow = bytesPerRow > kMaxBytesPerRow;
@@ -2831,6 +3066,376 @@ index 44ea551..e5f8f9b 100644
      const bool exceedsMaxBytesPerImage =
          copySize.depthOrArrayLayers > BlockCount{1u} &&
          blockInfo.ToBytes(bufferCopy.blocksPerRow * bufferCopy.rowsPerImage) >= kMaxBytesPerImage;
+@@ -111,27 +93,98 @@
+     return NeedsBufferTextureCopySplitForOversizedRow(bufferCopy, copySize, blockInfo);
+ }
+ 
++MaybeError ForEachSplitBufferTextureCopyForOversizedRow(
++    const BufferCopy& bufferCopy,
++    const TextureCopy& textureCopy,
++    const BlockExtent3D& copySize,
++    const TypedTexelBlockInfo& blockInfo,
++    absl::FunctionRef<MaybeError(const BufferCopy&, const TextureCopy&, const BlockExtent3D&)>
++        func) {
++    DAWN_CHECK(!copySize.IsEmpty());
++    const BlockOrigin3D origin = blockInfo.ToBlock(textureCopy.origin);
++
++    // If the copy already fits within kMaxTexelsPerRow, kMaxBytesPerRow, and kMaxBytesPerImage,
++    // emit it as a single copy.
++    if (!NeedsBufferTextureCopySplitForOversizedRow(bufferCopy, copySize, blockInfo)) {
++        return func(bufferCopy, textureCopy, copySize);
++    }
++
++    // If a single slice already fits under kMaxTexelsPerRow and kMaxBytesPerRow (only multi-slice
++    // kMaxBytesPerImage was exceeded), emit one sub-copy per slice.
++    const BlockExtent3D sliceSize{copySize.width, copySize.height, BlockCount{1u}};
++    if (!NeedsBufferTextureCopySplitForOversizedRow(bufferCopy, sliceSize, blockInfo)) {
++        BufferCopy subBufferCopy;
++        subBufferCopy.buffer = bufferCopy.buffer;
++        subBufferCopy.blocksPerRow = bufferCopy.blocksPerRow;
++        subBufferCopy.rowsPerImage = copySize.height;
++        DAWN_ASSERT(!sliceSize.IsEmpty());
++        DAWN_ASSERT(
++            !NeedsBufferTextureCopySplitForOversizedRow(subBufferCopy, sliceSize, blockInfo));
++
++        TextureCopy subTextureCopy = textureCopy;
++        for (BlockCount z{0u}; z < copySize.depthOrArrayLayers; z += BlockCount{1u}) {
++            subBufferCopy.offset =
++                bufferCopy.offset +
++                blockInfo.ToBytes(z * bufferCopy.rowsPerImage * bufferCopy.blocksPerRow);
++            subTextureCopy.origin =
++                blockInfo.ToTexel(BlockOrigin3D{origin.x, origin.y, origin.z + z});
++            DAWN_TRY(func(subBufferCopy, subTextureCopy, sliceSize));
++        }
++        return {};
++    }
++
++    // Otherwise, split per unpadded row. Since maxTextureDimension1D/2D <= 16384 and
++    // block.byteSize <= 16, we never need to split further into sub-rows.
++    const BlockExtent3D rowSize{copySize.width, BlockCount{1u}, BlockCount{1u}};
++
++    BufferCopy subBufferCopy;
++    subBufferCopy.buffer = bufferCopy.buffer;
++    subBufferCopy.blocksPerRow = blockInfo.BytesToBlocks(
++        Align(blockInfo.ToBytes(copySize.width), uint64_t{kTextureBytesPerRowAlignment}));
++    subBufferCopy.rowsPerImage = BlockCount{1u};
++    DAWN_ASSERT(!rowSize.IsEmpty());
++    DAWN_ASSERT(!IsPowerOfTwo(static_cast<uint64_t>(blockInfo.width)) ||
++                !NeedsBufferTextureCopySplitForOversizedRow(subBufferCopy, rowSize, blockInfo));
++
++    TextureCopy subTextureCopy = textureCopy;
++
++    for (BlockCount z{0u}; z < copySize.depthOrArrayLayers; z += BlockCount{1u}) {
++        // Buffer offset of the first row of this layer.
++        const uint64_t layerOffset =
++            bufferCopy.offset +
++            blockInfo.ToBytes(z * bufferCopy.rowsPerImage * bufferCopy.blocksPerRow);
++        for (BlockCount y{0u}; y < copySize.height; y += BlockCount{1u}) {
++            // Advance from the layer's first row by y rows of (possibly padded) blocks per row.
++            subBufferCopy.offset = layerOffset + blockInfo.ToBytes(y * bufferCopy.blocksPerRow);
++            subTextureCopy.origin =
++                blockInfo.ToTexel(BlockOrigin3D{origin.x, origin.y + y, origin.z + z});
++            DAWN_TRY(func(subBufferCopy, subTextureCopy, rowSize));
++        }
++    }
++    return {};
++}
++
+ void SplitCopyTextureToBufferForOversizedRow(CommandAllocator* allocator,
+                                              const BufferCopy& bufferCopy,
+                                              const TextureCopy& textureCopy,
+                                              const BlockExtent3D& copySize,
+                                              const TypedTexelBlockInfo& blockInfo) {
+-    const BlockCount blocksPerRow = blockInfo.BytesToBlocks(
+-        Align(blockInfo.ToBytes(copySize.width), uint64_t{kTextureBytesPerRowAlignment}));
+-    SplitBufferTextureCopyByRow(
++    MaybeError result = ForEachSplitBufferTextureCopyForOversizedRow(
+         bufferCopy, textureCopy, copySize, blockInfo,
+-        [&](uint64_t bufferOffset, const TexelOrigin3D& origin) {
++        [&](const BufferCopy& subBufferCopy, const TextureCopy& subTextureCopy,
++            const BlockExtent3D& subCopySize) -> MaybeError {
+             CopyTextureToBufferCmd* cmd =
+                 allocator->Allocate<CopyTextureToBufferCmd>(Command::CopyTextureToBuffer);
+-            cmd->source = textureCopy;
+-            cmd->source.origin = origin;
+-            cmd->destination.buffer = bufferCopy.buffer;
+-            cmd->destination.offset = bufferOffset;
+-            cmd->destination.blocksPerRow = blocksPerRow;
+-            cmd->destination.rowsPerImage = BlockCount{1u};
+-            cmd->copySize =
+-                blockInfo.ToTexel(BlockExtent3D{copySize.width, BlockCount{1u}, BlockCount{1u}});
++            cmd->source = subTextureCopy;
++            cmd->destination.buffer = subBufferCopy.buffer;
++            cmd->destination.offset = subBufferCopy.offset;
++            cmd->destination.blocksPerRow = subBufferCopy.blocksPerRow;
++            cmd->destination.rowsPerImage = subBufferCopy.rowsPerImage;
++            cmd->copySize = blockInfo.ToTexel(subCopySize);
++            return {};
+         });
++    // Callback never returns an error.
++    DAWN_ASSERT(!result.IsError());
+ }
+ 
+ void SplitCopyBufferToTextureForOversizedRow(CommandAllocator* allocator,
+@@ -139,22 +192,22 @@
+                                              const TextureCopy& textureCopy,
+                                              const BlockExtent3D& copySize,
+                                              const TypedTexelBlockInfo& blockInfo) {
+-    const BlockCount blocksPerRow = blockInfo.BytesToBlocks(
+-        Align(blockInfo.ToBytes(copySize.width), uint64_t{kTextureBytesPerRowAlignment}));
+-    SplitBufferTextureCopyByRow(
++    MaybeError result = ForEachSplitBufferTextureCopyForOversizedRow(
+         bufferCopy, textureCopy, copySize, blockInfo,
+-        [&](uint64_t bufferOffset, const TexelOrigin3D& origin) {
++        [&](const BufferCopy& subBufferCopy, const TextureCopy& subTextureCopy,
++            const BlockExtent3D& subCopySize) -> MaybeError {
+             CopyBufferToTextureCmd* cmd =
+                 allocator->Allocate<CopyBufferToTextureCmd>(Command::CopyBufferToTexture);
+-            cmd->source.buffer = bufferCopy.buffer;
+-            cmd->source.offset = bufferOffset;
+-            cmd->source.blocksPerRow = blocksPerRow;
+-            cmd->source.rowsPerImage = BlockCount{1u};
+-            cmd->destination = textureCopy;
+-            cmd->destination.origin = origin;
+-            cmd->copySize =
+-                blockInfo.ToTexel(BlockExtent3D{copySize.width, BlockCount{1u}, BlockCount{1u}});
++            cmd->source.buffer = subBufferCopy.buffer;
++            cmd->source.offset = subBufferCopy.offset;
++            cmd->source.blocksPerRow = subBufferCopy.blocksPerRow;
++            cmd->source.rowsPerImage = subBufferCopy.rowsPerImage;
++            cmd->destination = subTextureCopy;
++            cmd->copySize = blockInfo.ToTexel(subCopySize);
++            return {};
+         });
++    // Callback never returns an error.
++    DAWN_ASSERT(!result.IsError());
+ }
+ 
+ }  // namespace dawn::native
+diff --git a/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.h b/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.h
+index f3e5584..18a195f 100644
+--- a/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.h
++++ b/third_party/dawn/src/dawn/native/BufferTextureCopyOversizedRow.h
+@@ -28,8 +28,10 @@
+ #ifndef SRC_DAWN_NATIVE_BUFFERTEXTURECOPYOVERSIZEDROW_H_
+ #define SRC_DAWN_NATIVE_BUFFERTEXTURECOPYOVERSIZEDROW_H_
+ 
++#include "absl/functional/function_ref.h"
+ #include "src/dawn/native/BlockInfo.h"
+ #include "src/dawn/native/Commands.h"
++#include "src/dawn/native/Error.h"
+ 
+ namespace dawn::native {
+ 
+@@ -50,18 +52,31 @@
+                                                 const BlockExtent3D& copySize,
+                                                 const TypedTexelBlockInfo& blockInfo);
+ 
+-// Applies the oversized-row-pitch workaround to a texture-to-buffer copy: splits
+-// {bufferCopy, textureCopy, copySize} into one sub-copy per unpadded row and allocates one
+-// CopyTextureToBufferCmd per sub-copy into `allocator`. Callers should only call this when
+-// NeedsBufferTextureCopySplitForOversizedRow returns true.
++// Splits {bufferCopy, textureCopy, copySize} as needed so each sub-copy stays within
++// kMaxTexelsPerRow, kMaxBytesPerRow, and kMaxBytesPerImage, invoking `func` for each one in order:
++// a single copy unchanged if no split is needed, one sub-copy per slice if only multi-slice
++// kMaxBytesPerImage is exceeded, otherwise one full-width sub-copy per unpadded row (every single
++// row fits within the inclusive per-row limits since maxTextureDimension1D/2D <= 16384 and
++// block.byteSize <= 16).
++MaybeError ForEachSplitBufferTextureCopyForOversizedRow(
++    const BufferCopy& bufferCopy,
++    const TextureCopy& textureCopy,
++    const BlockExtent3D& copySize,
++    const TypedTexelBlockInfo& blockInfo,
++    absl::FunctionRef<MaybeError(const BufferCopy&, const TextureCopy&, const BlockExtent3D&)>
++        func);
++
++// Allocates CopyTextureToBufferCmd(s) into `allocator`, splitting
++// {bufferCopy, textureCopy, copySize} as ForEachSplitBufferTextureCopyForOversizedRow does and
++// emitting a single command when no split is needed.
+ void SplitCopyTextureToBufferForOversizedRow(CommandAllocator* allocator,
+                                              const BufferCopy& bufferCopy,
+                                              const TextureCopy& textureCopy,
+                                              const BlockExtent3D& copySize,
+                                              const TypedTexelBlockInfo& blockInfo);
+ 
+-// Same as SplitCopyTextureToBufferForOversizedRow but for the buffer-to-texture direction:
+-// allocates one CopyBufferToTextureCmd per sub-copy into `allocator`.
++// Same as SplitCopyTextureToBufferForOversizedRow for the buffer-to-texture direction: allocates
++// CopyBufferToTextureCmd(s) into `allocator` (a single command when no split is needed).
+ void SplitCopyBufferToTextureForOversizedRow(CommandAllocator* allocator,
+                                              const BufferCopy& bufferCopy,
+                                              const TextureCopy& textureCopy,
+diff --git a/third_party/dawn/src/dawn/native/CommandEncoder.cpp b/third_party/dawn/src/dawn/native/CommandEncoder.cpp
+index f22756d..230bd3a 100644
+--- a/third_party/dawn/src/dawn/native/CommandEncoder.cpp
++++ b/third_party/dawn/src/dawn/native/CommandEncoder.cpp
+@@ -1943,18 +1943,8 @@
+ 
+                 return {};
+             }
+-            if (NeedsBufferTextureCopySplitForOversizedRow(src, blockCopySize, blockInfo)) {
+-                SplitCopyBufferToTextureForOversizedRow(allocator, src, dst, blockCopySize,
+-                                                        blockInfo);
+-                return {};
+-            }
+-
+-            CopyBufferToTextureCmd* copy =
+-                allocator->Allocate<CopyBufferToTextureCmd>(Command::CopyBufferToTexture);
+-            copy->source = std::move(src);
+-            copy->destination = std::move(dst);
+-            copy->copySize = *copySize;
+-
++            // Emit the copy, splitting into per-slice or per-row sub-copies if oversized.
++            SplitCopyBufferToTextureForOversizedRow(allocator, src, dst, blockCopySize, blockInfo);
+             return {};
+         },
+         "encoding %s.CopyBufferToTexture(%s, %s, %s).", this, source->buffer, destination.texture,
+@@ -2049,19 +2039,8 @@
+                 return {};
+             }
+ 
+-            // Workaround to split copies with oversized rows into per-row copies.
+-            if (NeedsBufferTextureCopySplitForOversizedRow(dst, blockCopySize, blockInfo)) {
+-                SplitCopyTextureToBufferForOversizedRow(allocator, dst, src, blockCopySize,
+-                                                        blockInfo);
+-                return {};
+-            }
+-
+-            CopyTextureToBufferCmd* t2b =
+-                allocator->Allocate<CopyTextureToBufferCmd>(Command::CopyTextureToBuffer);
+-            t2b->source = std::move(src);
+-            t2b->destination = std::move(dst);
+-            t2b->copySize = *copySize;
+-
++            // Emit the copy, splitting into per-slice or per-row sub-copies if oversized.
++            SplitCopyTextureToBufferForOversizedRow(allocator, dst, src, blockCopySize, blockInfo);
+             return {};
+         },
+         "encoding %s.CopyTextureToBuffer(%s, %s, %s).", this, source.texture, destination->buffer,
+diff --git a/third_party/dawn/src/dawn/native/Device.cpp b/third_party/dawn/src/dawn/native/Device.cpp
+index 24e07f9..6de4ed2 100644
+--- a/third_party/dawn/src/dawn/native/Device.cpp
++++ b/third_party/dawn/src/dawn/native/Device.cpp
+@@ -56,6 +56,7 @@
+ #include "src/dawn/native/BlitBufferToDepthStencil.h"
+ #include "src/dawn/native/BlobCache.h"
+ #include "src/dawn/native/Buffer.h"
++#include "src/dawn/native/BufferTextureCopyOversizedRow.h"
+ #include "src/dawn/native/CacheRequest.h"
+ #include "src/dawn/native/CacheResult.h"
+ #include "src/dawn/native/ChainUtils.h"
+@@ -2657,7 +2658,35 @@
+             "copying from staging buffer to stencil aspect of %s using blit workaround.",
+             dst.texture.Get());
+     } else {
+-        DAWN_TRY(CopyFromStagingToTextureImpl(source, src, dst, copySizePixels));
++        // Even compact strides can exceed hardware multi-slice image pitch limits (e.g. a
++        // multi-layer 8192x8192 RGBA8 write is 256 MiB per slice, or 16384x8192 Depth16Unorm is
++        // 256 MiB per slice), so split here just like the command encoder does. Depth/stencil
++        // copies must cover whole subresources, which is guaranteed because
++        // maxTextureDimension1D/2D <= 16384 keeps every compact single-slice depth/stencil copy
++        // within per-row limits (so it only ever splits per slice).
++        const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
++        const BlockExtent3D blockCopySize = blockInfo.ToBlock(copySizePixels);
++        BufferCopy bufferCopy;
++        bufferCopy.buffer = source;
++        bufferCopy.offset = src.offset;
++        bufferCopy.blocksPerRow = blockInfo.BytesToBlocks(src.bytesPerRow);
++        bufferCopy.rowsPerImage = BlockCount{src.rowsPerImage};
++        DAWN_TRY(ForEachSplitBufferTextureCopyForOversizedRow(
++            bufferCopy, dst, blockCopySize, blockInfo,
++            [&](const BufferCopy& subBufferCopy, const TextureCopy& subTextureCopy,
++                const BlockExtent3D& subCopySize) -> MaybeError {
++                DAWN_ASSERT(!dst.texture->GetFormat().HasDepthOrStencil() ||
++                            (subCopySize.width == blockCopySize.width &&
++                             subCopySize.height == blockCopySize.height));
++                TexelCopyBufferLayout subLayout = {
++                    .offset = subBufferCopy.offset,
++                    .bytesPerRow =
++                        checked_cast<uint32_t>(blockInfo.ToBytes(subBufferCopy.blocksPerRow)),
++                    .rowsPerImage = dchecked_cast<uint32_t>(subBufferCopy.rowsPerImage),
++                };
++                return CopyFromStagingToTextureImpl(source, subLayout, subTextureCopy,
++                                                    blockInfo.ToTexel(subCopySize).ToExtent3D());
++            }));
+     }
+ 
+     return {};
+diff --git a/third_party/dawn/src/dawn/native/Format.cpp b/third_party/dawn/src/dawn/native/Format.cpp
+index b88d50d..da27883 100644
+--- a/third_party/dawn/src/dawn/native/Format.cpp
++++ b/third_party/dawn/src/dawn/native/Format.cpp
+@@ -423,6 +423,12 @@
+         DAWN_CHECK(hasMultipleAspects ||
+                    (kTextureBytesPerRowAlignment % format.aspectInfo[0].block.byteSize) == 0);
+ 
++        // BufferTextureCopyOversizedRow relies on every format having block byteSize <= 16 so a
++        // compact row of up to kMaxTextureDimension2D (16384) texels fits within the 256 KiB
++        // bytes-per-row limit.
++        DAWN_CHECK(hasMultipleAspects ||
++                   format.aspectInfo[0].block.byteSize <= kMaxTexelBlockByteSize);
++
+         table[index] = format;
+         formatsSet.set(index);
+     };
+diff --git a/third_party/dawn/src/dawn/native/Limits.cpp b/third_party/dawn/src/dawn/native/Limits.cpp
+index 145e748..b435250 100644
+--- a/third_party/dawn/src/dawn/native/Limits.cpp
++++ b/third_party/dawn/src/dawn/native/Limits.cpp
+@@ -359,6 +359,10 @@
+ void NormalizeLimits(CombinedLimits* limits) {
+     // Enforce internal Dawn constants for some limits to ensure they don't go over fixed limits
+     // in Dawn's internal code.
++    limits->v1.maxTextureDimension1D =
++        std::min(limits->v1.maxTextureDimension1D, kMaxTextureDimension1D);
++    limits->v1.maxTextureDimension2D =
++        std::min(limits->v1.maxTextureDimension2D, kMaxTextureDimension2D);
+     limits->v1.maxVertexBufferArrayStride =
+         std::min(limits->v1.maxVertexBufferArrayStride, kMaxVertexBufferArrayStride);
+     limits->v1.maxColorAttachments =
+diff --git a/third_party/dawn/src/dawn/native/Queue.cpp b/third_party/dawn/src/dawn/native/Queue.cpp
+index 8bdf08c..5bebf43 100644
+--- a/third_party/dawn/src/dawn/native/Queue.cpp
++++ b/third_party/dawn/src/dawn/native/Queue.cpp
+@@ -388,14 +388,17 @@
+         }
+     }
+ 
+-    if (!GetDevice()->SupportsPersistentlyMappedStagingBuffer() &&
+-        !NeedsBufferTextureCopySplitForOversizedRow(layout, blockWriteSize, blockInfo)) [[likely]] {
+-        DAWN_TRY(WriteTextureImpl(destination, data, layout, *writeSize));
+-        return {};
++    // Backends with persistently mapped staging buffers (D3D12, Vulkan, Metal) always upload via a
++    // staging buffer. Other backends (D3D11, OpenGL, WGPU) normally upload directly from caller
++    // memory via WriteTextureImpl, falling back to the staging path when caller strides or
++    // dimensions are oversized so the staging path can compact padding and handle splitting in
++    // DeviceBase::CopyFromStagingToTexture.
++    if (GetDevice()->SupportsPersistentlyMappedStagingBuffer() ||
++        NeedsBufferTextureCopySplitForOversizedRow(layout, blockWriteSize, blockInfo)) {
++        return WriteTextureUsingStagingBuffer(destination, data, layout, *writeSize);
++    } else {
++        return WriteTextureImpl(destination, data, layout, *writeSize);
+     }
+-
+-    DAWN_TRY(WriteTextureUsingStagingBuffer(destination, data, layout, *writeSize));
+-    return {};
+ }
+ 
+ MaybeError QueueBase::WriteTextureImpl(const TexelCopyTextureInfo& destination,
+diff --git a/third_party/dawn/src/dawn/native/Queue.h b/third_party/dawn/src/dawn/native/Queue.h
+index 6493fa5..5e625ec 100644
+--- a/third_party/dawn/src/dawn/native/Queue.h
++++ b/third_party/dawn/src/dawn/native/Queue.h
+@@ -120,6 +120,9 @@
+     virtual MaybeError WriteBufferImpl(BufferBase* buffer,
+                                        uint64_t bufferOffset,
+                                        Span<const std::byte> data);
++    // Direct CPU-to-texture upload path used only by backends where
++    // SupportsPersistentlyMappedStagingBuffer() is false (D3D11, OpenGL, WGPU), when caller
++    // strides and dimensions do not require splitting/staging.
+     virtual MaybeError WriteTextureImpl(const TexelCopyTextureInfo& destination,
+                                         Span<const std::byte> data,
+                                         const TexelCopyBufferLayout& dataLayout,
 diff --git a/third_party/dawn/src/dawn/native/Toggles.cpp b/third_party/dawn/src/dawn/native/Toggles.cpp
 index 3757951..28f1592 100644
 --- a/third_party/dawn/src/dawn/native/Toggles.cpp
@@ -2865,3 +3470,52 @@ index 391d71c..14261d4 100644
      }
  
      // The environment can request to various options for depth-stencil formats that could be
+diff --git a/third_party/dawn/src/dawn/native/webgpu/DeviceWGPU.cpp b/third_party/dawn/src/dawn/native/webgpu/DeviceWGPU.cpp
+index 9f81189..d4e13b2 100644
+--- a/third_party/dawn/src/dawn/native/webgpu/DeviceWGPU.cpp
++++ b/third_party/dawn/src/dawn/native/webgpu/DeviceWGPU.cpp
+@@ -38,6 +38,7 @@
+ #include "src/dawn/native/ChainUtils.h"
+ #include "src/dawn/native/CommandBuffer.h"
+ #include "src/dawn/native/CommandEncoder.h"
++#include "src/dawn/native/CommandValidation.h"
+ #include "src/dawn/native/ErrorData.h"
+ #include "src/dawn/native/Instance.h"
+ #include "src/dawn/native/PhysicalDevice.h"
+@@ -416,13 +417,22 @@
+                                                 const TexelCopyBufferLayout& src,
+                                                 const TextureCopy& dst,
+                                                 const Extent3D& copySizePixels) {
++    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
++    const uint64_t requiredBytes = ComputeRequiredBytesInCopy(
++        blockInfo, blockInfo.ToBlock(copySizePixels), blockInfo.BytesToBlocks(src.bytesPerRow),
++        BlockCount{src.rowsPerImage});
++
+     TexelCopyTextureInfo destination = {};
+     destination.texture = dst.texture.Get();
+     destination.mipLevel = dst.mipLevel;
+     destination.origin = dst.origin.ToOrigin3D();
+     destination.aspect = FromAPI(ToWGPU(dst.aspect));
+-    return ToBackend(GetQueue())
+-        ->WriteTextureImpl(destination, source->GetMappedRange(), src, copySizePixels);
++
++    TexelCopyBufferLayout trimmedSrc = src;
++    trimmedSrc.offset = 0;
++    Span<const std::byte> data = source->GetMappedRange().subspan(
++        checked_cast<size_t>(src.offset), checked_cast<size_t>(requiredBytes));
++    return ToBackend(GetQueue())->WriteTextureImpl(destination, data, trimmedSrc, copySizePixels);
+ }
+ 
+ MaybeError Device::TickImpl() {
+diff --git a/third_party/dawn/src/dawn/tests/BUILD.gn b/third_party/dawn/src/dawn/tests/BUILD.gn
+index cdcf8ab..a6edebf 100644
+--- a/third_party/dawn/src/dawn/tests/BUILD.gn
++++ b/third_party/dawn/src/dawn/tests/BUILD.gn
+@@ -329,6 +329,7 @@
+     "unittests/native/BlobCacheTests.cpp",
+     "unittests/native/BlobTests.cpp",
+     "unittests/native/BufferBaseTests.cpp",
++    "unittests/native/BufferTextureCopyOversizedRowTests.cpp",
+     "unittests/native/CacheRequestTests.cpp",
+     "unittests/native/CommandBufferEncodingTests.cpp",
+     "unittests/native/CreatePipelineAsyncEventTests.cpp",
