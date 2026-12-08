@@ -1,10 +1,10 @@
 Chromium 159.0.8154.100 + the later changes of its release branch, up to
-5925f0c0e6f78ca0c64d1ca76f505db464004d62 (refs/branch-heads/8154@{#2671}), for the
+4c4f4f87de71f6e1f0c8d90f6b11a0af73ee1d4b (refs/branch-heads/8154@{#2678}), for the
 159.0.8154.100 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.100.patch). The newest change it carries is
-8154@{#2671}.
+8154@{#2678}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..5925f0c0e6f7 and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..4c4f4f87de71 and
 the dependency whose DEPS revision changed: Dawn 4a7467e9a2b2..39a53a3d37bc (under
 third_party/dawn/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
 (filter.py --branch-fixes, against the 159.0.8154.100 tree's files): left out are files not
@@ -25,12 +25,17 @@ Commits contributing to it (oldest first):
   9309aa081c77 [M159] Guard NavigationRequest lifetime across AddOrUpdateFrameEntry (8154@{#2667})
   e3e426868e4f Roll commits from side projects in M159 (Dawn 4a7467e9a2b2..39a53a3d37bc, 8154@{#2669})
   5925f0c0e6f7 [M159] Ignore trailing dots when computing a site's shard (8154@{#2671})
+  8f7fd4840b1c [M159] serial: Fix Flush and data pipe I/O handling in BluetoothSerialPortImpl (8154@{#2674})
+  2c03dff4ff08 [M159] Share removal logic between RemoveChild() and ParserRemoveChild() (8154@{#2675})
+  f8fda1260c42 [M159] Validate BFCache commit params in CommitPageActivation() (8154@{#2676})
+  196d0cd4e952 [M159] Guard RenderProcessGone() against deleting `this` (8154@{#2677})
+  4c4f4f87de71 [M159] gamepad: Require a minimum size for Switch controller output reports (8154@{#2678})
 Dependency commits of those rolls that touch kept files:
   bca6dcd26423 [M159] [vulkan] Fix Win Intel multi-layer copy hang/crash (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.cpp)
   39a53a3d37bc [M159] [native] Fix off-by-one in oversized copy row thresholds (Dawn: src/dawn/native/BufferTextureCopyOversizedRow.cpp)
 
 Checked: applies to the 159.0.8154.100 tree; every patched file is byte-identical to its
-version at 5925f0c0e6f7 (or Dawn's 39a53a3d37bc).
+version at 4c4f4f87de71 (or Dawn's 39a53a3d37bc).
 
 Apply with git apply.
 
@@ -262,10 +267,40 @@ index c115a49..045b0c9 100644
    embedder_shard_sites_ = sites;
  }
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 910f2f2..7cb6ae9 100644
+index 910f2f2..79bebe1 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -5885,12 +5885,13 @@
+@@ -2497,6 +2497,29 @@
+   RecordEarlyRenderFrameHostSwapMetrics();
+ 
+   if (IsNavigationStarted()) {
++    if (!HasCommitted() && IsServedFromBackForwardCache() &&
++        navigation_discard_reason_ ==
++            NavigationDiscardReason::kFailedSecurityCheck) {
++      // When a back/forward cache restore fails `ValidateDidCommitParams()` in
++      // `CommitPageActivation()`, `ReceivedBadMessage()` terminates the
++      // renderer process asynchronously. Evict the cached entry with
++      // `kRendererProcessKilled` before running `DidFinishNavigation()` so
++      // observers retrying history navigation do not attempt to restore the
++      // dying entry again, and metrics record `kRendererProcessKilled` instead
++      // of `kNavigationCancelledWhileRestoring`.
++      //
++      // This is done here rather than in `CommitPageActivation()` because the
++      // FrameTreeNode no longer points to this NavigationRequest at this
++      // point: evicting while it still did would synchronously restart the
++      // navigation and delete `this`. Evicted frames are destroyed
++      // asynchronously, so `bfcached_rfh` stays valid here.
++      RenderFrameHostImpl* bfcached_rfh =
++          GetRenderFrameHostRestoredFromBackForwardCache();
++      if (bfcached_rfh && bfcached_rfh->IsInBackForwardCache()) {
++        bfcached_rfh->EvictFromBackForwardCacheWithReason(
++            BackForwardCacheMetrics::NotRestoredReason::kRendererProcessKilled);
++      }
++    }
+     GetDelegate()->DidFinishNavigation(this);
+     if (subresource_loader_proxy_task_runner_) {
+       subresource_loader_proxy_task_runner_->Start();
+@@ -5885,12 +5908,13 @@
      if (nav_entry && !nav_entry->GetURL().IsAboutBlank() &&
          !SiteInstance::ShouldAssignSiteForURL(nav_entry->GetURL()) &&
          SiteInstanceImpl::ShouldAssignSiteForUrlInfo(GetUrlInfo())) {
@@ -282,7 +317,7 @@ index 910f2f2..7cb6ae9 100644
          scoped_refptr<SiteInstanceImpl> new_site_instance =
              base::WrapRefCounted<SiteInstanceImpl>(
                  static_cast<SiteInstanceImpl*>(
-@@ -5911,6 +5912,18 @@
+@@ -5911,6 +5935,18 @@
                  ? frame_entry->policy_container_policies()->ClonePtr()
                  : nullptr);
        }
@@ -301,6 +336,247 @@ index 910f2f2..7cb6ae9 100644
      }
    }
  
+@@ -7899,8 +7935,39 @@
+   CHECK_NE(IsServedFromBackForwardCache(), IsPrerenderedPageActivation());
+ 
+   NavigationControllerImpl* controller = GetNavigationController();
++  mojom::DidCommitProvisionalLoadParamsPtr params;
+ 
+   if (IsServedFromBackForwardCache()) {
++    // `commit_params_->origin_to_commit` is normally populated in
++    // `ReadyToCommitNavigation()`, which runs below. Populate it early here so
++    // `ValidateDidCommitParams()` can verify `params->origin` against it.
++    // Calling `GetOriginToCommit()` here is safe because `state_` is already
++    // `WILL_PROCESS_RESPONSE`, and for page activations it simply returns
++    // `GetRenderFrameHost()->GetLastCommittedOrigin()`.
++    commit_params_->origin_to_commit = GetOriginToCommit().value();
++
++    // Validate a copy of the commit params before `RestoreEntry()` and
++    // `RestorePage()` remove the entry from the back/forward cache and move its
++    // main RenderFrameHost into `speculative_render_frame_host_`. Validating a
++    // clone avoids applying any in-place mutations (such as `FilterURL()`)
++    // twice when `DidCommitPageActivation()` -> `DidCommitNavigationInternal()`
++    // validates `params` again at commit time. If validation fails (which
++    // asynchronously terminates the renderer process), abort the navigation
++    // cleanly while the page is still in the back/forward cache so it is never
++    // left stranded in `speculative_render_frame_host_`.
++    // TODO(crbug.com/591015477): Remove this pre-validation once page
++    // activations stop using `speculative_render_frame_host_`.
++    params = MakeDidCommitProvisionalLoadParamsForBFCacheRestore();
++    mojom::DidCommitProvisionalLoadParamsPtr params_for_validation =
++        params->Clone();
++    if (!GetRenderFrameHost()->ValidateDidCommitParams(
++            this, params_for_validation.get(),
++            /*is_same_document_navigation=*/false)) {
++      frame_tree_node_->ResetNavigationRequest(
++          NavigationDiscardReason::kFailedSecurityCheck);
++      return;
++    }
++
+     std::unique_ptr<BackForwardCacheImpl::Entry> activated_entry;
+     // Navigations served from the back-forward cache must be a history
+     // navigation, and thus should have a valid |pending_history_list_index|
+@@ -8072,10 +8139,13 @@
+   // Commit the page activation. This includes committing the RenderFrameHost
+   // and restoring extra state, such as proxies, etc.
+   // Note that this will delete the NavigationRequest.
++  // For back/forward cache restores, reuse the `params` built (and
++  // pre-validated) above: they can't be built again because
++  // `TakeLastCommitParams()` hands over the page's saved params.
+   GetRenderFrameHost()->DidCommitPageActivation(
+       this, IsPrerenderedPageActivation()
+                 ? MakeDidCommitProvisionalLoadParamsForPrerenderActivation()
+-                : MakeDidCommitProvisionalLoadParamsForBFCacheRestore());
++                : std::move(params));
+ 
+   // DO NOT ADD CODE AFTER THIS, as the NavigationRequest might have been
+   // deleted by the previous call.
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index b4b7ab6..96962375 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -4781,6 +4781,10 @@
+     const ChildProcessTerminationInfo& info) {
+   CHECK_EQ(site_instance_->group(), site_instance_group);
+ 
++  // Observers and callbacks run by the calls below can synchronously delete
++  // `this` (e.g. https://crbug.com/590106540). Return early if that happens.
++  base::WeakPtr<RenderFrameHostImpl> weak_self = GetWeakPtr();
++
+   if (IsInBackForwardCache()) {
+     EvictFromBackForwardCacheWithReason(
+         info.status == base::TERMINATION_STATUS_PROCESS_CRASHED
+@@ -4788,12 +4792,18 @@
+                   kRendererProcessCrashed
+             : BackForwardCacheMetrics::NotRestoredReason::
+                   kRendererProcessKilled);
++    if (!weak_self) {
++      return;
++    }
+   }
+ 
+   CancelPrerendering(PrerenderCancellationReason(
+       info.status == base::TERMINATION_STATUS_PROCESS_CRASHED
+           ? PrerenderFinalStatus::kRendererProcessCrashed
+           : PrerenderFinalStatus::kRendererProcessKilled));
++  if (!weak_self) {
++    return;
++  }
+ 
+   // Generate crash reports for this frame and any descendant frames hosted in
+   // the crashed process before `owned_render_widget_host_->RendererExited()`
+@@ -4808,11 +4818,25 @@
+ 
+   if (owned_render_widget_host_) {
+     owned_render_widget_host_->RendererExited();
++    if (!weak_self) {
++      return;
++    }
+   }
+ 
+   // The renderer process is gone, so this frame can no longer be loading.
+   ResetOwnedNavigationRequests(NavigationDiscardReason::kRenderProcessGone);
++  // Destroying owned NavigationRequests can drop the last SiteInstance
++  // reference and trigger renderer fast shutdown -> BFCache eviction ->
++  // restarting a queued BFCache restore -> discarding this speculative /
++  // pending-commit RenderFrameHost. There is nothing else to clean up since
++  // `this` is gone. See https://crbug.com/590106540.
++  if (!weak_self) {
++    return;
++  }
+   ResetLoadingState();
++  if (!weak_self) {
++    return;
++  }
+ 
+   // Also, clear any pending navigations that have been blocked while the
+   // embedder is processing window.open() requests.  This is consistent
+@@ -4820,6 +4844,12 @@
+   // makes sense because certain parts of `pending_navigate_`, like the
+   // NavigationClient remote interface, can no longer be used.
+   pending_navigate_.reset();
++  // Destroying the pending navigation can drop the last reference to a
++  // SiteInstance and trigger renderer fast shutdown, like the
++  // ResetOwnedNavigationRequests() case above.
++  if (!weak_self) {
++    return;
++  }
+ 
+   // Any future UpdateState or UpdateTitle messages from this or a recreated
+   // process should be ignored until the next commit.
+@@ -4829,6 +4859,9 @@
+   // removal notifications after this function ends.
+   if (!GetProcess()->FastShutdownStarted()) {
+     CleanUpMediaStreams();
++    if (!weak_self) {
++      return;
++    }
+   }
+ 
+   ++renderer_exit_count_;
+@@ -4836,10 +4869,16 @@
+   // When a frame's process dies, its RenderFrame no longer exists, which means
+   // that its child frames must be cleaned up as well.
+   ResetChildren();
++  if (!weak_self) {
++    return;
++  }
+ 
+   // Reset state for the current RenderFrameHost once the FrameTreeNode has been
+   // reset.
+   RenderFrameDeleted();
++  if (!weak_self) {
++    return;
++  }
+ 
+   // Reporting API: Send any queued reports and mark the reporting source as
+   // expired so that the reporting configuration in the network service can be
+@@ -4866,14 +4905,22 @@
+   has_committed_any_navigation_ = false;
+ 
+ #if BUILDFLAG(IS_ANDROID)
+-  // Execute any pending Samsung smart clip callbacks.
++  // Move pending Samsung smart clip callbacks out of `smart_clip_callbacks_`
++  // before running them, as running a callback may synchronously delete `this`
++  // (and `base::IDMap::iterator` holds a `raw_ptr` to `smart_clip_callbacks_`).
++  std::vector<ExtractSmartClipDataCallback> smart_clip_callbacks;
+   for (base::IDMap<std::unique_ptr<ExtractSmartClipDataCallback>>::iterator
+            iter(&smart_clip_callbacks_);
+        !iter.IsAtEnd(); iter.Advance()) {
+-    std::move(*iter.GetCurrentValue())
+-        .Run(std::u16string(), std::u16string(), gfx::Rect());
++    smart_clip_callbacks.push_back(std::move(*iter.GetCurrentValue()));
+   }
+   smart_clip_callbacks_.Clear();
++  for (auto& callback : smart_clip_callbacks) {
++    std::move(callback).Run(std::u16string(), std::u16string(), gfx::Rect());
++  }
++  if (!weak_self) {
++    return;
++  }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+   // Ensure that future remote interface requests are associated with the new
+@@ -5258,7 +5305,11 @@
+   // If the current status is different than the new status, the delegate
+   // needs to be notified.
+   if (was_created) {
++    base::WeakPtr<RenderFrameHostImpl> weak_self = GetWeakPtr();
+     delegate_->RenderFrameDeleted(this);
++    if (!weak_self) {
++      return;
++    }
+   }
+   TearDownMojoConnection();
+ 
+@@ -20041,9 +20092,13 @@
+ #endif
+ 
+ void RenderFrameHostImpl::CleanUpMediaStreams() {
++  base::WeakPtr<RenderFrameHostImpl> weak_self = GetWeakPtr();
+   for (int i = 0; i < static_cast<int>(MediaStreamType::kCount); ++i) {
+     while (media_stream_counts_[i] != 0) {
+       OnMediaStreamRemoved(static_cast<MediaStreamType>(i));
++      if (!weak_self) {
++        return;
++      }
+     }
+   }
+ }
+diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
+index 64e9582..04fab1e 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.h
++++ b/content/browser/renderer_host/render_frame_host_impl.h
+@@ -2254,6 +2254,16 @@
+   void DidCommitPageActivation(NavigationRequest* committing_navigation_request,
+                                mojom::DidCommitProvisionalLoadParamsPtr params);
+ 
++  // Utility function used to validate potentially harmful parameters sent by
++  // the renderer during the commit notification (or synthesized for a page
++  // activation). A return value of true means that the commit should proceed.
++  // TODO(crbug.com/591015477): Make this private again (or restrict via
++  // `base::PassKey<NavigationRequest>`) once page activations no longer use
++  // `speculative_render_frame_host_`.
++  bool ValidateDidCommitParams(NavigationRequest* navigation_request,
++                               mojom::DidCommitProvisionalLoadParams* params,
++                               bool is_same_document_navigation);
++
+   bool has_unload_handler() const { return has_unload_handler_; }
+ 
+   // See member declaration for details.
+@@ -3888,12 +3898,6 @@
+   // renderer exists (i.e. RenderFrameCreated() is true).
+   mojom::Frame* GetMojomFrameInRenderer();
+ 
+-  // Utility function used to validate potentially harmful parameters sent by
+-  // the renderer during the commit notification.
+-  // A return value of true means that the commit should proceed.
+-  bool ValidateDidCommitParams(NavigationRequest* navigation_request,
+-                               mojom::DidCommitProvisionalLoadParams* params,
+-                               bool is_same_document_navigation);
+   // Validates whether we can commit |url| and |origin| for a navigation or a
+   // document.open() URL update.
+   // A return value of true means that the URL & origin can be committed.
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
 index 03bdfa5..a9e7322 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
@@ -371,6 +647,284 @@ index cca6a287..1a39200 100644
  }
  
  gfx::Rect WebContentsViewAura::GetContainerBounds() const {
+diff --git a/device/gamepad/nintendo_controller.cc b/device/gamepad/nintendo_controller.cc
+index 9cd2d0db..fc082a3e 100644
+--- a/device/gamepad/nintendo_controller.cc
++++ b/device/gamepad/nintendo_controller.cc
+@@ -9,6 +9,7 @@
+ #include <cstddef>
+ #include <utility>
+ 
++#include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/functional/bind.h"
+@@ -946,11 +947,21 @@
+     int source_id,
+     mojom::HidDeviceInfoPtr device_info,
+     mojom::HidManager* hid_manager) {
++  // Minimum `max_output_report_size` accepted for Nintendo Switch devices.
++  // `ReadSpi()` caps its requested length using
++  // `output_report_size_bytes_ - kSpiDataOffset`, so any device reporting fewer
++  // than `kSpiDataOffset + kSpiImuCalibrationSize` (44) bytes cannot complete
++  // initialization. Real Switch controllers advertise 48 bytes over Bluetooth
++  // and 63 bytes over USB.
++  static constexpr size_t kMinOutputReportSizeBytes =
++      kSpiDataOffset + kSpiImuCalibrationSize;
++
+   // Ignore if BusTypeFromDeviceInfo could not determine the bus type.
+   GamepadBusType bus_type = device_info
+                                 ? BusTypeFromDeviceInfo(device_info.get())
+                                 : GAMEPAD_BUS_UNKNOWN;
+-  if (bus_type == GAMEPAD_BUS_UNKNOWN) {
++  if (bus_type == GAMEPAD_BUS_UNKNOWN ||
++      device_info->max_output_report_size < kMinOutputReportSizeBytes) {
+     return nullptr;
+   }
+ 
+@@ -1678,6 +1689,7 @@
+ 
+ void NintendoController::SubCommand(uint8_t sub_command,
+                                     const std::vector<uint8_t>& bytes) {
++  CHECK_GE(output_report_size_bytes_, kSubCommandDataOffset);
+   std::vector<uint8_t> report_bytes(output_report_size_bytes_ - 1);
+   // Serial subcommands also carry vibration data. Configure the vibration
+   // portion of the report for a neutral vibration effect (zero amplitude).
+@@ -1692,8 +1704,9 @@
+   report_bytes[7] = 0x40;
+   report_bytes[8] = 0x40;
+   report_bytes[9] = sub_command;
+-  DCHECK_LT(bytes.size() + kSubCommandDataOffset, output_report_size_bytes_);
+-  std::ranges::copy(bytes, &report_bytes[kSubCommandDataOffset - 1]);
++  base::span(report_bytes)
++      .subspan(kSubCommandDataOffset - 1)
++      .copy_prefix_from(bytes);
+   WriteOutputReport(kReportIdOutput01, report_bytes, true);
+ }
+ 
+diff --git a/device/gamepad/nintendo_controller.h b/device/gamepad/nintendo_controller.h
+index a1b68f1..e2381068 100644
+--- a/device/gamepad/nintendo_controller.h
++++ b/device/gamepad/nintendo_controller.h
+@@ -13,6 +13,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "device/gamepad/abstract_haptic_gamepad.h"
++#include "device/gamepad/gamepad_export.h"
+ #include "device/gamepad/gamepad_id_list.h"
+ #include "device/gamepad/gamepad_standard_mappings.h"
+ #include "device/gamepad/public/cpp/gamepad.h"
+@@ -60,7 +61,8 @@
+ // strong and weak effect magnitudes. When a vibration effect is played on a
+ // composite device, the effect is split so that each component receives one
+ // channel of the dual-rumble effect.
+-class NintendoController final : public AbstractHapticGamepad {
++class DEVICE_GAMEPAD_EXPORT NintendoController final
++    : public AbstractHapticGamepad {
+  public:
+   struct SwitchCalibrationData {
+     SwitchCalibrationData();
+diff --git a/services/device/serial/bluetooth_serial_port_impl.cc b/services/device/serial/bluetooth_serial_port_impl.cc
+index 7498c83..7ab0b1b 100644
+--- a/services/device/serial/bluetooth_serial_port_impl.cc
++++ b/services/device/serial/bluetooth_serial_port_impl.cc
+@@ -9,7 +9,6 @@
+ #include <algorithm>
+ 
+ #include "base/command_line.h"
+-#include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -181,7 +180,12 @@
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   switch (result) {
+     case MOJO_RESULT_OK:
+-      DCHECK(!read_pending_);
++      if (read_pending_) {
++        // Ignore duplicate ready notifications while a socket receive is
++        // already in flight (e.g., if the watcher was cancelled while armed
++        // and then re-watched on a new pipe).
++        return;
++      }
+       ReadMore();
+       break;
+     case MOJO_RESULT_SHOULD_WAIT:
+@@ -199,10 +203,6 @@
+   }
+ }
+ 
+-void BluetoothSerialPortImpl::ResetPendingWriteBuffer() {
+-  pending_write_buffer_ = base::span<char>();
+-}
+-
+ void BluetoothSerialPortImpl::ResetReceiveBuffer() {
+   receive_buffer_size_ = 0;
+   receive_buffer_next_byte_pos_ = 0;
+@@ -226,6 +226,7 @@
+   if (result != MOJO_RESULT_OK) {
+     out_stream_watcher_.Cancel();
+     out_stream_.reset();
++    ResetReceiveBuffer();
+     return;
+   }
+ 
+@@ -249,10 +250,16 @@
+     out_stream_watcher_.ArmOrNotify();
+     return;
+   }
++
++  // End the two-phase write before starting an asynchronous socket receive so
++  // we never hold a pointer into |out_stream_|'s shared memory across an async
++  // boundary.
++  const size_t buffer_size = buffer.size();
++  out_stream_->EndWriteData(0);
++
+   read_pending_ = true;
+-  pending_write_buffer_ = base::as_writable_chars(buffer);
+   bluetooth_socket_->Receive(
+-      base::checked_cast<int>(buffer.size()),
++      base::checked_cast<int>(buffer_size),
+       base::BindOnce(&BluetoothSerialPortImpl::OnBluetoothSocketReceive,
+                      weak_ptr_factory_.GetWeakPtr()),
+       base::BindOnce(&BluetoothSerialPortImpl::OnBluetoothSocketReceiveError,
+@@ -266,40 +273,20 @@
+   DCHECK_GT(num_bytes_received, 0);
+   DCHECK(receive_buffer->data());
+ 
+-  const bool receive_completed_after_flush = pending_write_buffer_.empty();
+   read_pending_ = false;
+-
+-  if (receive_completed_after_flush) {
+-    if (out_stream_) {
+-      // The prior pipe was flushed while a read was in-flight. Now that
+-      // StartReading() has been called, put this received data in the receive
+-      // buffer which will prepend to the next read output and call ReadMore()
+-      // to start consuming receive_buffer_.
+-      receive_buffer_size_ = num_bytes_received;
+-      receive_buffer_next_byte_pos_ = 0;
+-      receive_buffer_ = std::move(receive_buffer);
+-      ReadMore();
+-    }
++  if (!out_stream_) {
+     return;
+   }
+ 
++  // Buffer the received data and let ReadMore() write it to |out_stream_|.
+   // Note: Some platform implementations of BluetoothSocket::Receive ignore the
+-  // buffer size parameter. This means that |num_bytes_received| could be
+-  // larger than |pending_write_buffer_|. Check to avoid buffer overflow.
+-  DCHECK(out_stream_);
+-  size_t bytes_to_copy = std::min(pending_write_buffer_.size(),
+-                                  static_cast<size_t>(num_bytes_received));
+-  std::copy(receive_buffer->data(),
+-            UNSAFE_TODO(receive_buffer->data() + bytes_to_copy),
+-            pending_write_buffer_.data());
+-  out_stream_->EndWriteData(bytes_to_copy);
+-  if (pending_write_buffer_.size() < static_cast<size_t>(num_bytes_received)) {
+-    receive_buffer_size_ = num_bytes_received;
+-    receive_buffer_next_byte_pos_ = pending_write_buffer_.size();
+-    receive_buffer_ = std::move(receive_buffer);
+-  }
+-  ResetPendingWriteBuffer();
+-
++  // buffer size parameter, so |num_bytes_received| could be larger than the
++  // pipe capacity. ReadMore() will write as much as fits and keep the
++  // remainder in |receive_buffer_|.
++  DCHECK(!receive_buffer_);
++  receive_buffer_size_ = base::checked_cast<size_t>(num_bytes_received);
++  receive_buffer_next_byte_pos_ = 0;
++  receive_buffer_ = std::move(receive_buffer);
+   ReadMore();
+ }
+ 
+@@ -311,7 +298,6 @@
+                     << ", message: " << error_message;
+ 
+   read_pending_ = false;
+-  ResetPendingWriteBuffer();
+ 
+   if (out_stream_) {
+     if (client_) {
+@@ -328,7 +314,6 @@
+       }
+     }
+ 
+-    out_stream_->EndWriteData(0);
+     out_stream_watcher_.Cancel();
+     out_stream_.reset();
+     ResetReceiveBuffer();
+@@ -341,7 +326,12 @@
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   switch (result) {
+     case MOJO_RESULT_OK:
+-      DCHECK(!write_pending_);
++      if (write_pending_) {
++        // Ignore duplicate ready notifications while a socket send is already
++        // in flight (e.g., if the watcher was cancelled while armed and then
++        // re-watched on a new pipe).
++        return;
++      }
+       WriteMore();
+       break;
+     case MOJO_RESULT_SHOULD_WAIT:
+@@ -461,12 +451,9 @@
+       // method and is not used by the Web Serial API.
+       break;
+     case mojom::SerialPortFlushMode::kReceive:
+-      if (read_pending_)
+-        out_stream_->EndWriteData(0);
+       out_stream_watcher_.Cancel();
+       out_stream_.reset();
+       ResetReceiveBuffer();
+-      ResetPendingWriteBuffer();
+       break;
+     case mojom::SerialPortFlushMode::kTransmit:
+       if (write_pending_) {
+diff --git a/services/device/serial/bluetooth_serial_port_impl.h b/services/device/serial/bluetooth_serial_port_impl.h
+index 31bd5dd..3db7a94 100644
+--- a/services/device/serial/bluetooth_serial_port_impl.h
++++ b/services/device/serial/bluetooth_serial_port_impl.h
+@@ -5,8 +5,6 @@
+ #ifndef SERVICES_DEVICE_SERIAL_BLUETOOTH_SERIAL_PORT_IMPL_H_
+ #define SERVICES_DEVICE_SERIAL_BLUETOOTH_SERIAL_PORT_IMPL_H_
+ 
+-#include "base/containers/span.h"
+-#include "base/memory/raw_span.h"
+ #include "base/sequence_checker.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "device/bluetooth/bluetooth_adapter.h"
+@@ -70,7 +68,6 @@
+   void ReadFromSocketAndWriteOut(MojoResult result,
+                                  const mojo::HandleSignalsState& state);
+ 
+-  void ResetPendingWriteBuffer();
+   void ResetReceiveBuffer();
+ 
+   void ReadMore();
+@@ -98,10 +95,6 @@
+   mojo::ScopedDataPipeProducerHandle out_stream_;
+   mojo::SimpleWatcher out_stream_watcher_;
+ 
+-  // Used for pending writes to |out_stream_|. When empty this indicates that
+-  // |out_stream_| has been closed (and possibly replaced).
+-  base::raw_span<char> pending_write_buffer_;
+-
+   // Holds the callback for a drain until pending operations have been
+   // completed.
+   DrainCallback drain_callback_;
+@@ -116,9 +109,8 @@
+   // Field to track whether the a write had a Flush call.
+   bool flush_next_write_ = false;
+ 
+-  // |receive_buffer_| is used to temporarily hold larger than expected
+-  // BluetoothSocket::Receive() responses, or responses received on a replaced
+-  // |out_stream_|.
++  // |receive_buffer_| temporarily holds BluetoothSocket::Receive() responses
++  // until ReadMore() copies them into |out_stream_|.
+   size_t receive_buffer_size_ = 0;
+   size_t receive_buffer_next_byte_pos_ = 0;
+   scoped_refptr<net::IOBuffer> receive_buffer_;
 diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
 index f36114d9..2e5b2cb 100644
 --- a/third_party/blink/renderer/core/css/style_engine.cc
@@ -482,6 +1036,194 @@ index 41d86ad..4607a5a 100644
  };
  
  void PossiblyScheduleNthPseudoInvalidations(Node& node);
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index 65a4757..e3e92b4a 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -1022,6 +1022,66 @@
+   return false;
+ }
+ 
++bool ContainerNode::RemoveChildInternal(Node& old_child,
++                                        ChildrenChangeSource change_source,
++                                        ExceptionState* exception_state) {
++  // Reject generated PseudoElements (which set parentNode() to their
++  // originating element without being linked in its child list).
++  CHECK(IsInParentChildList(old_child));
++
++  GetDocument().RemoveFocusedElementOfSubtree(old_child);
++
++  // Events fired when blurring currently focused node might have moved this
++  // child into a different parent.
++  if (old_child.parentNode() != this) {
++    if (exception_state) {
++      exception_state->ThrowDOMException(
++          DOMExceptionCode::kNotFoundError,
++          "The node to be removed is no longer a "
++          "child of this node. Perhaps it was moved "
++          "in a 'blur' event handler?");
++    }
++    return false;
++  }
++
++  WillRemoveChild(old_child);
++
++  // TODO(crbug.com/927646): |WillRemoveChild()| may dispatch events that set
++  // focus to a node that will be detached, leaving behind a detached focused
++  // node. Fix it.
++
++  // Synchronous events like `blur` might have moved this child into a
++  // different parent.
++  if (old_child.parentNode() != this) {
++    if (exception_state) {
++      exception_state->ThrowDOMException(
++          DOMExceptionCode::kNotFoundError,
++          "The node to be removed is no longer a child of this node. Perhaps "
++          "it was moved in response to a mutation?");
++    }
++    return false;
++  }
++
++  if (!GetForceReattachLayoutTree() &&
++      ShouldMergeCombinedTextAfterRemoval(old_child)) [[unlikely]] {
++    SetForceReattachLayoutTree();
++  }
++
++  TreeOrderedMap::RemoveScope tree_remove_scope;
++  StyleEngine& engine = GetDocument().GetStyleEngine();
++  StyleEngine::DetachLayoutTreeScope detach_scope(engine);
++  Node* prev = old_child.previousSibling();
++  Node* next = old_child.nextSibling();
++  {
++    StyleEngine::DOMRemovalScope style_scope(engine);
++    RemoveBetween(prev, next, old_child);
++    NotifyNodeRemoved(old_child);
++  }
++  ChildrenChanged(
++      ChildrenChange::ForRemoval(old_child, prev, next, change_source));
++  return true;
++}
++
+ Node* ContainerNode::RemoveChild(Node* old_child,
+                                  ExceptionState& exception_state) {
+   // NotFoundError: Raised if oldChild is not a child of this node.
+@@ -1031,61 +1091,11 @@
+         "The node to be removed is not a child of this node.");
+     return nullptr;
+   }
+-  // Reject generated PseudoElements (which set parentNode() to their
+-  // originating element without being linked in its child list).
+-  CHECK(IsInParentChildList(*old_child));
+-
+-  Node* child = old_child;
+-
+-  GetDocument().RemoveFocusedElementOfSubtree(*child);
+-
+-  // Events fired when blurring currently focused node might have moved this
+-  // child into a different parent.
+-  if (child->parentNode() != this) {
+-    exception_state.ThrowDOMException(
+-        DOMExceptionCode::kNotFoundError,
+-        "The node to be removed is no longer a "
+-        "child of this node. Perhaps it was moved "
+-        "in a 'blur' event handler?");
++  if (!RemoveChildInternal(*old_child, ChildrenChangeSource::kAPI,
++                           &exception_state)) {
+     return nullptr;
+   }
+-
+-  WillRemoveChild(*child);
+-
+-  // TODO(crbug.com/927646): |WillRemoveChild()| may dispatch events that set
+-  // focus to a node that will be detached, leaving behind a detached focused
+-  // node. Fix it.
+-
+-  // Synchronous events like `blur` might have moved this child into a
+-  // different parent.
+-  if (child->parentNode() != this) {
+-    exception_state.ThrowDOMException(
+-        DOMExceptionCode::kNotFoundError,
+-        "The node to be removed is no longer a child of this node. Perhaps it "
+-        "was moved in response to a mutation?");
+-    return nullptr;
+-  }
+-
+-  if (!GetForceReattachLayoutTree() &&
+-      ShouldMergeCombinedTextAfterRemoval(*child)) [[unlikely]] {
+-    SetForceReattachLayoutTree();
+-  }
+-
+-  {
+-    TreeOrderedMap::RemoveScope tree_remove_scope;
+-    StyleEngine& engine = GetDocument().GetStyleEngine();
+-    StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+-    Node* prev = child->previousSibling();
+-    Node* next = child->nextSibling();
+-    {
+-      StyleEngine::DOMRemovalScope style_scope(engine);
+-      RemoveBetween(prev, next, *child);
+-      NotifyNodeRemoved(*child);
+-    }
+-    ChildrenChanged(ChildrenChange::ForRemoval(*child, prev, next,
+-                                               ChildrenChangeSource::kAPI));
+-  }
+-  return child;
++  return old_child;
+ }
+ 
+ Node* ContainerNode::RemoveChild(Node* old_child) {
+@@ -1124,35 +1134,9 @@
+ void ContainerNode::ParserRemoveChild(Node& old_child) {
+   DCHECK_EQ(old_child.parentNode(), this);
+   DCHECK(!old_child.IsDocumentFragment());
+-
+-  // This may cause arbitrary Javascript execution via onunload handlers.
+   CHECK(!GetDocument().StatePreservingAtomicMoveInProgress());
+-  if (old_child.ConnectedSubframeCount()) {
+-    ChildFrameDisconnector(
+-        old_child, ChildFrameDisconnector::DisconnectReason::kDisconnectSelf)
+-        .Disconnect();
+-  }
+-  if (old_child.parentNode() != this)
+-    return;
+-
+-  ChildListMutationScope(*this).WillRemoveChild(old_child);
+-  old_child.NotifyMutationObserversNodeWillDetach();
+-
+-  probe::WillRemoveDOMNode(&old_child);
+-
+-  TreeOrderedMap::RemoveScope tree_remove_scope;
+-  StyleEngine& engine = GetDocument().GetStyleEngine();
+-  StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+-
+-  Node* prev = old_child.previousSibling();
+-  Node* next = old_child.nextSibling();
+-  {
+-    StyleEngine::DOMRemovalScope style_scope(engine);
+-    RemoveBetween(prev, next, old_child);
+-    NotifyNodeRemoved(old_child);
+-  }
+-  ChildrenChanged(ChildrenChange::ForRemoval(old_child, prev, next,
+-                                             ChildrenChangeSource::kParser));
++  RemoveChildInternal(old_child, ChildrenChangeSource::kParser,
++                      /*exception_state=*/nullptr);
+ }
+ 
+ // This differs from other remove functions because it forcibly removes all the
+diff --git a/third_party/blink/renderer/core/dom/container_node.h b/third_party/blink/renderer/core/dom/container_node.h
+index 15e295ff..0e5bc8a 100644
+--- a/third_party/blink/renderer/core/dom/container_node.h
++++ b/third_party/blink/renderer/core/dom/container_node.h
+@@ -554,6 +554,9 @@
+   void AppendChildCommon(Node& child);
+   void WillRemoveChildren();
+   void WillRemoveChild(Node& child);
++  bool RemoveChildInternal(Node& old_child,
++                           ChildrenChangeSource,
++                           ExceptionState*);
+ 
+   void NotifyNodeInserted(Node&,
+                           ChildrenChangeSource = ChildrenChangeSource::kAPI);
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
 index 4be41b3..5776388 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
