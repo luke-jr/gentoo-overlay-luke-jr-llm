@@ -240,8 +240,10 @@ KEYWORDS="~amd64 ~arm64"
 # Dawn's 160 branch; backported), Dawn's Stencil8 texture-to-buffer blit ORing copied bytes into
 # the buffer's old contents (crbug 590159189; in Dawn's 160 branch), TextTracks left registered
 # with a media element's old document's StyleEngine after removal or adoption (crbug 591253717;
-# merged to 160; backported), and Turboshaft's graph builder taking Phi inputs and frame states
-# from blocks that ended early (crbug 592581501; in V8's 16.0 branch; backported).
+# merged to 160; backported), Turboshaft's graph builder taking Phi inputs and frame states from
+# blocks that ended early (crbug 592581501; in V8's 16.0 branch; backported), and the Lens Overlay
+# saving screenshot crops on request of its WebUI although the option is unshipped (crbug
+# 588526935; removed in 160; own fix).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.100-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -288,6 +290,7 @@ CHROMIUM_FIXES=(
 	chromium-159-dawn-stencil8-blit-mask.patch
 	chromium-159-text-track-style-engine-registration.patch
 	chromium-159-v8-turboshaft-graph-builder-emitted-control.patch
+	chromium-159-lens-overlay-save-as-image-noop.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
