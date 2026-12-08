@@ -235,9 +235,10 @@ KEYWORDS="~amd64 ~arm64"
 # navigations sending a frame entry's state to a RenderFrameHost of another site (crbugs
 # 584893933, 586072209; merged to 160), SimpleCache entry files ending in stale bytes before
 # Close() writes their EOF record (crbug 589852955; merged to 160), content settings observers
-# notified twice after the first call destroyed them (crbug 591887565; merged to 160), and Dawn
+# notified twice after the first call destroyed them (crbug 591887565; merged to 160), Dawn
 # splitting oversized depth/stencil buffer copies into per-row sub-copies (crbug 590159189; in
-# Dawn's 160 branch; backported).
+# Dawn's 160 branch; backported), and Dawn's Stencil8 texture-to-buffer blit ORing copied bytes
+# into the buffer's old contents (crbug 590159189; in Dawn's 160 branch).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.100-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -281,6 +282,7 @@ CHROMIUM_FIXES=(
 	chromium-159-simple-cache-zeroed-eof-slot.patch
 	chromium-159-content-settings-observer-single-call.patch
 	chromium-159-dawn-depth-stencil-oversized-copies.patch
+	chromium-159-dawn-stencil8-blit-mask.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
