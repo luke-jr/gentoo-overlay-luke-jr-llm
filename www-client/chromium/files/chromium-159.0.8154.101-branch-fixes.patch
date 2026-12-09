@@ -1,10 +1,10 @@
 Chromium 159.0.8154.101 + the later changes of its release branch, up to
-42e9db1d33fe177ff049e92f7e5a08df120e7063 (refs/branch-heads/8154@{#2843}), for the
+1345ae0dc570632235c0f50520341a5c6d7049e3 (refs/branch-heads/8154@{#2848}), for the
 159.0.8154.101 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.101.patch). The newest change it carries is
-8154@{#2843}.
+8154@{#2848}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..42e9db1d33fe and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..1345ae0dc570 and
 the dependencies whose DEPS revision changed: Dawn 9281163a15e7..f06e27eee95f (under
 third_party/dawn/), V8 acc05803fe17..1473b203df47 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.101
@@ -36,6 +36,8 @@ Commits contributing to it (oldest first):
   808655eec5fe [M159] Fix shadow node leak in Event::pseudoTarget() (8154@{#2837})
   6efb84dd1a9c [M159] Mark cross-origin box-reflect filter operations as origin-tainted (8154@{#2841})
   42e9db1d33fe [M159] Keep StyleEngine TextTrack registration in sync with document ownership (8154@{#2843})
+  3b275a1b8f50 [M159] Fix re-entrant UAF in WebContentsModalDialogManager via Reconcile() (8154@{#2845})
+  1345ae0dc570 [M159] Set strict COOP/COEP/CORP in DevTools server responses (8154@{#2848})
 Dependency commits of those rolls that touch kept files:
   46ad51eec7db [M159] vulkan: under toggle, disguise matrix multiply operands (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.h, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/dawn/native/vulkan/VulkanInfo.cpp, src/dawn/native/vulkan/VulkanInfo.h, src/dawn/tests/BUILD.gn, src/tint/cmd/tint/main.cc, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/BUILD.bazel, src/tint/lang/spirv/writer/raise/BUILD.cmake, src/tint/lang/spirv/writer/raise/BUILD.gn, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
   f06e27eee95f [M159] [glsl] Add option to limit serialized member key length (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer.cc, src/tint/lang/glsl/writer/writer_fuzz.cc)
@@ -49,7 +51,7 @@ Dependency commits of those rolls that touch kept files:
   1473b203df47 Version 15.9.128.69 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.101 tree; every patched file is byte-identical to its
-version at 42e9db1d33fe (or Dawn's f06e27eee95f) (or V8's 1473b203df47).
+version at 1345ae0dc570 (or Dawn's f06e27eee95f) (or V8's 1473b203df47).
 
 Apply with git apply.
 
@@ -355,6 +357,422 @@ index b8e0d71..6a0178b 100644
  BASE_DECLARE_FEATURE(kAutofillPopupUseDeleteSoon);
  COMPONENT_EXPORT(AUTOFILL)
  BASE_DECLARE_FEATURE(kAutofillQueryPerIframeStructuralSignatures);
+diff --git a/components/web_modal/web_contents_modal_dialog_manager.cc b/components/web_modal/web_contents_modal_dialog_manager.cc
+index 94340c80..85c2cb1 100644
+--- a/components/web_modal/web_contents_modal_dialog_manager.cc
++++ b/components/web_modal/web_contents_modal_dialog_manager.cc
+@@ -32,35 +32,34 @@
+     return;
+   }
+   delegate_ = d;
++  // Synchronize the web contents blocked state with the new delegate when a
++  // dialog is active. This ensures the new window's TabModel correctly reflects
++  // an active dialog after a tab is moved between windows, while avoiding
++  // redundant focus changes when there are no dialogs.
++  delegate_needs_block_sync_ = (delegate_ != nullptr);
+   UpdateDialogHost();
+-
+-  // Synchronize the web contents blocked state with the new delegate.
+-  // This ensures the new window's TabModel correctly reflects an active
+-  // dialog after a tab is moved between windows.
+-  // Only call this if a dialog is active, to avoid redundant focus changes
+-  // when there are no dialogs.
+-  if (delegate_ && IsDialogActive()) {
+-    delegate_->SetWebContentsBlocked(web_contents(), true);
+-  }
+ }
+ 
+ // TODO(gbillock): Maybe "ShowBubbleWithManager"?
+ void WebContentsModalDialogManager::ShowDialogWithManager(
+     gfx::NativeWindow dialog,
+     std::unique_ptr<SingleWebContentsDialogManager> manager) {
++  base::WeakPtr<WebContentsModalDialogManager> weak_this =
++      weak_factory_.GetWeakPtr();
+   observer_list_.Notify(&Observer::OnWillShow);
+-  if (delegate_) {
+-    manager->HostChanged(
+-        delegate_->GetWebContentsModalDialogHost(web_contents()));
++  if (!weak_this) {
++    return;
+   }
+-  child_dialogs_.emplace_back(dialog, std::move(manager));
+ 
+-  if (child_dialogs_.size() == 1) {
+-    BlockWebContentsInteraction(true);
+-    if (delegate_ && delegate_->IsWebContentsVisible(web_contents())) {
+-      ShowNextDialog();
+-    }
++  const bool was_empty = child_dialogs_.empty();
++  child_dialogs_.emplace_back(dialog, std::move(manager),
++                              /*needs_host_update=*/delegate_ != nullptr);
++  if (was_empty && !closing_all_dialogs_ && delegate_ &&
++      delegate_->IsWebContentsVisible(web_contents())) {
++    pending_visibility_action_ = PendingVisibilityAction::kShow;
+   }
++
++  Reconcile();
+ }
+ 
+ bool WebContentsModalDialogManager::IsDialogActive() const {
+@@ -73,12 +72,13 @@
+ }
+ 
+ void WebContentsModalDialogManager::UpdateDialogHost() {
+-  for (const auto& dialog : child_dialogs_) {
+-    // Delegate can be null on Views/Win32 during tab drag.
+-    dialog.manager->HostChanged(
+-        delegate_ ? delegate_->GetWebContentsModalDialogHost(web_contents())
+-                  : nullptr);
++  if (child_dialogs_.empty()) {
++    return;
+   }
++  for (DialogState& dialog : child_dialogs_) {
++    dialog.needs_host_update = true;
++  }
++  Reconcile();
+ }
+ 
+ void WebContentsModalDialogManager::AddObserver(Observer* observer) {
+@@ -102,15 +102,19 @@
+     return;
+   }
+ 
+-  bool removed_topmost_dialog = dlg == child_dialogs_.begin();
++  const bool removed_topmost_dialog = dlg == child_dialogs_.begin();
+   child_dialogs_.erase(dlg);
+-  if (!closing_all_dialogs_ &&
+-      (!child_dialogs_.empty() && removed_topmost_dialog) &&
+-      (delegate_ && delegate_->IsWebContentsVisible(web_contents()))) {
+-    ShowNextDialog();
++  if (child_dialogs_.empty()) {
++    pending_visibility_action_ = PendingVisibilityAction::kNone;
++  } else if (removed_topmost_dialog) {
++    pending_visibility_action_ =
++        (!closing_all_dialogs_ && delegate_ &&
++         delegate_->IsWebContentsVisible(web_contents()))
++            ? PendingVisibilityAction::kShow
++            : PendingVisibilityAction::kNone;
+   }
+ 
+-  BlockWebContentsInteraction(!child_dialogs_.empty());
++  Reconcile();
+ }
+ 
+ WebContentsModalDialogManager::WebContentsModalDialogManager(
+@@ -122,8 +126,11 @@
+ 
+ WebContentsModalDialogManager::DialogState::DialogState(
+     gfx::NativeWindow dialog,
+-    std::unique_ptr<SingleWebContentsDialogManager> mgr)
+-    : dialog(dialog), manager(std::move(mgr)) {}
++    std::unique_ptr<SingleWebContentsDialogManager> mgr,
++    bool needs_host_update)
++    : dialog(dialog),
++      manager(std::move(mgr)),
++      needs_host_update(needs_host_update) {}
+ 
+ WebContentsModalDialogManager::DialogState::DialogState(DialogState&& state) =
+     default;
+@@ -142,7 +149,9 @@
+   }
+ 
+   if (blocked) {
+-    scoped_ignore_input_events_ = contents->IgnoreInputEvents(std::nullopt);
++    if (!scoped_ignore_input_events_) {
++      scoped_ignore_input_events_ = contents->IgnoreInputEvents(std::nullopt);
++    }
+   } else {
+     scoped_ignore_input_events_.reset();
+   }
+@@ -151,19 +160,88 @@
+   }
+ }
+ 
+-void WebContentsModalDialogManager::ShowNextDialog() {
+-  child_dialogs_.front().manager->Show();
++void WebContentsModalDialogManager::Reconcile() {
++  if (is_reconciling_ || closing_all_dialogs_) {
++    return;
++  }
++
++  base::WeakPtr<WebContentsModalDialogManager> weak_this =
++      weak_factory_.GetWeakPtr();
++  is_reconciling_ = true;
++
++  while (weak_this) {
++    // 1. Propagate the current host to any dialog needing a host update.
++    auto stale_host_it = std::ranges::find(child_dialogs_, true,
++                                           &DialogState::needs_host_update);
++    if (stale_host_it != child_dialogs_.end()) {
++      stale_host_it->needs_host_update = false;
++      // Delegate can be null on Views/Win32 during tab drag.
++      stale_host_it->manager->HostChanged(
++          delegate_ ? delegate_->GetWebContentsModalDialogHost(web_contents())
++                    : nullptr);
++      continue;
++    }
++
++    // 2. Synchronize WebContents input blocking and delegate blocked state.
++    const bool should_block = !child_dialogs_.empty();
++    if (should_block != is_web_contents_blocked_ ||
++        (should_block && delegate_ && delegate_needs_block_sync_)) {
++      is_web_contents_blocked_ = should_block;
++      delegate_needs_block_sync_ = false;
++      BlockWebContentsInteraction(should_block);
++      continue;
++    }
++
++    // 3. Apply any pending visibility change to the front dialog.
++    if (pending_visibility_action_ != PendingVisibilityAction::kNone) {
++      const PendingVisibilityAction action = std::exchange(
++          pending_visibility_action_, PendingVisibilityAction::kNone);
++      if (!child_dialogs_.empty()) {
++        if (action == PendingVisibilityAction::kHide) {
++          child_dialogs_.front().manager->Hide();
++          continue;
++        }
++        if (delegate_) {
++          child_dialogs_.front().manager->Show();
++          continue;
++        }
++      }
++    }
++
++    break;
++  }
++
++  if (weak_this) {
++    is_reconciling_ = false;
++  }
+ }
+ 
+ void WebContentsModalDialogManager::CloseAllDialogs() {
++  const bool was_closing = closing_all_dialogs_;
+   closing_all_dialogs_ = true;
++  pending_visibility_action_ = PendingVisibilityAction::kNone;
+ 
++  base::WeakPtr<WebContentsModalDialogManager> weak_this =
++      weak_factory_.GetWeakPtr();
+   // Clear out any dialogs since we are leaving this page entirely.
+-  while (!child_dialogs_.empty()) {
+-    child_dialogs_.front().manager->Close();
++  while (weak_this) {
++    if (!child_dialogs_.empty()) {
++      child_dialogs_.front().manager->Close();
++      continue;
++    }
++    if (is_web_contents_blocked_) {
++      is_web_contents_blocked_ = false;
++      delegate_needs_block_sync_ = false;
++      BlockWebContentsInteraction(false);
++      continue;
++    }
++    break;
++  }
++  if (!weak_this) {
++    return;
+   }
+ 
+-  closing_all_dialogs_ = false;
++  closing_all_dialogs_ = was_closing;
+ }
+ 
+ void WebContentsModalDialogManager::DidFinishNavigation(
+@@ -213,7 +291,8 @@
+   // Hide the dialog if the web contents are newly hidden.
+   if (previous_web_contents_visibility != content::Visibility::HIDDEN &&
+       web_contents_visibility_ == content::Visibility::HIDDEN) {
+-    child_dialogs_.front().manager->Hide();
++    pending_visibility_action_ = PendingVisibilityAction::kHide;
++    Reconcile();
+     return;
+   }
+ 
+@@ -225,7 +304,8 @@
+        web_contents_visibility_ == content::Visibility::VISIBLE &&
+        !child_dialogs_.front().manager->IsActive())) {
+     // TODO(crbug.com/40283251): Add an interaction test for this.
+-    ShowNextDialog();
++    pending_visibility_action_ = PendingVisibilityAction::kShow;
++    Reconcile();
+   }
+ }
+ 
+diff --git a/components/web_modal/web_contents_modal_dialog_manager.h b/components/web_modal/web_contents_modal_dialog_manager.h
+index 19fe193..5b662d8a 100644
+--- a/components/web_modal/web_contents_modal_dialog_manager.h
++++ b/components/web_modal/web_contents_modal_dialog_manager.h
+@@ -9,6 +9,7 @@
+ 
+ #include "base/containers/circular_deque.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/observer_list.h"
+ #include "build/build_config.h"
+ #include "components/web_modal/single_web_contents_dialog_manager.h"
+@@ -109,12 +110,22 @@
+ 
+   struct DialogState {
+     DialogState(gfx::NativeWindow dialog,
+-                std::unique_ptr<SingleWebContentsDialogManager> manager);
++                std::unique_ptr<SingleWebContentsDialogManager> manager,
++                bool needs_host_update);
+     DialogState(DialogState&& state);
+     ~DialogState();
+ 
+     gfx::NativeWindow dialog;
+     std::unique_ptr<SingleWebContentsDialogManager> manager;
++    // True if `manager->HostChanged()` still needs to be called for the
++    // current delegate/host.
++    bool needs_host_update;
++  };
++
++  enum class PendingVisibilityAction {
++    kNone,
++    kShow,
++    kHide,
+   };
+ 
+   // Blocks/unblocks interaction with renderer process.
+@@ -122,7 +133,10 @@
+ 
+   bool IsWebContentsVisible() const;
+ 
+-  void ShowNextDialog();
++  // Non-reentrantly drives `child_dialogs_` and blocking/visibility state to
++  // match the current desired state. Re-entrant calls return immediately and
++  // are picked up on the next iteration of the active loop.
++  void Reconcile();
+ 
+   // Overridden from content::WebContentsObserver:
+   void DidFinishNavigation(
+@@ -140,9 +154,23 @@
+   // The WebContents' visibility.
+   content::Visibility web_contents_visibility_;
+ 
+-  // True while closing the dialogs on WebContents close.
++  // True while CloseAllDialogs() is draining dialogs (e.g. on cross-site
++  // navigation or WebContents destruction).
+   bool closing_all_dialogs_ = false;
+ 
++  // Pending visibility action to apply to `child_dialogs_.front()` in
++  // `Reconcile()`.
++  PendingVisibilityAction pending_visibility_action_ =
++      PendingVisibilityAction::kNone;
++
++  // Tracks whether WebContents interaction is currently blocked, and whether
++  // the current `delegate_` still needs `SetWebContentsBlocked(..., true)`.
++  bool is_web_contents_blocked_ = false;
++  bool delegate_needs_block_sync_ = false;
++
++  // True while `Reconcile()` is actively executing on the stack.
++  bool is_reconciling_ = false;
++
+   // Optional closure to re-enable input events, if we're ignored them.
+   std::optional<content::WebContents::ScopedIgnoreInputEvents>
+       scoped_ignore_input_events_;
+@@ -150,6 +178,8 @@
+   base::ObserverList<Observer> observer_list_;
+ 
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
++
++  base::WeakPtrFactory<WebContentsModalDialogManager> weak_factory_{this};
+ };
+ 
+ }  // namespace web_modal
+diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
+index 4cb4ec6..1814a953 100644
+--- a/content/browser/devtools/devtools_http_handler.cc
++++ b/content/browser/devtools/devtools_http_handler.cc
+@@ -159,8 +159,7 @@
+   void AcceptWebSocket(int connection_id,
+                        const net::HttpServerRequestInfo& request);
+   void SendOverWebSocket(int connection_id, std::string message);
+-  void SendResponse(int connection_id,
+-                    const net::HttpServerResponseInfo& response);
++  void SendResponse(int connection_id, net::HttpServerResponseInfo response);
+   void Send200(int connection_id,
+                std::string_view data,
+                std::string_view mime_type);
+@@ -179,6 +178,8 @@
+                           const net::HttpServerRequestInfo& info) override;
+   void OnWebSocketMessage(int connection_id, std::string data) override;
+   void OnClose(int connection_id) override;
++  void PopulateDefaultResponseHeaders(
++      net::HttpServerResponseInfo& response) override;
+ 
+   base::WeakPtr<DevToolsHttpHandler> handler_;
+   std::unique_ptr<net::HttpServer> server_;
+@@ -213,7 +214,8 @@
+ }
+ 
+ void ServerWrapper::SendResponse(int connection_id,
+-                                 const net::HttpServerResponseInfo& response) {
++                                 net::HttpServerResponseInfo response) {
++  PopulateDefaultResponseHeaders(response);
+   server_->SendResponse(connection_id, response,
+                         kDevtoolsHttpHandlerTrafficAnnotation);
+ }
+@@ -507,7 +509,7 @@
+ 
+   if (!base::StartsWith(info.path, "/devtools/",
+                         base::CompareCase::SENSITIVE)) {
+-    server_->Send404(connection_id, kDevtoolsHttpHandlerTrafficAnnotation);
++    Send404(connection_id);
+     return;
+   }
+ 
+@@ -519,8 +521,7 @@
+     base::FilePath filepath = debug_frontend_dir_.AppendASCII(filename);
+     std::string data;
+     base::ReadFileToString(filepath, &data);
+-    server_->Send200(connection_id, data, mime_type,
+-                     kDevtoolsHttpHandlerTrafficAnnotation);
++    Send200(connection_id, data, mime_type);
+     return;
+   }
+ 
+@@ -531,7 +532,7 @@
+                        handler_, connection_id, std::string(filename)));
+     return;
+   }
+-  server_->Send404(connection_id, kDevtoolsHttpHandlerTrafficAnnotation);
++  Send404(connection_id);
+ }
+ 
+ void ServerWrapper::OnWebSocketRequest(
+@@ -560,6 +561,15 @@
+       base::BindOnce(&DevToolsHttpHandler::OnClose, handler_, connection_id));
+ }
+ 
++void ServerWrapper::PopulateDefaultResponseHeaders(
++    net::HttpServerResponseInfo& response) {
++  response.AddHeader("Cross-Origin-Opener-Policy", "same-origin");
++  response.AddHeader("Cross-Origin-Embedder-Policy", "require-corp");
++  response.AddHeader("Cross-Origin-Resource-Policy", "same-origin");
++  response.AddHeader("X-Frame-Options", "DENY");
++  response.AddHeader("Content-Security-Policy", "frame-ancestors 'none'");
++}
++
+ std::string DevToolsHttpHandler::GetFrontendURLInternal(
+     scoped_refptr<DevToolsAgentHost> agent_host,
+     const std::string& id,
+@@ -795,7 +805,6 @@
+     return;
+   }
+   net::HttpServerResponseInfo response(net::HTTP_OK);
+-  response.AddHeader("X-Frame-Options", "DENY");
+   response.SetBody(delegate_->GetDiscoveryPageHTML(),
+                    "text/html; charset=UTF-8");
+ 
+@@ -1006,7 +1015,6 @@
+   }
+ 
+   net::HttpServerResponseInfo response(status_code);
+-  response.AddHeader("Content-Security-Policy", "frame-ancestors 'none'");
+   response.SetBody(base::StrCat({json_value, message}),
+                    "application/json; charset=UTF-8");
+ 
 diff --git a/content/browser/renderer_host/browsing_context_state.cc b/content/browser/renderer_host/browsing_context_state.cc
 index b039a394..764764d 100644
 --- a/content/browser/renderer_host/browsing_context_state.cc
@@ -1382,6 +1800,73 @@ index 828915f..87ac2a5 100644
    raw_ptr<SimpleFileTracker> file_tracker_;
  
    // An interface to allow file operations. This is in an "unbound" state
+diff --git a/net/server/http_server.cc b/net/server/http_server.cc
+index 9f4d118..4127a62 100644
+--- a/net/server/http_server.cc
++++ b/net/server/http_server.cc
+@@ -117,6 +117,7 @@
+                       NetworkTrafficAnnotationTag traffic_annotation) {
+   HttpServerResponseInfo response(status_code);
+   response.SetContentHeaders(data.size(), content_type);
++  delegate_->PopulateDefaultResponseHeaders(response);
+   SendResponse(connection_id, response, traffic_annotation);
+   SendRaw(connection_id, data, traffic_annotation);
+ }
+@@ -130,15 +131,18 @@
+ 
+ void HttpServer::Send404(int connection_id,
+                          NetworkTrafficAnnotationTag traffic_annotation) {
+-  SendResponse(connection_id, HttpServerResponseInfo::CreateFor404(),
+-               traffic_annotation);
++  HttpServerResponseInfo response = HttpServerResponseInfo::CreateFor404();
++  delegate_->PopulateDefaultResponseHeaders(response);
++  SendResponse(connection_id, response, traffic_annotation);
+ }
+ 
+ void HttpServer::Send500(int connection_id,
+                          std::string_view message,
+                          NetworkTrafficAnnotationTag traffic_annotation) {
+-  SendResponse(connection_id, HttpServerResponseInfo::CreateFor500(message),
+-               traffic_annotation);
++  HttpServerResponseInfo response =
++      HttpServerResponseInfo::CreateFor500(message);
++  delegate_->PopulateDefaultResponseHeaders(response);
++  SendResponse(connection_id, response, traffic_annotation);
+ }
+ 
+ void HttpServer::Close(int connection_id) {
+@@ -306,10 +310,8 @@
+       if (!base::StringToSizeT(request.GetHeaderValue(kContentLength),
+                                &content_length) ||
+           content_length > kMaxBodySize) {
+-        SendResponse(connection->id(),
+-                     HttpServerResponseInfo::CreateFor500(
+-                         "request content-length too big or unknown."),
+-                     kHttpServerErrorResponseTrafficAnnotation);
++        Send500(connection->id(), "request content-length too big or unknown.",
++                kHttpServerErrorResponseTrafficAnnotation);
+         Close(connection->id());
+         return ERR_CONNECTION_CLOSED;
+       }
+diff --git a/net/server/http_server.h b/net/server/http_server.h
+index cfc1ef3..6784304a 100644
+--- a/net/server/http_server.h
++++ b/net/server/http_server.h
+@@ -44,6 +44,14 @@
+                                     const HttpServerRequestInfo& info) = 0;
+     virtual void OnWebSocketMessage(int connection_id, std::string data) = 0;
+     virtual void OnClose(int connection_id) = 0;
++
++    // Allows the delegate to populate default headers on HTTP responses
++    // constructed by HttpServer (i.e. Send(), Send200(), Send404(), Send500(),
++    // and error responses generated internally by HttpServer). Not called for
++    // SendResponse(), where the caller constructs HttpServerResponseInfo
++    // explicitly.
++    virtual void PopulateDefaultResponseHeaders(
++        HttpServerResponseInfo& response) {}
+   };
+ 
+   // Instantiates a http server with |server_socket| which already started
 diff --git a/net/socket/connect_job.cc b/net/socket/connect_job.cc
 index cd070a0..43303c4 100644
 --- a/net/socket/connect_job.cc
