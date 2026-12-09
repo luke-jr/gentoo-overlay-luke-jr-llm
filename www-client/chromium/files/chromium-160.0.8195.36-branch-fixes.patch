@@ -1,13 +1,13 @@
 Chromium 160.0.8195.36 + the later changes of its release branch, up to
-08dae8e05a946f52bebb7e79f5798167281adbfe (refs/branch-heads/8195@{#1031}), for the
+75bac56a8ee80fb9cdb4d683a423b93c872b19a1 (refs/branch-heads/8195@{#1036}), for the
 160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
-8195@{#1028}.
+8195@{#1035}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..08dae8e05a94 (no
-dependency's DEPS revision changes with kept files), as served by Gitiles, with
-scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.36
-tree's files): left out are files not in the release tarball,
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..75bac56a8ee8 and the
+dependency whose DEPS revision changed: V8 f5349d9e6131..06092db8ec8b (under v8/), as served
+by Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against
+the 160.0.8195.36 tree's files): left out are files not in the release tarball,
 iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
 other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
 (the branch's "Incrementing VERSION" commits after the 160.0.8195.36 tag are not tags yet),
@@ -25,9 +25,17 @@ Commits contributing to it (oldest first):
   b8d1471ee8bf [M160] Fix RenderFrameHost use-after-free in PermissionContextBase (8195@{#1023})
   58a5d6221ba3 [M160] Fix use-after-free in PermissionServiceImpl::RevokePermission (8195@{#1024})
   b409b62619a4 [M160] [gpu] DwC on missing GLES2_WRITE and disallow SharedImage in PLS (8195@{#1028})
+  7bccfed742ba Roll commits from side projects in M160 (V8 f5349d9e6131..06092db8ec8b, 8195@{#1035})
+Dependency commits of those rolls that touch kept files:
+  efeeb95d9a93 [M160] [wasm][turbofan] Bake in WasmInternalFunction target and implicit_arg (V8: src/compiler/js-call-reducer.cc, src/compiler/js-inlining.cc, src/compiler/js-operator.cc, src/compiler/js-operator.h, src/compiler/pipeline.cc, src/compiler/wasm-compiler.cc, src/compiler/wasm-compiler.h)
+  8cce2d4f19ba Version 16.0.141.14 (V8: include/v8-version.h)
+  7b953da41193 [M160] [compiler] Address pushed gap-resolver temp slots via SP (V8: src/compiler/frame.cc)
+  cf21f4c8d363 Version 16.0.141.15 (V8: include/v8-version.h)
+  40f9d2cc2ab7 [M160] [loong64][compiler] Fix mixed-width FP move cycle resolution (V8: src/compiler/backend/loong64/code-generator-loong64.cc)
+  06092db8ec8b Version 16.0.141.16 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
-version at 08dae8e05a94.
+version at 75bac56a8ee8 (or V8's 06092db8ec8b).
 
 Apply with git apply.
 
@@ -1567,3 +1575,407 @@ index 78e3643..65ac31fa 100644
        name: "PositionOutsideTabSpanCheckSiblingNode",
        status: "stable",
      },
+diff --git a/v8/include/v8-version.h b/v8/include/v8-version.h
+index 321a52e..b04f85b 100644
+--- a/v8/include/v8-version.h
++++ b/v8/include/v8-version.h
+@@ -11,7 +11,7 @@
+ #define V8_MAJOR_VERSION 16
+ #define V8_MINOR_VERSION 0
+ #define V8_BUILD_NUMBER 141
+-#define V8_PATCH_LEVEL 13
++#define V8_PATCH_LEVEL 16
+ 
+ // Use 1 for candidates and 0 otherwise.
+ // (Boolean macro values are not supported by all preprocessors.)
+diff --git a/v8/src/compiler/backend/loong64/code-generator-loong64.cc b/v8/src/compiler/backend/loong64/code-generator-loong64.cc
+index b45acac..3f29f37 100644
+--- a/v8/src/compiler/backend/loong64/code-generator-loong64.cc
++++ b/v8/src/compiler/backend/loong64/code-generator-loong64.cc
+@@ -5546,6 +5546,13 @@
+     Register temp = temps.Acquire();
+     move_cycle_.scratch_regs.set(temp);
+   }
++  if (src->IsFPStackSlot() && dst->IsFPStackSlot()) {
++    // Floating-point stack-to-stack moves go through a scratch FP register in
++    // {AssembleMove}; reserve one so that it cannot be picked as the temporary
++    // location of the move cycle.
++    DoubleRegister temp = temps.AcquireFp();
++    move_cycle_.scratch_fpregs.set(temp);
++  }
+   if (src->IsAnyStackSlot() || dst->IsAnyStackSlot()) {
+     Loong64OperandConverter g(this, nullptr);
+     bool src_need_scratch = false;
+@@ -5700,49 +5707,68 @@
+       }
+     }
+   } else if (source->IsFPRegister()) {
+-    MachineRepresentation rep = LocationOperand::cast(source)->representation();
+-    if (rep == MachineRepresentation::kSimd128) {
+-      CpuFeatureScope lsx_scope(masm(), LSX);
+-      VRegister src = g.ToSimd128Register(source);
+-      if (destination->IsSimd128Register()) {
+-        VRegister dst = g.ToSimd128Register(destination);
+-        __ Vmove(dst, src);
++    MachineRepresentation src_rep =
++        LocationOperand::cast(source)->representation();
++    if (destination->IsFPRegister()) {
++      FPURegister src = g.ToDoubleRegister(source);
++      FPURegister dst = g.ToDoubleRegister(destination);
++      if (src_rep == MachineRepresentation::kSimd128) {
++        CpuFeatureScope lsx_scope(masm(), LSX);
++        __ Vmove(dst.toV(), src.toV());
+       } else {
+-        DCHECK(destination->IsSimd128StackSlot());
+-        __ Vst(src, g.ToMemOperand(destination));
++        __ Move(dst, src);
+       }
+     } else {
+-      FPURegister src = g.ToDoubleRegister(source);
+-      if (destination->IsFPRegister()) {
+-        FPURegister dst = g.ToDoubleRegister(destination);
+-        __ Move(dst, src);
++      DCHECK(destination->IsFPStackSlot());
++      MemOperand dst = g.ToMemOperand(destination);
++      MachineRepresentation dst_rep =
++          LocationOperand::cast(destination)->representation();
++      MachineRepresentation rep =
++          ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
++                                                                    : src_rep;
++      if (rep == MachineRepresentation::kSimd128) {
++        CpuFeatureScope lsx_scope(masm(), LSX);
++        __ Vst(g.ToSimd128Register(source), dst);
++      } else if (rep == MachineRepresentation::kFloat32) {
++        __ Fst_s(g.ToSingleRegister(source), dst);
+       } else {
+-        CHECK(destination->IsFPStackSlot());
+-        __ Fst_d(src, g.ToMemOperand(destination));
++        __ Fst_d(g.ToDoubleRegister(source), dst);
+       }
+     }
+   } else if (source->IsFPStackSlot()) {
+     DCHECK(destination->IsFPRegister() || destination->IsFPStackSlot());
+     MemOperand src = g.ToMemOperand(source);
+-    MachineRepresentation rep = LocationOperand::cast(source)->representation();
+-    if (rep == MachineRepresentation::kSimd128) {
+-      CpuFeatureScope lsx_scope(masm(), LSX);
+-      if (destination->IsSimd128Register()) {
+-        __ Vld(g.ToSimd128Register(destination), src);
++    MachineRepresentation src_rep =
++        LocationOperand::cast(source)->representation();
++    if (destination->IsFPRegister()) {
++      if (src_rep == MachineRepresentation::kSimd128) {
++        CpuFeatureScope lsx_scope(masm(), LSX);
++        __ Vld(g.ToDoubleRegister(destination).toV(), src);
++      } else if (src_rep == MachineRepresentation::kFloat32) {
++        __ Fld_s(g.ToSingleRegister(destination), src);
+       } else {
+-        DCHECK(destination->IsSimd128StackSlot());
+-        VRegister temp = kSimd128ScratchReg;
+-        __ Vld(temp, src);
+-        __ Vst(temp, g.ToMemOperand(destination));
++        __ Fld_d(g.ToDoubleRegister(destination), src);
+       }
+     } else {
+-      if (destination->IsFPRegister()) {
+-        __ Fld_d(g.ToDoubleRegister(destination), src);
++      DCHECK(destination->IsFPStackSlot());
++      MemOperand dst = g.ToMemOperand(destination);
++      MachineRepresentation dst_rep =
++          LocationOperand::cast(destination)->representation();
++      MachineRepresentation rep =
++          ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
++                                                                   : src_rep;
++      UseScratchRegisterScope temps(masm());
++      FPURegister temp = temps.AcquireFp();
++      if (rep == MachineRepresentation::kSimd128) {
++        CpuFeatureScope lsx_scope(masm(), LSX);
++        __ Vld(temp.toV(), src);
++        __ Vst(temp.toV(), dst);
++      } else if (rep == MachineRepresentation::kFloat32) {
++        __ Fld_s(temp, src);
++        __ Fst_s(temp, dst);
+       } else {
+-        DCHECK(destination->IsFPStackSlot());
+-        FPURegister temp = kScratchDoubleReg;
+         __ Fld_d(temp, src);
+-        __ Fst_d(temp, g.ToMemOperand(destination));
++        __ Fst_d(temp, dst);
+       }
+     }
+   } else {
+diff --git a/v8/src/compiler/frame.cc b/v8/src/compiler/frame.cc
+index 41d9174..2d407e9 100644
+--- a/v8/src/compiler/frame.cc
++++ b/v8/src/compiler/frame.cc
+@@ -56,10 +56,16 @@
+ 
+ FrameOffset FrameAccessState::GetFrameOffset(int spill_slot) const {
+   const int frame_offset = FrameSlotToFPOffset(spill_slot);
+-  if (access_frame_with_fp()) {
++  if (access_frame_with_fp() && spill_slot < frame_->GetTotalFrameSlotCount()) {
+     return FrameOffset::FromFramePointer(frame_offset);
+   } else {
+-    // No frame. Retrieve all parameters relative to stack pointer.
++    // Either there is no frame (or we are accessing relative to SP), or this is
++    // a temporary stack slot pushed below the frame (e.g., by GapResolver).
++    // Temporary stack slots must always be addressed relative to SP because SP
++    // may have been dynamically adjusted (e.g., aligned by PrepareCallCFunction
++    // or switched by SetStackPointer), in which case FP-relative addressing
++    // would not reach the pushed slot.
++    DCHECK_IMPLIES(access_frame_with_fp(), has_frame());
+     int sp_offset = frame_offset + GetSPToFPOffset();
+     DCHECK_GE(sp_offset, 0);
+     return FrameOffset::FromStackPointer(sp_offset);
+diff --git a/v8/src/compiler/js-call-reducer.cc b/v8/src/compiler/js-call-reducer.cc
+index d546f98..5b4f7faf 100644
+--- a/v8/src/compiler/js-call-reducer.cc
++++ b/v8/src/compiler/js-call-reducer.cc
+@@ -4433,14 +4433,16 @@
+ 
+   // Keep the instance data (and thus the NativeModule) alive via a GC root.
+   broker()->CanonicalPersistentHandle(instance_data);
++  Handle<WasmInternalFunction> internal_function =
++      broker()->CanonicalPersistentHandle(function_data->internal());
+ 
+   // TODO(mliedtke): We should be able to remove module, signature, native
+   // module and function index from the SharedFunctionInfoRef. However, for some
+   // reason I may dereference the SharedFunctionInfoRef here but not in
+   // JSInliningHeuristic later on.
+-  const Operator* op =
+-      javascript()->CallWasm(native_module, wasm_function_index, shared,
+-                             p.feedback(), instance_data->break_on_entry());
++  const Operator* op = javascript()->CallWasm(
++      native_module, wasm_function_index, shared, p.feedback(),
++      instance_data->break_on_entry(), internal_function);
+ 
+   size_t actual_arity = n.ArgumentCount();
+   DCHECK(JSCallNode::kFeedbackVectorIsLastInput);
+diff --git a/v8/src/compiler/js-inlining.cc b/v8/src/compiler/js-inlining.cc
+index 72471fe..7a7cd48 100644
+--- a/v8/src/compiler/js-inlining.cc
++++ b/v8/src/compiler/js-inlining.cc
+@@ -29,6 +29,7 @@
+ #include "src/wasm/names-provider.h"
+ #include "src/wasm/string-builder.h"
+ #include "src/wasm/wasm-debug.h"
++#include "src/wasm/wasm-objects-inl.h"
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+ namespace v8 {
+@@ -512,8 +513,16 @@
+     // surrounding exception handler, if present.
+     subgraph_min_node_id = graph()->NodeCount();
+ 
++    DirectHandle<WasmInternalFunction> internal_function =
++        wasm_call_params.internal_function();
++    Handle<TrustedObject> implicit_arg =
++        broker()->CanonicalPersistentHandle(internal_function->implicit_arg());
++    DCHECK_IMPLIES(inline_result.can_inline_body,
++                   IsWasmTrustedInstanceData(*implicit_arg));
++
+     BuildInlinedJSToWasmWrapper(graph()->zone(), jsgraph(), sig, isolate(),
+-                                continuation_frame_state);
++                                continuation_frame_state, implicit_arg,
++                                internal_function->call_target());
+ 
+     // Extract the inlinee start/end nodes.
+     wrapper_start_node = graph()->start();
+diff --git a/v8/src/compiler/js-operator.cc b/v8/src/compiler/js-operator.cc
+index 568a229..9a4334e 100644
+--- a/v8/src/compiler/js-operator.cc
++++ b/v8/src/compiler/js-operator.cc
+@@ -813,7 +813,9 @@
+       shared_fct_info_(shared_fct_info),
+       feedback_(feedback),
+       has_break_on_entry_(has_break_on_entry),
+-      internal_function_(internal_function) {}
++      internal_function_(internal_function) {
++  DCHECK(!internal_function_.is_null());
++}
+ 
+ JSWasmCallParameters const& JSWasmCallParametersOf(const Operator* op) {
+   DCHECK_EQ(IrOpcode::kJSWasmCall, op->opcode());
+@@ -830,7 +832,8 @@
+   return base::hash_combine(p.native_module(), p.function_index(),
+                             p.shared_fct_info().object().location(),
+                             FeedbackSource::Hash()(p.feedback()),
+-                            p.has_break_on_entry());
++                            p.has_break_on_entry(),
++                            p.internal_function().location());
+ }
+ 
+ bool operator==(JSWasmCallParameters const& lhs,
+@@ -840,7 +843,9 @@
+          lhs.shared_fct_info().object().location() ==
+              rhs.shared_fct_info().object().location() &&
+          lhs.feedback() == rhs.feedback() &&
+-         lhs.has_break_on_entry() == rhs.has_break_on_entry();
++         lhs.has_break_on_entry() == rhs.has_break_on_entry() &&
++         lhs.internal_function().location() ==
++             rhs.internal_function().location();
+ }
+ 
+ int JSWasmCallParameters::arity_without_implicit_args() const {
+@@ -1117,10 +1122,11 @@
+ const Operator* JSOperatorBuilder::CallWasm(
+     wasm::NativeModule* native_module, int wasm_function_index,
+     SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
+-    bool has_break_on_entry) {
++    bool has_break_on_entry,
++    IndirectHandle<WasmInternalFunction> internal_function) {
+   JSWasmCallParameters parameters(native_module, wasm_function_index,
+-                                  shared_fct_info, feedback,
+-                                  has_break_on_entry);
++                                  shared_fct_info, feedback, has_break_on_entry,
++                                  internal_function);
+   return zone()->New<Operator1<JSWasmCallParameters>>(
+       IrOpcode::kJSWasmCall, Operator::kNoProperties,  // opcode
+       "JSWasmCall",                                    // name
+diff --git a/v8/src/compiler/js-operator.h b/v8/src/compiler/js-operator.h
+index 68f624f..fd0fa30 100644
+--- a/v8/src/compiler/js-operator.h
++++ b/v8/src/compiler/js-operator.h
+@@ -949,7 +949,7 @@
+       wasm::NativeModule* native_module, int function_index,
+       SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
+       bool has_break_on_entry,
+-      IndirectHandle<WasmInternalFunction> internal_function = {});
++      IndirectHandle<WasmInternalFunction> internal_function);
+ 
+   wasm::NativeModule* native_module() const { return native_module_; }
+   int function_index() const { return function_index_; }
+@@ -1120,11 +1120,11 @@
+       Operator::Properties properties = Operator::kNoProperties);
+ 
+ #if V8_ENABLE_WEBASSEMBLY
+-  const Operator* CallWasm(wasm::NativeModule* native_module,
+-                           int wasm_function_index,
+-                           SharedFunctionInfoRef shared_fct_info,
+-                           FeedbackSource const& feedback,
+-                           bool has_break_on_entry);
++  const Operator* CallWasm(
++      wasm::NativeModule* native_module, int wasm_function_index,
++      SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
++      bool has_break_on_entry,
++      IndirectHandle<WasmInternalFunction> internal_function);
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+   const Operator* ConstructForwardVarargs(size_t arity, uint32_t start_index);
+diff --git a/v8/src/compiler/pipeline.cc b/v8/src/compiler/pipeline.cc
+index b83ba71..3add26c 100644
+--- a/v8/src/compiler/pipeline.cc
++++ b/v8/src/compiler/pipeline.cc
+@@ -1034,6 +1034,11 @@
+     DCHECK(data->has_js_wasm_calls());
+     DCHECK_NOT_NULL(data->wasm_native_module_for_inlining());
+ 
++    // Unpark the LocalHeap because JSInliner::ReduceJSWasmCall dereferences
++    // `internal_function` and creates a canonical persistent handle for its
++    // `implicit_arg`.
++    UnparkedScopeIfNeeded scope(data->broker());
++
+     OptimizedCompilationInfo* info = data->info();
+     GraphReducer graph_reducer(temp_zone, data->graph(), &info->tick_counter(),
+                                data->broker(), data->jsgraph()->Dead());
+diff --git a/v8/src/compiler/wasm-compiler.cc b/v8/src/compiler/wasm-compiler.cc
+index 524ec0c..e7dec93 100644
+--- a/v8/src/compiler/wasm-compiler.cc
++++ b/v8/src/compiler/wasm-compiler.cc
+@@ -373,25 +373,20 @@
+     SetEffectControl(check.EffectPhi(old_effect, effect()), check.merge);
+   }
+ 
+-  Node* BuildCallAndReturn(Node* js_context, Node* function_data,
++  Node* BuildCallAndReturn(Handle<TrustedObject> implicit_arg_handle,
++                           WasmCodePointer call_target,
+                            base::SmallVector<Node*, 16> args,
+                            Node* frame_state) {
+     const int rets_count = static_cast<int>(wrapper_sig_->return_count());
+     base::SmallVector<Node*, 1> rets(rets_count);
+ 
+-    // Call to an import or a wasm function defined in this module.
+-    // The (cached) call target is the jump table slot for that function.
+-    // We do not use the imports dispatch table here so that the wrapper is
+-    // target independent, in particular for tier-up.
+-    Node* internal = gasm_.LoadImmutableProtectedPointerFromObject(
+-        function_data,
+-        offsetof(WasmFunctionData, protected_internal_) - kHeapObjectTag);
+-    args[0] = gasm_.LoadImmutableFromObject(
+-        MachineType::Uint32(), internal,
+-        offsetof(WasmInternalFunction, call_target_) - kHeapObjectTag);
+-    Node* implicit_arg = gasm_.LoadImmutableProtectedPointerFromObject(
+-        internal, offsetof(WasmInternalFunction, protected_implicit_arg_) -
+-                      kHeapObjectTag);
++    // The target Wasm function is statically known when inlining into JS, so
++    // embed its permanent WasmCodePointer and implicit_arg as constants
++    // instead of reloading them through the in-sandbox SharedFunctionInfo at
++    // runtime.
++    args[0] = mcgraph_->Uint32Constant(call_target.value());
++    Node* implicit_arg = graph()->NewNode(
++        mcgraph_->common()->TrustedHeapConstant(implicit_arg_handle));
+     BuildWasmCall(base::VectorOf(args), base::VectorOf(rets), implicit_arg,
+                   frame_state);
+ 
+@@ -406,7 +401,9 @@
+     return jsval;
+   }
+ 
+-  void BuildJSToWasmWrapper(Node* frame_state) {
++  void BuildJSToWasmWrapper(Node* frame_state,
++                            Handle<TrustedObject> implicit_arg_handle,
++                            WasmCodePointer call_target) {
+     const int wasm_param_count =
+         static_cast<int>(wrapper_sig_->parameter_count());
+ 
+@@ -418,11 +415,9 @@
+     // static_assert
+     Start(wasm_param_count + 6);
+ 
+-    // Create the js_closure and js_context parameters.
+-    Node* js_closure = Param(Linkage::kJSCallClosureParamIndex, "%closure");
++    // Create the js_context parameter.
+     Node* js_context = Param(
+         Linkage::GetJSCallContextParamIndex(wasm_param_count + 1), "%context");
+-    Node* function_data = gasm_.LoadFunctionDataFromJSFunction(js_closure);
+ 
+     if (!wasm::IsJSCompatibleSignature(wrapper_sig_)) {
+       // Throw a TypeError. Use the js_context of the calling javascript
+@@ -470,7 +465,7 @@
+     }
+ 
+     Node* jsval =
+-        BuildCallAndReturn(js_context, function_data, args, frame_state);
++        BuildCallAndReturn(implicit_arg_handle, call_target, args, frame_state);
+ 
+ #if V8_ENABLE_DRUMBRAKE
+     if (v8_flags.wasm_enable_exec_time_histograms && v8_flags.slow_histograms &&
+@@ -498,9 +493,11 @@
+ 
+ void BuildInlinedJSToWasmWrapper(Zone* zone, MachineGraph* mcgraph,
+                                  const wasm::CanonicalSig* signature,
+-                                 Isolate* isolate, Node* frame_state) {
++                                 Isolate* isolate, Node* frame_state,
++                                 Handle<TrustedObject> implicit_arg,
++                                 WasmCodePointer call_target) {
+   WasmWrapperGraphBuilder builder(zone, mcgraph, signature, isolate);
+-  builder.BuildJSToWasmWrapper(frame_state);
++  builder.BuildJSToWasmWrapper(frame_state, implicit_arg, call_target);
+ }
+ 
+ std::unique_ptr<OptimizedCompilationJob> NewJSToWasmCompilationJob(
+diff --git a/v8/src/compiler/wasm-compiler.h b/v8/src/compiler/wasm-compiler.h
+index 88fef87..0f5cf25 100644
+--- a/v8/src/compiler/wasm-compiler.h
++++ b/v8/src/compiler/wasm-compiler.h
+@@ -104,7 +104,9 @@
+ 
+ void BuildInlinedJSToWasmWrapper(Zone* zone, MachineGraph* mcgraph,
+                                  const wasm::CanonicalSig* signature,
+-                                 Isolate* isolate, Node* frame_state);
++                                 Isolate* isolate, Node* frame_state,
++                                 Handle<TrustedObject> implicit_arg,
++                                 WasmCodePointer call_target);
+ 
+ AssemblerOptions WasmAssemblerOptions();
+ AssemblerOptions WasmStubAssemblerOptions();
