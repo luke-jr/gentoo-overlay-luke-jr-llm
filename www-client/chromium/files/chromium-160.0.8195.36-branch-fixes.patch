@@ -1,10 +1,10 @@
 Chromium 160.0.8195.36 + the later changes of its release branch, up to
-204da00a8698ee964d1b82e1a25eaae8c1b42fb9 (refs/branch-heads/8195@{#1067}), for the
+9c82c8c825172fd07d9f42a2f631bbd0ea926e6f (refs/branch-heads/8195@{#1077}), for the
 160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
-8195@{#1067}.
+8195@{#1077}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..204da00a8698 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..9c82c8c82517 and the
 dependencies whose DEPS revision changed: Dawn 81d24661c3a8..fbfa0ddcaf80 (under
 third_party/dawn/), V8 f5349d9e6131..3d585f1d2c56 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.36
@@ -37,6 +37,8 @@ Commits contributing to it (oldest first):
   dfd99762bcb4 [M160] Mark cross-origin box-reflect filter operations as origin-tainted (8195@{#1064})
   f81af96a3134 [M160] [ReadAloud] Add feature flag to skip OAuth token for MES requests (8195@{#1066})
   204da00a8698 [M160] Add ReadAloudNativeArchitecture to fieldtrial testing config (8195@{#1067})
+  3e995c665178 [M160] Set strict COOP/COEP/CORP in DevTools server responses (8195@{#1076})
+  9c82c8c82517 [M160] [Signin][iOS] Disable GaiaAccountIdEnforcement by default (8195@{#1077})
 Dependency commits of those rolls that touch kept files:
   fbfa0ddcaf80 [M160] [glsl] Add option to limit serialized member key length (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer.cc, src/tint/lang/glsl/writer/writer_fuzz.cc)
   efeeb95d9a93 [M160] [wasm][turbofan] Bake in WasmInternalFunction target and implicit_arg (V8: src/compiler/js-call-reducer.cc, src/compiler/js-inlining.cc, src/compiler/js-operator.cc, src/compiler/js-operator.h, src/compiler/pipeline.cc, src/compiler/wasm-compiler.cc, src/compiler/wasm-compiler.h)
@@ -49,7 +51,7 @@ Dependency commits of those rolls that touch kept files:
   3d585f1d2c56 Version 16.0.141.17 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
-version at 204da00a8698 (or Dawn's fbfa0ddcaf80) (or V8's 3d585f1d2c56).
+version at 9c82c8c82517 (or Dawn's fbfa0ddcaf80) (or V8's 3d585f1d2c56).
 
 Apply with git apply.
 
@@ -620,6 +622,120 @@ index 1d66869..0f9da61 100644
      request->second.first->set_request_finished_callback(base::BindOnce(
          &PermissionContextBase::CleanUpRequestEmbeddedPermissionElement,
          weak_factory_.GetWeakPtr(), web_contents, request_data.id,
+diff --git a/components/signin/public/base/signin_switches.cc b/components/signin/public/base/signin_switches.cc
+index 28ba1f1..3b3e943d 100644
+--- a/components/signin/public/base/signin_switches.cc
++++ b/components/signin/public/base/signin_switches.cc
+@@ -743,7 +743,15 @@
+                    -1);
+ #endif
+ 
+-BASE_FEATURE(kGaiaAccountIdEnforcement, base::FEATURE_ENABLED_BY_DEFAULT);
++// TODO(crbug.com/594679878): Re-enable on iOS once the supervised user
++// regression is fixed.
++BASE_FEATURE(kGaiaAccountIdEnforcement,
++#if BUILDFLAG(IS_IOS)
++             base::FEATURE_DISABLED_BY_DEFAULT
++#else
++             base::FEATURE_ENABLED_BY_DEFAULT
++#endif
++);
+ 
+ BASE_FEATURE(kGaiaAndAvatarCustomization, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
+index 55b08d0..9853818 100644
+--- a/content/browser/devtools/devtools_http_handler.cc
++++ b/content/browser/devtools/devtools_http_handler.cc
+@@ -159,8 +159,7 @@
+   void AcceptWebSocket(int connection_id,
+                        const net::HttpServerRequestInfo& request);
+   void SendOverWebSocket(int connection_id, std::string message);
+-  void SendResponse(int connection_id,
+-                    const net::HttpServerResponseInfo& response);
++  void SendResponse(int connection_id, net::HttpServerResponseInfo response);
+   void Send200(int connection_id,
+                std::string_view data,
+                std::string_view mime_type);
+@@ -179,6 +178,8 @@
+                           const net::HttpServerRequestInfo& info) override;
+   void OnWebSocketMessage(int connection_id, std::string data) override;
+   void OnClose(int connection_id) override;
++  void PopulateDefaultResponseHeaders(
++      net::HttpServerResponseInfo& response) override;
+ 
+   base::WeakPtr<DevToolsHttpHandler> handler_;
+   std::unique_ptr<net::HttpServer> server_;
+@@ -213,7 +214,8 @@
+ }
+ 
+ void ServerWrapper::SendResponse(int connection_id,
+-                                 const net::HttpServerResponseInfo& response) {
++                                 net::HttpServerResponseInfo response) {
++  PopulateDefaultResponseHeaders(response);
+   server_->SendResponse(connection_id, response,
+                         kDevtoolsHttpHandlerTrafficAnnotation);
+ }
+@@ -507,7 +509,7 @@
+ 
+   if (!base::StartsWith(info.path, "/devtools/",
+                         base::CompareCase::SENSITIVE)) {
+-    server_->Send404(connection_id, kDevtoolsHttpHandlerTrafficAnnotation);
++    Send404(connection_id);
+     return;
+   }
+ 
+@@ -519,8 +521,7 @@
+     base::FilePath filepath = debug_frontend_dir_.AppendASCII(filename);
+     std::string data;
+     base::ReadFileToString(filepath, &data);
+-    server_->Send200(connection_id, data, mime_type,
+-                     kDevtoolsHttpHandlerTrafficAnnotation);
++    Send200(connection_id, data, mime_type);
+     return;
+   }
+ 
+@@ -531,7 +532,7 @@
+                        handler_, connection_id, std::string(filename)));
+     return;
+   }
+-  server_->Send404(connection_id, kDevtoolsHttpHandlerTrafficAnnotation);
++  Send404(connection_id);
+ }
+ 
+ void ServerWrapper::OnWebSocketRequest(
+@@ -560,6 +561,15 @@
+       base::BindOnce(&DevToolsHttpHandler::OnClose, handler_, connection_id));
+ }
+ 
++void ServerWrapper::PopulateDefaultResponseHeaders(
++    net::HttpServerResponseInfo& response) {
++  response.AddHeader("Cross-Origin-Opener-Policy", "same-origin");
++  response.AddHeader("Cross-Origin-Embedder-Policy", "require-corp");
++  response.AddHeader("Cross-Origin-Resource-Policy", "same-origin");
++  response.AddHeader("X-Frame-Options", "DENY");
++  response.AddHeader("Content-Security-Policy", "frame-ancestors 'none'");
++}
++
+ std::string DevToolsHttpHandler::GetFrontendURLInternal(
+     scoped_refptr<DevToolsAgentHost> agent_host,
+     const std::string& id,
+@@ -796,7 +806,6 @@
+     return;
+   }
+   net::HttpServerResponseInfo response(net::HTTP_OK);
+-  response.AddHeader("X-Frame-Options", "DENY");
+   response.SetBody(delegate_->GetDiscoveryPageHTML(),
+                    "text/html; charset=UTF-8");
+ 
+@@ -1007,7 +1016,6 @@
+   }
+ 
+   net::HttpServerResponseInfo response(status_code);
+-  response.AddHeader("Content-Security-Policy", "frame-ancestors 'none'");
+   response.SetBody(base::StrCat({json_value, message}),
+                    "application/json; charset=UTF-8");
+ 
 diff --git a/content/browser/permissions/permission_service_impl.cc b/content/browser/permissions/permission_service_impl.cc
 index 1be1581..a23f02b 100644
 --- a/content/browser/permissions/permission_service_impl.cc
@@ -1402,6 +1518,73 @@ index dee8185..cda6338 100644
  dont_use_loops_to_initialize_variables
  enable_bgra8_overlays_with_yuv_overlay_support
  enable_webgl_timer_query_extensions
+diff --git a/net/server/http_server.cc b/net/server/http_server.cc
+index 9f4d118..4127a62 100644
+--- a/net/server/http_server.cc
++++ b/net/server/http_server.cc
+@@ -117,6 +117,7 @@
+                       NetworkTrafficAnnotationTag traffic_annotation) {
+   HttpServerResponseInfo response(status_code);
+   response.SetContentHeaders(data.size(), content_type);
++  delegate_->PopulateDefaultResponseHeaders(response);
+   SendResponse(connection_id, response, traffic_annotation);
+   SendRaw(connection_id, data, traffic_annotation);
+ }
+@@ -130,15 +131,18 @@
+ 
+ void HttpServer::Send404(int connection_id,
+                          NetworkTrafficAnnotationTag traffic_annotation) {
+-  SendResponse(connection_id, HttpServerResponseInfo::CreateFor404(),
+-               traffic_annotation);
++  HttpServerResponseInfo response = HttpServerResponseInfo::CreateFor404();
++  delegate_->PopulateDefaultResponseHeaders(response);
++  SendResponse(connection_id, response, traffic_annotation);
+ }
+ 
+ void HttpServer::Send500(int connection_id,
+                          std::string_view message,
+                          NetworkTrafficAnnotationTag traffic_annotation) {
+-  SendResponse(connection_id, HttpServerResponseInfo::CreateFor500(message),
+-               traffic_annotation);
++  HttpServerResponseInfo response =
++      HttpServerResponseInfo::CreateFor500(message);
++  delegate_->PopulateDefaultResponseHeaders(response);
++  SendResponse(connection_id, response, traffic_annotation);
+ }
+ 
+ void HttpServer::Close(int connection_id) {
+@@ -306,10 +310,8 @@
+       if (!base::StringToSizeT(request.GetHeaderValue(kContentLength),
+                                &content_length) ||
+           content_length > kMaxBodySize) {
+-        SendResponse(connection->id(),
+-                     HttpServerResponseInfo::CreateFor500(
+-                         "request content-length too big or unknown."),
+-                     kHttpServerErrorResponseTrafficAnnotation);
++        Send500(connection->id(), "request content-length too big or unknown.",
++                kHttpServerErrorResponseTrafficAnnotation);
+         Close(connection->id());
+         return ERR_CONNECTION_CLOSED;
+       }
+diff --git a/net/server/http_server.h b/net/server/http_server.h
+index cfc1ef3..6784304a 100644
+--- a/net/server/http_server.h
++++ b/net/server/http_server.h
+@@ -44,6 +44,14 @@
+                                     const HttpServerRequestInfo& info) = 0;
+     virtual void OnWebSocketMessage(int connection_id, std::string data) = 0;
+     virtual void OnClose(int connection_id) = 0;
++
++    // Allows the delegate to populate default headers on HTTP responses
++    // constructed by HttpServer (i.e. Send(), Send200(), Send404(), Send500(),
++    // and error responses generated internally by HttpServer). Not called for
++    // SendResponse(), where the caller constructs HttpServerResponseInfo
++    // explicitly.
++    virtual void PopulateDefaultResponseHeaders(
++        HttpServerResponseInfo& response) {}
+   };
+ 
+   // Instantiates a http server with |server_socket| which already started
 diff --git a/testing/variations/fieldtrial_testing_config.json b/testing/variations/fieldtrial_testing_config.json
 index 99ffde71..d463b4d 100644
 --- a/testing/variations/fieldtrial_testing_config.json

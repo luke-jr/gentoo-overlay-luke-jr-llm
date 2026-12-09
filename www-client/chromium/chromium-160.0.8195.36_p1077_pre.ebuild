@@ -44,7 +44,7 @@ CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
 # 160.0.8195.36, the 160 branch's newest tag (8195@{#988}), has no tarball: built from Google's
-# lite tarball of 160.0.8195.11 (the newest 160 tarball) plus
+# lite tarball of 160.0.8195.11 plus
 # files/chromium-160.0.8195.11-to-160.0.8195.36.patch (see its header).
 CHROMIUM_TARBALL_PV="160.0.8195.11"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
@@ -192,13 +192,12 @@ LICENSE+=" IJG ISC LGPL-2 LGPL-2.1 MIT MPL-1.1 MPL-2.0 Ms-PL Old-MIT PSF-2 SGI-B
 LICENSE+=" Unicode-DFS-2015 Unlicense UoI-NCSA ZLIB libtiff openssl"
 LICENSE+=" rar? ( unRAR )"
 
-# The Beta: the bleeding edge of the next major's release branch (refs/branch-heads/8195), whose
-# 160.0.8195.7 is the Linux Beta since 2026-12-02; SLOT = the Linux channel. Sub-slot "fixes":
-# upstream changes from after Google's release (the branch's and carried fixes). No keywords
-# (accepted only explicitly, with **) until 160 is the Early Stable.
-SLOT="beta/fixes"
+# Sub-slot "fixes": upstream changes from after Google's release (the branch's and carried fixes).
+# Masking www-client/chromium:stable/fixes keeps only the builds of Google's releases in this slot.
+SLOT="stable/fixes"
+KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.36 tag, up to #1067 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.36 tag, up to #1077 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), HintsManager callbacks re-entering its callback map (crbug 590513447; merged to 159) and
 # prerender activation using a destroyed NavigationRequest (crbug 591378379; merged to 159).
