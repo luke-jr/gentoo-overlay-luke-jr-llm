@@ -1,10 +1,10 @@
 Chromium 159.0.8154.101 + the later changes of its release branch, up to
-d457d06b3751da3501e797c40bfd270e76d14b6b (refs/branch-heads/8154@{#2836}), for the
+808655eec5fed5db86e848fc2f0f5f9d2a3a8f63 (refs/branch-heads/8154@{#2837}), for the
 159.0.8154.101 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.101.patch). The newest change it carries is
-8154@{#2835}.
+8154@{#2837}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..d457d06b3751 and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..808655eec5fe and
 the dependencies whose DEPS revision changed: Dawn 9281163a15e7..f06e27eee95f (under
 third_party/dawn/), V8 acc05803fe17..1473b203df47 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 159.0.8154.101
@@ -33,6 +33,7 @@ Commits contributing to it (oldest first):
   06fbecf6116f [M159] Prune stale IntersectionObserver entries unconditionally (8154@{#2820})
   0574d327e648 Roll commits from side projects in M159 (V8 8e0f8d97adaf..1473b203df47, 8154@{#2827})
   d809e6a79604 Roll commits from side projects in M159 (Dawn 46ad51eec7db..f06e27eee95f, 8154@{#2835})
+  808655eec5fe [M159] Fix shadow node leak in Event::pseudoTarget() (8154@{#2837})
 Dependency commits of those rolls that touch kept files:
   46ad51eec7db [M159] vulkan: under toggle, disguise matrix multiply operands (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.h, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/dawn/native/vulkan/VulkanInfo.cpp, src/dawn/native/vulkan/VulkanInfo.h, src/dawn/tests/BUILD.gn, src/tint/cmd/tint/main.cc, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/BUILD.bazel, src/tint/lang/spirv/writer/raise/BUILD.cmake, src/tint/lang/spirv/writer/raise/BUILD.gn, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
   f06e27eee95f [M159] [glsl] Add option to limit serialized member key length (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer.cc, src/tint/lang/glsl/writer/writer_fuzz.cc)
@@ -46,7 +47,7 @@ Dependency commits of those rolls that touch kept files:
   1473b203df47 Version 15.9.128.69 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.101 tree; every patched file is byte-identical to its
-version at d457d06b3751 (or Dawn's f06e27eee95f) (or V8's 1473b203df47).
+version at 808655eec5fe (or Dawn's f06e27eee95f) (or V8's 1473b203df47).
 
 Apply with git apply.
 
@@ -1804,6 +1805,45 @@ index 5776388..3eb4a7c7 100644
  }
  
  void Document::Abort() {
+diff --git a/third_party/blink/renderer/core/dom/events/event.cc b/third_party/blink/renderer/core/dom/events/event.cc
+index 6c25301..c6693626b 100644
+--- a/third_party/blink/renderer/core/dom/events/event.cc
++++ b/third_party/blink/renderer/core/dom/events/event.cc
+@@ -459,7 +459,9 @@
+   }
+ 
+   Element* originating_element = pseudo_element_target_->element();
+-  if (Retarget(originating_element) == originating_element) {
++  // `RawTarget()` gets retargeted when events bubble out of the current shadow
++  // root. We shouldn't reveal the `PseudoElement` in this case.
++  if (originating_element && RawTarget() == originating_element) {
+     return pseudo_element_target_.Get();
+   }
+   return nullptr;
+diff --git a/third_party/blink/renderer/core/dom/events/event.h b/third_party/blink/renderer/core/dom/events/event.h
+index 4649ad5..1909e9c 100644
+--- a/third_party/blink/renderer/core/dom/events/event.h
++++ b/third_party/blink/renderer/core/dom/events/event.h
+@@ -152,6 +152,7 @@
+   // CSSPseudoElement::From() and stores it. Called while the pseudo is still
+   // connected (during event path construction), so From() won't crash.
+   void SetPseudoElementTarget(PseudoElement* pseudo_element_target);
++  void ClearPseudoElementTarget() { pseudo_element_target_ = nullptr; }
+ 
+   EventTarget* currentTarget() const;
+   void SetCurrentTarget(EventTarget* current_target) {
+diff --git a/third_party/blink/renderer/core/dom/events/event_dispatcher.cc b/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
+index e35a7e9d..3b26abd 100644
+--- a/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
++++ b/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
+@@ -402,6 +402,7 @@
+ 
+   // 8. Set event's currentTarget attribute to null.
+   event_->SetCurrentTarget(nullptr);
++  event_->ClearPseudoElementTarget();
+ 
+   // 10. Unset event's dispatch flag, stop propagation flag, and stop immediate
+   // propagation flag.
 diff --git a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
 index bb195df8..0e9501fd 100644
 --- a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
