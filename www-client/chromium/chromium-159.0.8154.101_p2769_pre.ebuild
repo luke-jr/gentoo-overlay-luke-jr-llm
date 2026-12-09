@@ -45,8 +45,8 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261104"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="8f644ae974c69af28134dd8b3b4ca4cf20bfe602"
-# 159.0.8154.100, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
-# of 159.0.8154.58 (the newest 159 tarball) plus files/chromium-159.0.8154.58-to-159.0.8154.100.patch
+# 159.0.8154.101, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
+# of 159.0.8154.58 (the newest 159 tarball) plus files/chromium-159.0.8154.58-to-159.0.8154.101.patch
 # (see its header).
 CHROMIUM_TARBALL_PV="159.0.8154.58"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.100 tag, up to #2767 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.101 tag, up to #2769 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -245,7 +245,7 @@ KEYWORDS="~amd64 ~arm64"
 # fix), and scroll offset clamping freeing its static list while iterating it when an SVG image's
 # layout runs a nested clamp scope (crbug 589094220; merged to 160; backported).
 CHROMIUM_FIXES=(
-	chromium-159.0.8154.100-branch-fixes.patch
+	chromium-159.0.8154.101-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
 	chromium-159-npw-dirty-layout-tree.patch
 	chromium-159-linear-timing-extreme-values.patch

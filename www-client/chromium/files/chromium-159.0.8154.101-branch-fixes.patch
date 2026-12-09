@@ -1,0 +1,1308 @@
+Chromium 159.0.8154.101 + the later changes of its release branch, up to
+c3fa6ad1cc0f9875105b3d9023a02e26ed90a8c1 (refs/branch-heads/8154@{#2771}), for the
+159.0.8154.101 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
+chromium-159.0.8154.58-to-159.0.8154.101.patch). The newest change it carries is
+8154@{#2769}.
+
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..c3fa6ad1cc0f and
+the dependency whose DEPS revision changed: Dawn 9281163a15e7..46ad51eec7db (under
+third_party/dawn/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
+(filter.py --branch-fixes, against the 159.0.8154.101 tree's files): left out are files not
+in the release tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN
+files kept), translations other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer
+updates. chrome/VERSION (the branch's "Incrementing VERSION" commits after the
+159.0.8154.101 tag are not tags yet), the DEPS files and the stamp files stay at
+159.0.8154.101.
+
+Commits contributing to it (oldest first):
+  4687e2657ec8 [M159] [MimeHandlerView] Clear frame containers on navigation (8154@{#2761})
+  1bccae4f3bd1 [M159] Fix case where ConnectJobs cancel other ConnectJobs on destruction. (8154@{#2762})
+  fef563a28016 Roll commits from side projects in M159 (Dawn 9281163a15e7..46ad51eec7db, 8154@{#2764})
+  f4386fd54f62 [M159] [css] Don't hold a StyleImageCache entry across Fetch() (8154@{#2766})
+  d1a60eb557b2 [M159] Skip ChildrenChanged() for nodes moved out during insertion (8154@{#2767})
+  298cd3833faa [M159] Guard lifecycle and proxy cleanup against re-entrancy (8154@{#2769})
+Dependency commits of those rolls that touch kept files:
+  46ad51eec7db [M159] vulkan: under toggle, disguise matrix multiply operands (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.h, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/dawn/native/vulkan/VulkanInfo.cpp, src/dawn/native/vulkan/VulkanInfo.h, src/dawn/tests/BUILD.gn, src/tint/cmd/tint/main.cc, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/BUILD.bazel, src/tint/lang/spirv/writer/raise/BUILD.cmake, src/tint/lang/spirv/writer/raise/BUILD.gn, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
+
+Checked: applies to the 159.0.8154.101 tree; every patched file is byte-identical to its
+version at c3fa6ad1cc0f (or Dawn's 46ad51eec7db).
+
+Apply with git apply.
+
+diff --git a/content/browser/renderer_host/browsing_context_state.cc b/content/browser/renderer_host/browsing_context_state.cc
+index b039a394..764764d 100644
+--- a/content/browser/renderer_host/browsing_context_state.cc
++++ b/content/browser/renderer_host/browsing_context_state.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "content/browser/renderer_host/browsing_context_state.h"
+ 
++#include <tuple>
++#include <utility>
++
+ #include "base/memory/ptr_util.h"
+ #include "content/browser/renderer_host/frame_tree_node.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+@@ -114,7 +117,10 @@
+               ChromeTrackEvent::kBrowsingContextState, this,
+               ChromeTrackEvent::kSiteInstanceGroup, site_instance_group);
+   site_instance_group->RemoveObserver(this);
+-  proxy_hosts_.erase(site_instance_group->GetId());
++  // Extract the proxy before destroying it, so that a re-entrant
++  // `DeleteRenderFrameProxyHost()` from `~RenderFrameProxyHost()` sees a
++  // consistent `proxy_hosts_`.
++  std::ignore = proxy_hosts_.extract(site_instance_group->GetId());
+ }
+ 
+ RenderFrameProxyHost* BrowsingContextState::CreateRenderFrameProxyHost(
+@@ -504,7 +510,10 @@
+   for (const auto& pair : proxy_hosts_) {
+     pair.second->site_instance_group()->RemoveObserver(this);
+   }
+-  proxy_hosts_.clear();
++  // Empty `proxy_hosts_` before destroying the proxies, so that a re-entrant
++  // `DeleteRenderFrameProxyHost()` from `~RenderFrameProxyHost()` sees a
++  // consistent `proxy_hosts_`.
++  std::ignore = std::exchange(proxy_hosts_, {});
+ }
+ 
+ void BrowsingContextState::UpdateOpener(
+diff --git a/content/browser/renderer_host/page_lifecycle_state_manager.cc b/content/browser/renderer_host/page_lifecycle_state_manager.cc
+index a7b0bc9..612216e 100644
+--- a/content/browser/renderer_host/page_lifecycle_state_manager.cc
++++ b/content/browser/renderer_host/page_lifecycle_state_manager.cc
+@@ -298,7 +298,18 @@
+   // an acknowledgement from the renderer that these handlers have run, call
+   // |MaybeEvictFromBackForwardCache| in case we need to start taking these
+   // features into account.
++  //
++  // MaybeEvictFromBackForwardCache() and EnforceBackForwardCacheSizeLimit() can
++  // synchronously destroy `this` (e.g. by cancelling a navigation and
++  // discarding a speculative RenderFrameHost that holds the last reference to
++  // `render_view_host_impl_`), even though BFCache eviction itself normally
++  // destroys entries asynchronously, so check `weak_self` after each.
++  base::WeakPtr<PageLifecycleStateManager> weak_self =
++      weak_ptr_factory_.GetWeakPtr();
+   render_view_host_impl_->MaybeEvictFromBackForwardCache();
++  if (!weak_self) {
++    return;
++  }
+ 
+   // A page that has not yet received an acknowledgement from renderer is not
+   // counted against the cache size limit because it might still be ineligible
+@@ -307,6 +318,9 @@
+   // is eligible for caching and we should reconsider the cache size limits
+   // again.
+   render_view_host_impl_->EnforceBackForwardCacheSizeLimit();
++  if (!weak_self) {
++    return;
++  }
+ 
+   if (last_acknowledged_state_->is_in_back_forward_cache) {
+     back_forward_cache_timeout_monitor_.Stop();
+@@ -331,7 +345,7 @@
+   // confident it won't be triggered.
+   DCHECK(!last_acknowledged_state_->is_in_back_forward_cache);
+   render_view_host_impl_->OnBackForwardCacheTimeout();
+-  back_forward_cache_timeout_monitor_.Stop();
++  // Do not touch `this` after this call: it can synchronously destroy `this`.
+ }
+ 
+ void PageLifecycleStateManager::SetDelegateForTesting(
+diff --git a/content/browser/renderer_host/render_frame_host_manager.cc b/content/browser/renderer_host/render_frame_host_manager.cc
+index 28e0b7b1..a0e3d3c 100644
+--- a/content/browser/renderer_host/render_frame_host_manager.cc
++++ b/content/browser/renderer_host/render_frame_host_manager.cc
+@@ -5658,8 +5658,11 @@
+     }
+ 
+     // Now that opener references are gone in both direction, we can clear the
+-    // underlying proxies that were used for that purpose.
+-    std::vector<RenderFrameProxyHost*> removed_proxies;
++    // underlying proxies that were used for that purpose. Collect IDs rather
++    // than raw pointers: deleting one proxy can synchronously delete other
++    // proxies in the list (e.g. via renderer fast shutdown when a
++    // SiteInstanceGroup's active frame count drops to zero).
++    std::vector<GlobalRoutingID> removed_proxy_ids;
+     for (auto& it :
+          render_frame_host_->browsing_context_state()->proxy_hosts()) {
+       const auto& proxy = it.second;
+@@ -5669,7 +5672,7 @@
+                ->group()
+                ->IsRelatedSiteInstanceGroup(proxy->site_instance_group()) &&
+           proxy.get() != GetProxyToOuterDelegate()) {
+-        removed_proxies.push_back(proxy.get());
++        removed_proxy_ids.push_back(proxy->GetGlobalID());
+       }
+     }
+ 
+@@ -5678,7 +5681,12 @@
+                 "DeleteProxiesFromOldBrowsingContextState",
+                 ChromeTrackEvent::kBrowsingContextState,
+                 old_browsing_context_state);
+-    for (auto* proxy : removed_proxies) {
++    for (const GlobalRoutingID& proxy_id : removed_proxy_ids) {
++      RenderFrameProxyHost* proxy = RenderFrameProxyHost::FromID(
++          proxy_id.child_id.GetUnsafeValue(), proxy_id.route_id);
++      if (!proxy) {
++        continue;
++      }
+       // After deleting the proxy we will not have either a proxy or
+       // main frame associated with the RenderViewHost. Do not allow
+       // it to be used for new navigations in this inconsistent state.
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
+index def9a888..433bbcd 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
+@@ -141,12 +141,15 @@
+ void MimeHandlerViewContainerManager::ReadyToCommitNavigation(
+     blink::WebDocumentLoader* document_loader) {
+   // At this point the <embed> element is not yet attached to the DOM and the
+-  // |post_message_support_|, if any, had been created for a previous page. Note
+-  // that this scenario comes up when a same-process navigation between two PDF
+-  // files happens in the same RenderFrame (e.g., some of
++  // `post_message_support_` and `frame_containers_`, if any, had been created
++  // for a previous page. Note that this scenario comes up when a same-process
++  // navigation reuses the same RenderFrame (e.g., navigating away from an
++  // initial empty document, or between two PDF files in some
+   // PDFExtensionLoadTest tests).
+   post_message_support_.reset();
+   plugin_element_ = blink::WebElement();
++  frame_containers_.clear();
++  SelfDeleteIfNecessary();
+ }
+ 
+ void MimeHandlerViewContainerManager::OnDestruct() {
+@@ -199,27 +202,34 @@
+     post_message_support_->SetActive();
+     return;
+   }
+-  for (auto& frame_container : frame_containers_) {
+-    if (frame_container->post_message_support()->is_active())
++  for (auto it = frame_containers_.begin(); it != frame_containers_.end();) {
++    MimeHandlerViewFrameContainer* frame_container = it->get();
++    if (frame_container->post_message_support()->is_active()) {
++      ++it;
+       continue;
+-    if (frame_container->resource_url() != resource_url)
++    }
++    if (frame_container->resource_url() != resource_url) {
++      ++it;
+       continue;
++    }
+     // To ensure the postMessages will be sent to the right target frame, we
+     // double check with the browser if the target frame's Routing ID makes
+     // sense.
+     if (!frame_container->AreFramesAlive()) {
+-      // At this point we expect a content frame inside the |plugin_element|
++      // At this point we expect a content frame inside the `plugin_element`
+       // as well as a first child corresponding to the <iframe> used to attach
+-      // MimeHandlerViewGuest.
+-      return;
++      // MimeHandlerViewGuest, still owned by this frame's current document.
++      // Remove the stale container and continue searching so a subsequent
++      // valid container with the same URL can still be activated.
++      it = frame_containers_.erase(it);
++      continue;
+     }
+ 
+     frame_container->set_element_instance_id(element_instance_id);
+     auto* content_frame = frame_container->GetContentFrame();
+     blink::FrameToken content_frame_token = content_frame->GetFrameToken();
+-    blink::FrameToken guest_frame_token;
+-    if (content_frame->FirstChild())
+-      guest_frame_token = content_frame->FirstChild()->GetFrameToken();
++    blink::FrameToken guest_frame_token =
++        content_frame->FirstChild()->GetFrameToken();
+     // TODO(ekaramad); The FrameTokens here might have changed since the plugin
+     // has been navigated to load MimeHandlerView. We should double check these
+     // with the browser first (https://crbug.com/40624996).
+@@ -230,6 +240,7 @@
+ 
+     return;
+   }
++  SelfDeleteIfNecessary();
+ }
+ 
+ MimeHandlerViewFrameContainer*
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
+index 65311f90c..0324726 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.h
+@@ -97,6 +97,8 @@
+   PostMessageSupport* GetPostMessageSupport();
+ 
+   // content::RenderFrameObserver.
++  // Note: Calling this function may delete `this` if not serving a full-page
++  // MimeHandlerView.
+   void ReadyToCommitNavigation(
+       blink::WebDocumentLoader* document_loader) override;
+   void OnDestruct() override;
+@@ -141,7 +143,8 @@
+   // is no web-accessible scriptable object exposed.
+   std::unique_ptr<PostMessageSupport> post_message_support_;
+ 
+-  // Contains all the MimeHandlerViewFrameContainers under |render-frame()|.
++  // Contains all the MimeHandlerViewFrameContainers under `render_frame()`'s
++  // current document. Cleared when a new document commits in `render_frame()`.
+   std::vector<std::unique_ptr<MimeHandlerViewFrameContainer>> frame_containers_;
+ 
+   // Used to match against plugin elements that request a scriptable object. The
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
+index 8a9e50b9..f5dbd60 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.cc
+@@ -55,11 +55,13 @@
+ }
+ 
+ bool MimeHandlerViewFrameContainer::AreFramesAlive() {
+-  if (!GetContentFrame() || !GetContentFrame()->FirstChild()) {
+-    container_manager_->RemoveFrameContainer(this, false /* retain_manager */);
++  blink::WebFrame* content_frame = GetContentFrame();
++  if (!content_frame || !content_frame->FirstChild()) {
+     return false;
+   }
+-  return true;
++  blink::WebLocalFrame* source_frame = GetSourceFrame();
++  return plugin_element_.GetDocument() == source_frame->GetDocument() &&
++         content_frame->Parent() == source_frame;
+ }
+ 
+ void MimeHandlerViewFrameContainer::SetFrameTokens(
+@@ -74,9 +76,8 @@
+ }
+ 
+ bool MimeHandlerViewFrameContainer::AreFramesValid() {
+-  if (!AreFramesAlive())
+-    return false;
+-  if (content_frame_token_ == GetContentFrame()->GetFrameToken() &&
++  if (AreFramesAlive() &&
++      content_frame_token_ == GetContentFrame()->GetFrameToken() &&
+       guest_frame_token_ == GetContentFrame()->FirstChild()->GetFrameToken()) {
+     return true;
+   }
+diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
+index 177086e..8c11cf5b 100644
+--- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
++++ b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_frame_container.h
+@@ -62,9 +62,9 @@
+ 
+   blink::WebFrame* GetContentFrame() const;
+ 
+-  // Verifies if the frames are valid and if so, the proxy IDs match the
+-  // expected values. Note: calling this method might lead to the destruction of
+-  // MimeHandlerViewFrameContainer (if the frames are not alive).
++  // Verifies that `plugin_element_` still belongs to `GetSourceFrame()`'s
++  // current document and that its content frame (parented by
++  // `GetSourceFrame()`) and first child (guest) frame are alive.
+   bool AreFramesAlive();
+ 
+   // Establishes the expected FrameTokens for the content frame and its first
+diff --git a/net/socket/connect_job.cc b/net/socket/connect_job.cc
+index cd070a0..43303c4 100644
+--- a/net/socket/connect_job.cc
++++ b/net/socket/connect_job.cc
+@@ -8,6 +8,7 @@
+ #include <string>
+ #include <utility>
+ 
++#include "base/check.h"
+ #include "base/containers/flat_set.h"
+ #include "base/trace_event/trace_event.h"
+ #include "net/base/connection_endpoint_metadata.h"
+@@ -104,8 +105,9 @@
+ 
+ ConnectJob::~ConnectJob() {
+   // Log end of Connect event if ConnectJob was still in-progress when
+-  // destroyed.
+-  if (delegate_) {
++  // destroyed. `net_error_` is used instead of `delegate_`, since the delegate
++  // may have been detached.
++  if (!net_error_.has_value()) {
+     StopTimerAndLogConnectCompletion(ERR_ABORTED);
+   }
+   if (top_level_job_) {
+@@ -122,6 +124,13 @@
+   ChangePriorityInternal(priority);
+ }
+ 
++void ConnectJob::DetachDelegate() {
++  // Completion isn't logged until destruction, so subclasses can destroy nested
++  // ConnectJobs that share `net_log_` first, and their events end first.
++  timer_.Stop();
++  delegate_ = nullptr;
++}
++
+ int ConnectJob::Connect() {
+   if (!timeout_duration_.is_zero()) {
+     timer_.Start(FROM_HERE, timeout_duration_, this, &ConnectJob::OnTimeout);
+@@ -193,6 +202,9 @@
+ }
+ 
+ void ConnectJob::NotifyDelegateOfCompletion(int rv) {
++  // Not valid after completion or DetachDelegate().
++  CHECK(delegate_);
++
+   TRACE_EVENT0(NetTracingCategory(), "ConnectJob::NotifyDelegateOfCompletion");
+   // The delegate will own |this|.
+   Delegate* delegate = delegate_;
+@@ -206,6 +218,8 @@
+     const HttpResponseInfo& response,
+     HttpAuthController* auth_controller,
+     base::OnceClosure restart_with_auth_callback) {
++  // Not valid after completion or DetachDelegate().
++  CHECK(delegate_);
+   delegate_->OnNeedsProxyAuth(response, auth_controller,
+                               std::move(restart_with_auth_callback), this);
+ }
+diff --git a/net/socket/connect_job.h b/net/socket/connect_job.h
+index 741268c..b9e2019 100644
+--- a/net/socket/connect_job.h
++++ b/net/socket/connect_job.h
+@@ -223,6 +223,14 @@
+ 
+   void ChangePriority(RequestPriority priority);
+ 
++  // Detaches the ConnectJob from its delegate, which will not be notified of
++  // anything else, and stops the timeout timer. If the ConnectJob is still in
++  // progress, it logs that it was aborted when destroyed. Used when the
++  // ConnectJob may be destroyed after its delegate. The ConnectJob must be
++  // destroyed before returning to the message loop, as it will CHECK if it
++  // tries to notify the delegate.
++  void DetachDelegate();
++
+   // Begins connecting the socket.  Returns OK on success, ERR_IO_PENDING if it
+   // cannot complete synchronously without blocking, or another net error code
+   // on error.  In asynchronous completion, the ConnectJob will notify
+diff --git a/net/socket/transport_client_socket_pool.cc b/net/socket/transport_client_socket_pool.cc
+index 8ff9221..f88b0ea0 100644
+--- a/net/socket/transport_client_socket_pool.cc
++++ b/net/socket/transport_client_socket_pool.cc
+@@ -17,6 +17,7 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/location.h"
+ #include "base/memory/ptr_util.h"
++#include "base/memory/stack_allocated.h"
+ #include "base/notreached.h"
+ #include "base/strings/string_util.h"
+ #include "base/task/bind_post_task.h"
+@@ -128,6 +129,41 @@
+   base::TimeTicks start_time;
+ };
+ 
++class TransportClientSocketPool::ScopedDeferConnectJobDestruction {
++  STACK_ALLOCATED();
++
++ public:
++  explicit ScopedDeferConnectJobDestruction(TransportClientSocketPool* pool)
++      : pool_(pool) {
++    ++pool_->defer_connect_job_destruction_depth_;
++  }
++
++  ScopedDeferConnectJobDestruction(const ScopedDeferConnectJobDestruction&) =
++      delete;
++  ScopedDeferConnectJobDestruction& operator=(
++      const ScopedDeferConnectJobDestruction&) = delete;
++
++  ~ScopedDeferConnectJobDestruction() {
++    // Only the outermost instance destroys ConnectJobs. Destroy them before
++    // decrementing the depth, so ConnectJobs removed by re-entrant calls
++    // during destruction are also queued, and destroyed by the loop below,
++    // rather than by the re-entrant calls themselves.
++    if (pool_->defer_connect_job_destruction_depth_ == 1) {
++      while (!pool_->connect_jobs_to_destroy_.empty()) {
++        // Move into a local vector before destroying jobs, in case a
++        // ConnectJob's destructor re-entrantly queues more ConnectJobs.
++        std::vector<std::unique_ptr<ConnectJob>> jobs =
++            std::move(pool_->connect_jobs_to_destroy_);
++        pool_->connect_jobs_to_destroy_.clear();
++      }
++    }
++    --pool_->defer_connect_job_destruction_depth_;
++  }
++
++ private:
++  TransportClientSocketPool* const pool_;
++};
++
+ TransportClientSocketPool::TransportClientSocketPool(
+     size_t socket_soft_cap,
+     size_t max_sockets_per_group,
+@@ -149,10 +185,15 @@
+                                 /*connect_backup_jobs_enabled=*/true) {}
+ 
+ TransportClientSocketPool::~TransportClientSocketPool() {
++  // `this` must not be destroyed re-entrantly, e.g. by a ConnectJob it's
++  // destroying.
++  CHECK_EQ(defer_connect_job_destruction_depth_, 0u);
++
+   // Clean up any idle sockets and pending connect jobs.  Assert that we have no
+   // remaining active sockets or pending requests.  They should have all been
+   // cleaned up prior to |this| being destroyed.
+   FlushWithError(ERR_ABORTED, kSocketPoolDestroyed);
++  DCHECK(connect_jobs_to_destroy_.empty());
+   DCHECK(group_map_.empty());
+   DCHECK(pending_callback_map_.empty());
+   DCHECK_EQ(0u, connecting_socket_count_);
+@@ -620,6 +661,7 @@
+ void TransportClientSocketPool::CancelRequest(const GroupId& group_id,
+                                               ClientSocketHandle* handle,
+                                               bool cancel_connect_job) {
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
+   auto callback_it = pending_callback_map_.find(handle);
+   if (callback_it != pending_callback_map_.end()) {
+     int result = callback_it->second.result;
+@@ -878,6 +920,7 @@
+       break;
+   };
+ 
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
+   base::TimeTicks now = base::TimeTicks::Now();
+   for (auto it = group_map_.begin(); it != group_map_.end();) {
+     it = RefreshGroup(it, now, message);
+@@ -888,6 +931,8 @@
+ // TODO(crbug.com/40181080): Get `server` as SchemeHostPort?
+ void TransportClientSocketPool::OnSSLConfigForServersChanged(
+     const base::flat_set<HostPortPair>& servers) {
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
++
+   // Current time value. Retrieving it once at the function start rather than
+   // inside the inner loop, since it shouldn't change by any meaningful amount.
+   //
+@@ -1164,6 +1209,7 @@
+ void TransportClientSocketPool::FlushWithError(
+     int error,
+     const char* net_log_reason_utf8) {
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
+   CancelAllConnectJobs();
+   CloseIdleSockets(net_log_reason_utf8);
+   CancelAllRequestsWithError(error);
+@@ -1179,7 +1225,17 @@
+   connecting_socket_count_--;
+ 
+   DCHECK(group);
+-  group->RemoveUnboundJob(job);
++  DestroyConnectJobLater(group->RemoveUnboundJob(job));
++}
++
++void TransportClientSocketPool::DestroyConnectJobLater(
++    std::unique_ptr<ConnectJob> job) {
++  // A missing ScopedDeferConnectJobDestruction would leave `job` detached from
++  // its delegate, but alive across message loop iterations.
++  CHECK_GT(defer_connect_job_destruction_depth_, 0u);
++  // The job's delegate is a Group, which may be deleted before `job` is.
++  job->DetachDelegate();
++  connect_jobs_to_destroy_.push_back(std::move(job));
+ }
+ 
+ void TransportClientSocketPool::OnAvailableSocketSlot(const GroupId& group_id,
+@@ -1341,8 +1397,11 @@
+   DCHECK_EQ(group, &group_map_.find(group->group_id())->second);
+   DCHECK(result != OK || job->socket() != nullptr);
+ 
++  ScopedDeferConnectJobDestruction defer_connect_job_destruction(this);
++
+   // Check if the ConnectJob is already bound to a Request. If so, result is
+-  // returned to that specific request.
++  // returned to that specific request. Either this or RemoveConnectJob() below
++  // queues `job` for destruction, so it remains usable until this returns.
+   std::optional<Group::BoundRequest> bound_request =
+       group->FindAndRemoveBoundRequestForConnectJob(job);
+   Request* request = nullptr;
+@@ -1377,15 +1436,20 @@
+ 
+     request = bound_request->request.get();
+   } else {
+-    // In this case, RemoveConnectJob(job, _) must be called before exiting this
+-    // method. Otherwise, |job| will be leaked.
+     owned_request = group->PopNextUnboundRequest();
+     request = owned_request.get();
+ 
++    // `job` isn't bound to a request, so remove it from `group`. This only
++    // queues it for destruction, so it can still be used below. This must
++    // happen after popping the request: If the popped request was assigned
++    // `job`, popping it passes `job` on to the next request without a job, or
++    // to the unassigned job list. Removing `job` then won't take a job from a
++    // lower priority request, needlessly changing that job's priority.
++    RemoveConnectJob(job, group);
++
+     if (!request) {
+       if (result == OK)
+         AddIdleSocket(job->PassSocket(), group);
+-      RemoveConnectJob(job, group);
+       if (result != OK) {
+         UpdateExpandabilityAfterRelease();
+       }
+@@ -1412,9 +1476,6 @@
+                                               result);
+   InvokeUserCallbackLater(request->handle(), request->release_callback(),
+                           result, request->socket_tag());
+-  if (!bound_request) {
+-    RemoveConnectJob(job, group);
+-  }
+   // If no socket was handed out, there's a new socket slot available.
+   if (!request->handle()->socket()) {
+     UpdateExpandabilityAfterRelease();
+@@ -1837,7 +1898,11 @@
+   // fails, `this` has been deleted, likely through some reentrancy issue.
+   CHECK(client_socket_pool_->HasGroup(group_id_));
+ 
+-  // Delete active jobs.
++  // Remove active jobs. They're destroyed later, as their destructors may
++  // re-enter the socket pool.
++  for (auto& job : jobs_) {
++    client_socket_pool_->DestroyConnectJobLater(std::move(job));
++  }
+   jobs_.clear();
+   // Stop backup job timer.
+   backup_job_timer_.Stop();
+@@ -1969,6 +2034,7 @@
+       continue;
+     BoundRequest ret = std::move(*bound_pair);
+     bound_requests_.erase(bound_pair);
++    client_socket_pool_->DestroyConnectJobLater(std::move(ret.connect_job));
+     return std::move(ret);
+   }
+   return std::nullopt;
+@@ -1982,6 +2048,8 @@
+     if (bound_pair->request->handle() != client_socket_handle)
+       continue;
+     std::unique_ptr<Request> request = std::move(bound_pair->request);
++    client_socket_pool_->DestroyConnectJobLater(
++        std::move(bound_pair->connect_job));
+     bound_requests_.erase(bound_pair);
+     return request;
+   }
+diff --git a/net/socket/transport_client_socket_pool.h b/net/socket/transport_client_socket_pool.h
+index 28dec21..2e37718 100644
+--- a/net/socket/transport_client_socket_pool.h
++++ b/net/socket/transport_client_socket_pool.h
+@@ -394,6 +394,8 @@
+     // Remove `job` from this group, which must already own `job`. Returns the
+     // removed ConnectJob.
+     std::unique_ptr<ConnectJob> RemoveUnboundJob(ConnectJob* job);
++    // Removes all unbound ConnectJobs, and passes them to the pool's
++    // DestroyConnectJobLater().
+     void RemoveAllUnboundJobs();
+ 
+     bool has_unbound_requests() const { return !unbound_requests_.empty(); }
+@@ -437,13 +439,15 @@
+     const Request* BindRequestToConnectJob(ConnectJob* connect_job);
+ 
+     // Finds the request, if any, bound to `connect_job`, and returns the
+-    // BoundRequest or std::nullopt if there was none.
++    // BoundRequest or std::nullopt if there was none. Passes `connect_job` to
++    // the pool's DestroyConnectJobLater(), so the returned BoundRequest's
++    // `connect_job` is null.
+     std::optional<BoundRequest> FindAndRemoveBoundRequestForConnectJob(
+         ConnectJob* connect_job);
+ 
+     // Finds the bound request, if any, corresponding to `client_socket_handle`
+-    // and returns it. Destroys the ConnectJob bound to the request, if there
+-    // was one.
++    // and returns it. Passes the ConnectJob bound to the request to the pool's
++    // DestroyConnectJobLater().
+     std::unique_ptr<Request> FindAndRemoveBoundRequest(
+         ClientSocketHandle* client_socket_handle);
+ 
+@@ -655,9 +659,22 @@
+   // by `this`.
+   bool FindTopStalledGroup(Group** group, GroupId* group_id);
+ 
+-  // Removes |job| from |group|, which must already own |job|.
++  // Removes |job| from |group|, which must already own |job|, and queues it for
++  // destruction with DestroyConnectJobLater().
+   void RemoveConnectJob(ConnectJob* job, Group* group);
+ 
++  // Destroying a ConnectJob may synchronously re-enter `this`. For example,
++  // destroying a TCP ConnectJob waiting on a DNS-over-HTTPS lookup may cancel
++  // the DoH request, which may be waiting on a socket from `this`.
++  //
++  // To avoid this, ConnectJobs removed from Groups are detached from their
++  // delegate and queued. They're destroyed when the outermost
++  // ScopedDeferConnectJobDestruction goes away, once nothing is iterating over
++  // `group_map_` or holding Group pointers. Public methods and
++  // ConnectJob::Delegate callbacks that may remove ConnectJobs must create one.
++  class ScopedDeferConnectJobDestruction;
++  void DestroyConnectJobLater(std::unique_ptr<ConnectJob> job);
++
+   // Tries to see if we can handle any more requests for |group|.
+   void OnAvailableSocketSlot(const GroupId& group_id, Group* group);
+ 
+@@ -751,7 +768,7 @@
+   // Closes all idle sockets and cancels all unbound ConnectJobs associated with
+   // |it->second|. Also increments the group's generation number, ensuring any
+   // currently existing handed out socket will be silently closed when it is
+-  // returned to the socket pool. Bound ConnectJobs will only be destroyed on
++  // returned to the socket pool. Bound ConnectJobs will only be destroyed
+   // once they complete, as they may be waiting on user input. No request
+   // (including bound ones) will be failed as a result of this call - instead,
+   // new ConnectJobs will be created.
+@@ -815,6 +832,11 @@
+ 
+   std::vector<std::unique_ptr<StreamSocket>> sockets_queued_for_destruction_;
+ 
++  // ConnectJobs waiting to be destroyed. See DestroyConnectJobLater().
++  std::vector<std::unique_ptr<ConnectJob>> connect_jobs_to_destroy_;
++  // Number of live ScopedDeferConnectJobDestructions.
++  size_t defer_connect_job_destruction_depth_ = 0;
++
+ #if DCHECK_IS_ON()
+   // Reentrancy guard for RequestSocketInternal().
+   bool request_in_process_ = false;
+diff --git a/third_party/blink/renderer/core/css/style_image_cache.cc b/third_party/blink/renderer/core/css/style_image_cache.cc
+index 2da05297..b1ea0746 100644
+--- a/third_party/blink/renderer/core/css/style_image_cache.cc
++++ b/third_party/blink/renderer/core/css/style_image_cache.cc
+@@ -68,12 +68,11 @@
+ 
+   const KURL url_without_fragment =
+       MemoryCache::RemoveFragmentIdentifierIfNeeded(params.Url());
+-  auto& image_content =
+-      fetched_image_map_.insert(url_without_fragment.GetString(), nullptr)
+-          .stored_value->value;
+-  if (image_content && !image_content->ErrorOccurred()) {
+-    if (CanReuseImageContent(*image_content, params)) {
+-      return image_content.Get();
++  const auto it = fetched_image_map_.find(url_without_fragment.GetString());
++  if (it != fetched_image_map_.end() && it->value &&
++      !it->value->ErrorOccurred()) {
++    if (CanReuseImageContent(*it->value, params)) {
++      return it->value.Get();
+     }
+     // Defer mismatched requests (e.g. different CORS/credentials mode or
+     // referrer policy) to ResourceFetcher without clobbering the valid entry.
+@@ -86,11 +85,16 @@
+       request.GetCredentialsMode(),
+       request.GetReferrerPolicy(),
+   };
+-  image_content = ImageResourceContent::Fetch(params, fetcher);
++  // Fetch() can synchronously lay out an SVG image, which can resolve style
++  // for this document and insert into fetched_image_map_. Don't hold an
++  // iterator or reference into the map across it.
++  ImageResourceContent* image_content =
++      ImageResourceContent::Fetch(params, fetcher);
++  fetched_image_map_.Set(url_without_fragment.GetString(), image_content);
+   if (image_content) {
+-    cached_fetch_properties_.Set(image_content.Get(), properties);
++    cached_fetch_properties_.Set(image_content, properties);
+   }
+-  return image_content.Get();
++  return image_content;
+ }
+ 
+ void StyleImageCache::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index e3e92b4a..72408736 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -470,6 +470,13 @@
+   Node* unchanged_previous =
+       targets.size() > 0 ? targets[0]->previousSibling() : nullptr;
+   for (const auto& target_node : targets) {
++    // ChildrenChanged() for an earlier target can run script (e.g. when `this`
++    // is a <script> element) that moves a later target elsewhere. Notifying
++    // `this` about a node that is no longer its child would clobber state that
++    // the node's new parent has set up.
++    if (target_node->parentNode() != this) {
++      continue;
++    }
+     ChildrenChanged(ChildrenChange::ForInsertion(
+         *target_node, unchanged_previous, next, ChildrenChangeSource::kAPI));
+     SoftNavigationHeuristics::InsertedNode(target_node,
+diff --git a/third_party/dawn/src/dawn/native/Toggles.cpp b/third_party/dawn/src/dawn/native/Toggles.cpp
+index 2cbf266..b1459bb 100644
+--- a/third_party/dawn/src/dawn/native/Toggles.cpp
++++ b/third_party/dawn/src/dawn/native/Toggles.cpp
+@@ -950,6 +950,11 @@
+       "Allows the GL backend to defer GL commands until Queue::Submit is called. This includes "
+       "backend resource creations which will also be deferred.",
+       "https://crbug.com/dawn/451928481", ToggleStage::Device}},
++    {Toggle::VulkanDisguiseTransposeMatrixMultiply,
++     {"vulkan_disguise_transpose_matrix_multiply",
++      "Disguise matrix multiplications with a transposed matrix operand to work around a "
++      "shader compiler bug in Mesa Vulkan drivers.",
++      "https://crbug.com/591811902", ToggleStage::Device}},
+     {Toggle::DisableTransientAttachment,
+      {"disable_transient_attachment", "Disable TextureUsage TransientAttachment usage.",
+       "https://crbug.com/dawn/462620664", ToggleStage::Device}},
+diff --git a/third_party/dawn/src/dawn/native/Toggles.h b/third_party/dawn/src/dawn/native/Toggles.h
+index 6e97a0b..8a7cddc 100644
+--- a/third_party/dawn/src/dawn/native/Toggles.h
++++ b/third_party/dawn/src/dawn/native/Toggles.h
+@@ -229,6 +229,7 @@
+     IgnoreImportedAHardwareBufferVulkanImageSize,
+     GLAllowContextOnMultiThreads,
+     GLDefer,
++    VulkanDisguiseTransposeMatrixMultiply,
+     DisableTransientAttachment,
+     AutoMapBackendBuffer,
+     PolyfillBoolVecDynamicLoad,
+diff --git a/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 9125393..301c2aa 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -61,7 +61,18 @@
+ 
+ namespace {
+ 
+-gpu_info::DriverVersion DecodeVulkanDriverVersion(uint32_t vendorID, uint32_t versionRaw) {
++gpu_info::DriverVersion DecodeVulkanDriverVersion(const VulkanDeviceInfo& deviceInfo) {
++    const uint32_t vendorID = deviceInfo.properties.vendorID;
++    const uint32_t versionRaw = deviceInfo.properties.driverVersion;
++
++    // Check Mesa first. It can cover many GPUs including the exceptional
++    // cases below.
++    if (deviceInfo.IsMesaDriver()) {
++        return {static_cast<uint16_t>(versionRaw >> 22),
++                static_cast<uint16_t>((versionRaw >> 12) & 0x3FF),
++                static_cast<uint16_t>(versionRaw & 0xFFF)};
++    }
++
+     gpu_info::DriverVersion driverVersion;
+     switch (vendorID) {
+         case gpu_info::kVendorID_Nvidia:
+@@ -179,14 +190,13 @@
+ MaybeError PhysicalDevice::InitializeImpl() {
+     DAWN_TRY_ASSIGN(mDeviceInfo, GatherDeviceInfo(*this));
+ 
+-    mDriverVersion = DecodeVulkanDriverVersion(mDeviceInfo.properties.vendorID,
+-                                               mDeviceInfo.properties.driverVersion);
++    mDriverVersion = DecodeVulkanDriverVersion(mDeviceInfo);
+     const std::string driverVersionStr = mDriverVersion.ToString();
+ 
+     // Disable Vulkan adapter on Windows Intel driver < 30.0.101.2111 due to flaky
+     // issues.
+     const gpu_info::IntelWindowsDriverVersion kDriverVersion({30, 0, 101, 2111});
+-    if (IsWindows() && gpu_info::IsIntel(mDeviceInfo.properties.vendorID) &&
++    if (IsWindows() && !IsMesaDriver() && gpu_info::IsIntel(mDeviceInfo.properties.vendorID) &&
+         gpu_info::IntelWindowsDriverVersion(mDriverVersion) < kDriverVersion) {
+         return DAWN_UNRECOVERABLE_ERROR(
+             "Disable Intel Vulkan adapter on Windows driver version %s. See "
+@@ -1456,6 +1466,12 @@
+     } else {
+         deviceToggles->Default(Toggle::VulkanUseRasterizationOrderAttachmentAccess, true);
+     }
++
++    // Work around a Mesa SPIR-V to NIR bug where it incorrectly lowers some
++    // matrix multiply operations.  TODO(crbug.com/591905810)
++    if (IsMesaDriver() && GetDriverVersion() < gpu_info::DriverVersion({27, 0, 0})) {
++        deviceToggles->Default(Toggle::VulkanDisguiseTransposeMatrixMultiply, true);
++    }
+ }
+ 
+ ResultOrError<Ref<DeviceBase>> PhysicalDevice::CreateDeviceImpl(
+@@ -1575,6 +1591,10 @@
+     return IsAndroidImgTec() && GetDeviceId() == 0x71061212;
+ }
+ 
++bool PhysicalDevice::IsMesaDriver() const {
++    return mDeviceInfo.IsMesaDriver();
++}
++
+ bool PhysicalDevice::IsIntelMesa() const {
+     if (mDeviceInfo.HasExt(DeviceExt::DriverProperties)) {
+         return mDeviceInfo.driverProperties.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA_KHR;
+diff --git a/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.h b/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.h
+index c15360b..bb9f265 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.h
++++ b/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.h
+@@ -76,6 +76,7 @@
+     bool IsWindowsAMD() const;
+ 
+     // Check using VkDriverId, which is available in Vk 1.2 or an extension.
++    bool IsMesaDriver() const;
+     bool IsIntelMesa() const;
+     bool IsAmdMesa() const;
+ 
+diff --git a/third_party/dawn/src/dawn/native/vulkan/ShaderModuleVk.cpp b/third_party/dawn/src/dawn/native/vulkan/ShaderModuleVk.cpp
+index 3fb4b32..a58d316 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/ShaderModuleVk.cpp
++++ b/third_party/dawn/src/dawn/native/vulkan/ShaderModuleVk.cpp
+@@ -368,6 +368,8 @@
+     req.tintOptions.workarounds.polyfill_nested_aggregate_construct =
+         GetDevice()->IsToggleEnabled(Toggle::VulkanPolyfillNestedAggregateConstruct);
+     req.tintOptions.workarounds.polyfill_pow = GetDevice()->IsToggleEnabled(Toggle::PolyfillPow);
++    req.tintOptions.workarounds.disguise_transpose_matrix_multiply =
++        GetDevice()->IsToggleEnabled(Toggle::VulkanDisguiseTransposeMatrixMultiply);
+ 
+     // Pass matrices to user functions by pointer on Qualcomm devices to workaround a known bug.
+     // See crbug.com/tint/2045.
+diff --git a/third_party/dawn/src/dawn/native/vulkan/VulkanInfo.cpp b/third_party/dawn/src/dawn/native/vulkan/VulkanInfo.cpp
+index 82b6b9a..777ff29 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/VulkanInfo.cpp
++++ b/third_party/dawn/src/dawn/native/vulkan/VulkanInfo.cpp
+@@ -29,9 +29,11 @@
+ 
+ #include <cstring>
+ #include <string>
++#include <tuple>
+ #include <utility>
+ 
+ #include "absl/container/flat_hash_map.h"
++#include "src/dawn/common/GPUInfo.h"
+ #include "src/dawn/native/vulkan/BackendVk.h"
+ #include "src/dawn/native/vulkan/PhysicalDeviceVk.h"
+ #include "src/dawn/native/vulkan/UtilsVulkan.h"
+@@ -78,6 +80,59 @@
+     return extensions[ext];
+ }
+ 
++bool VulkanDeviceInfo::IsMesaDriver() const {
++    if (HasExt(DeviceExt::DriverProperties)) {
++        switch (driverProperties.driverID) {
++            case VK_DRIVER_ID_MESA_RADV:
++            case VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA:
++            case VK_DRIVER_ID_MESA_LLVMPIPE:
++            case VK_DRIVER_ID_MESA_TURNIP:
++            case VK_DRIVER_ID_MESA_V3DV:
++            case VK_DRIVER_ID_MESA_PANVK:
++            case VK_DRIVER_ID_MESA_VENUS:
++            case VK_DRIVER_ID_MESA_DOZEN:
++            case VK_DRIVER_ID_MESA_NVK:
++            case VK_DRIVER_ID_IMAGINATION_OPEN_SOURCE_MESA:
++            case VK_DRIVER_ID_MESA_HONEYKRISP:
++            case VK_DRIVER_ID_MESA_KOSMICKRISP:
++            case VK_DRIVER_ID_MESA_GFXSTREAM:
++                return true;
++
++            // Exhaustively cover all other driver IDs.
++            // This may need to be updated when vulkan/vulkan_core.h
++            // is updated.
++            // MAX_ENUM is not a driver, but must be covered.
++            case VK_DRIVER_ID_MAX_ENUM:
++            case VK_DRIVER_ID_AMD_PROPRIETARY:
++            case VK_DRIVER_ID_AMD_OPEN_SOURCE:
++            case VK_DRIVER_ID_NVIDIA_PROPRIETARY:
++            case VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS:
++            case VK_DRIVER_ID_IMAGINATION_PROPRIETARY:
++            case VK_DRIVER_ID_QUALCOMM_PROPRIETARY:
++            case VK_DRIVER_ID_ARM_PROPRIETARY:
++            case VK_DRIVER_ID_GOOGLE_SWIFTSHADER:
++            case VK_DRIVER_ID_GGP_PROPRIETARY:
++            case VK_DRIVER_ID_BROADCOM_PROPRIETARY:
++            case VK_DRIVER_ID_MOLTENVK:
++            case VK_DRIVER_ID_COREAVI_PROPRIETARY:
++            case VK_DRIVER_ID_JUICE_PROPRIETARY:
++            case VK_DRIVER_ID_VERISILICON_PROPRIETARY:
++            case VK_DRIVER_ID_SAMSUNG_PROPRIETARY:
++            case VK_DRIVER_ID_VULKAN_SC_EMULATION_ON_VULKAN:
++            case VK_DRIVER_ID_APE_SOFT:
++            case VK_DRIVER_ID_RESERVED_31:
++            case VK_DRIVER_ID_APEX:
++            case VK_DRIVER_ID_NIKKI:
++            case VK_DRIVER_ID_MOMOTEN:
++            case VK_DRIVER_ID_AURORA_BOREALIS:
++                return false;
++        }
++    }
++    // gpu_info::IsMesa returns true for Mesa software
++    // implementation, i.e. lavapipe.
++    return gpu_info::IsMesa(properties.vendorID);
++}
++
+ ResultOrError<VulkanGlobalInfo> GatherGlobalInfo(const VulkanFunctions& vkFunctions) {
+     VulkanGlobalInfo info = {};
+     // Gather info on available API version
+diff --git a/third_party/dawn/src/dawn/native/vulkan/VulkanInfo.h b/third_party/dawn/src/dawn/native/vulkan/VulkanInfo.h
+index 473ebac..2290bae 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/VulkanInfo.h
++++ b/third_party/dawn/src/dawn/native/vulkan/VulkanInfo.h
+@@ -28,6 +28,7 @@
+ #ifndef SRC_DAWN_NATIVE_VULKAN_VULKANINFO_H_
+ #define SRC_DAWN_NATIVE_VULKAN_VULKANINFO_H_
+ 
++#include <cstdint>
+ #include <vector>
+ 
+ #include "src/dawn/common/ityp_array.h"
+@@ -116,6 +117,10 @@
+ 
+     std::vector<VkLayerProperties> layers;
+     // TODO(cwallez@chromium.org): layer instance extensions
++
++    // Checks using VkDriverId (or Mesa's software vendor ID when driver properties are
++    // unavailable) whether this device uses a Mesa driver.
++    bool IsMesaDriver() const;
+ };
+ 
+ struct VulkanSurfaceInfo {
+diff --git a/third_party/dawn/src/dawn/tests/BUILD.gn b/third_party/dawn/src/dawn/tests/BUILD.gn
+index a6edebf..21a720a 100644
+--- a/third_party/dawn/src/dawn/tests/BUILD.gn
++++ b/third_party/dawn/src/dawn/tests/BUILD.gn
+@@ -456,6 +456,7 @@
+     sources += [
+       "unittests/validation/YCbCrValidationTests.cpp",
+       "unittests/vulkan/MemoryTypeSelectorTests.cpp",
++      "unittests/vulkan/VulkanInfoTests.cpp",
+     ]
+ 
+     if (is_chromeos || is_linux) {
+@@ -711,6 +712,7 @@
+     "end2end/ShaderBuiltinPartialConstArgsErrorTests.cpp",
+     "end2end/ShaderF16Tests.cpp",
+     "end2end/ShaderIOPolyfillTests.cpp",
++    "end2end/ShaderMatrixLowering.cpp",
+     "end2end/ShaderModuleCachingTests.cpp",
+     "end2end/ShaderPrintTests.cpp",
+     "end2end/ShaderTests.cpp",
+diff --git a/third_party/dawn/src/tint/cmd/tint/main.cc b/third_party/dawn/src/tint/cmd/tint/main.cc
+index b273d2c..a9b133e 100644
+--- a/third_party/dawn/src/tint/cmd/tint/main.cc
++++ b/third_party/dawn/src/tint/cmd/tint/main.cc
+@@ -172,6 +172,7 @@
+ #if TINT_BUILD_SPV_WRITER
+     bool use_storage_input_output_16 = true;
+     bool polyfill_nested_aggregate_construct = false;
++    bool disguise_transpose_matrix_multiply = false;
+     tint::spirv::writer::SpvVersion spirv_version = tint::spirv::writer::SpvVersion::kSpv13;
+ 
+     std::unordered_set<tint::BindingPoint> ycbcr_bindings;
+@@ -498,6 +499,13 @@
+     TINT_DEFER(opts->polyfill_nested_aggregate_construct =
+                    *polyfill_nested_aggregate_construct.value);
+ 
++    auto& disguise_transpose_matrix_multiply = options.Add<BoolOption>(
++        "disguise-transpose-matrix-multiply",
++        "Disguise non-square matrix multiplications with a transposed matrix operand (SPIR-V only)",
++        Default{false});
++    TINT_DEFER(opts->disguise_transpose_matrix_multiply =
++                   *disguise_transpose_matrix_multiply.value);
++
+     tint::Vector<EnumName<tint::spirv::writer::SpvVersion>, 2> version_enum_names{
+         EnumName(tint::spirv::writer::SpvVersion::kSpv13, "1.3"),
+         EnumName(tint::spirv::writer::SpvVersion::kSpv14, "1.4"),
+@@ -1148,6 +1156,8 @@
+     gen_options.workarounds.polyfill_nested_aggregate_construct =
+         options.polyfill_nested_aggregate_construct;
+     gen_options.workarounds.polyfill_pow = options.polyfill_pow;
++    gen_options.workarounds.disguise_transpose_matrix_multiply =
++        options.disguise_transpose_matrix_multiply;
+ 
+     auto entry_point = inspector.GetEntryPoint(options.ep_name);
+ 
+diff --git a/third_party/dawn/src/tint/lang/spirv/writer/common/options.h b/third_party/dawn/src/tint/lang/spirv/writer/common/options.h
+index 30f9521..4f40942 100644
+--- a/third_party/dawn/src/tint/lang/spirv/writer/common/options.h
++++ b/third_party/dawn/src/tint/lang/spirv/writer/common/options.h
+@@ -171,6 +171,10 @@
+         /// Works around a shader compiler bug in Qualcomm's proprietary Adreno driver.
+         bool polyfill_pow = false;
+ 
++        /// Set to `true` to disguise matrix multiplications with a transposed matrix operand.
++        /// Works around a shader compiler bug in Mesa Vulkan drivers.
++        bool disguise_transpose_matrix_multiply = false;
++
+         TINT_REFLECT(Workarounds,
+                      polyfill_case_switch,
+                      scalarize_max_min_clamp,
+@@ -193,7 +197,8 @@
+                      polyfill_bool_vec_dynamic_store,
+                      guard_sample_rate_fragment_shaders,
+                      polyfill_nested_aggregate_construct,
+-                     polyfill_pow);
++                     polyfill_pow,
++                     disguise_transpose_matrix_multiply);
+     };
+ 
+     /// Any options which are controlled by the presence/absence of a vulkan extension.
+diff --git a/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.bazel b/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.bazel
+index 857a256..a19b468 100644
+--- a/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.bazel
++++ b/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.bazel
+@@ -45,6 +45,7 @@
+   srcs = [
+     "builtin_polyfill.cc",
+     "case_switch_to_if_else.cc",
++    "disguise_transpose_matrix_multiply.cc",
+     "expand_implicit_splats.cc",
+     "fork_explicit_layout_types.cc",
+     "handle_matrix_arithmetic.cc",
+@@ -63,6 +64,7 @@
+   hdrs = [
+     "builtin_polyfill.h",
+     "case_switch_to_if_else.h",
++    "disguise_transpose_matrix_multiply.h",
+     "expand_implicit_splats.h",
+     "fork_explicit_layout_types.h",
+     "handle_matrix_arithmetic.h",
+@@ -115,6 +117,7 @@
+   srcs = [
+     "builtin_polyfill_test.cc",
+     "case_switch_to_if_else_test.cc",
++    "disguise_transpose_matrix_multiply_test.cc",
+     "expand_implicit_splats_test.cc",
+     "fork_explicit_layout_types_test.cc",
+     "handle_matrix_arithmetic_test.cc",
+diff --git a/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.cmake b/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.cmake
+index 4073433..f42dd8a 100644
+--- a/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.cmake
++++ b/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.cmake
+@@ -45,6 +45,8 @@
+   lang/spirv/writer/raise/builtin_polyfill.h
+   lang/spirv/writer/raise/case_switch_to_if_else.cc
+   lang/spirv/writer/raise/case_switch_to_if_else.h
++  lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc
++  lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h
+   lang/spirv/writer/raise/expand_implicit_splats.cc
+   lang/spirv/writer/raise/expand_implicit_splats.h
+   lang/spirv/writer/raise/fork_explicit_layout_types.cc
+@@ -117,6 +119,7 @@
+ tint_add_target(tint_lang_spirv_writer_raise_test test
+   lang/spirv/writer/raise/builtin_polyfill_test.cc
+   lang/spirv/writer/raise/case_switch_to_if_else_test.cc
++  lang/spirv/writer/raise/disguise_transpose_matrix_multiply_test.cc
+   lang/spirv/writer/raise/expand_implicit_splats_test.cc
+   lang/spirv/writer/raise/fork_explicit_layout_types_test.cc
+   lang/spirv/writer/raise/handle_matrix_arithmetic_test.cc
+diff --git a/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.gn b/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.gn
+index aac125a..e389d06 100644
+--- a/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.gn
++++ b/third_party/dawn/src/tint/lang/spirv/writer/raise/BUILD.gn
+@@ -49,6 +49,8 @@
+       "builtin_polyfill.h",
+       "case_switch_to_if_else.cc",
+       "case_switch_to_if_else.h",
++      "disguise_transpose_matrix_multiply.cc",
++      "disguise_transpose_matrix_multiply.h",
+       "expand_implicit_splats.cc",
+       "expand_implicit_splats.h",
+       "fork_explicit_layout_types.cc",
+@@ -114,6 +116,7 @@
+       sources = [
+         "builtin_polyfill_test.cc",
+         "case_switch_to_if_else_test.cc",
++        "disguise_transpose_matrix_multiply_test.cc",
+         "expand_implicit_splats_test.cc",
+         "fork_explicit_layout_types_test.cc",
+         "handle_matrix_arithmetic_test.cc",
+diff --git a/third_party/dawn/src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc b/third_party/dawn/src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc
+new file mode 100644
+index 0000000..1711f71
+--- /dev/null
++++ b/third_party/dawn/src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc
+@@ -0,0 +1,113 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#include "src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h"
++
++#include <utility>
++
++#include "src/tint/lang/core/fluent_types.h"
++#include "src/tint/lang/core/ir/builder.h"
++#include "src/tint/lang/core/ir/core_binary.h"
++#include "src/tint/lang/core/ir/module.h"
++#include "src/tint/lang/core/ir/validator/validate.h"
++#include "src/tint/lang/core/type/matrix.h"
++#include "src/tint/utils/containers/vector.h"
++
++using namespace tint::core::fluent_types;  // NOLINT
++
++namespace tint::spirv::writer::raise {
++
++namespace {
++
++/// PIMPL state for the transform.
++struct State {
++    /// The IR module.
++    core::ir::Module& ir;
++
++    /// The IR builder.
++    core::ir::Builder b{ir};
++
++    /// Process the module.
++    void Process() {
++        Vector<core::ir::CoreBinary*, 8> worklist;
++        for (auto* inst : ir.Instructions()) {
++            auto* binary_op = inst->As<core::ir::CoreBinary>();
++            if (binary_op && ShouldRewrite(binary_op)) {
++                worklist.Push(binary_op);
++            }
++        }
++
++        for (auto* binary_op : worklist) {
++            Rewrite(binary_op);
++        }
++    }
++
++    /// @returns true if @p binary_op is a matrix-by-matrix multiply where at least one matrix
++    /// operand is non-square.
++    bool ShouldRewrite(core::ir::CoreBinary* binary_op) {
++        if (binary_op->Op() != core::BinaryOp::kMultiply) {
++            return false;
++        }
++
++        auto* lhs_mat = binary_op->LHS()->Type()->As<core::type::Matrix>();
++        auto* rhs_mat = binary_op->RHS()->Type()->As<core::type::Matrix>();
++        if (!lhs_mat || !rhs_mat) {
++            return false;
++        }
++
++        const bool lhs_is_square = lhs_mat->Columns() == lhs_mat->Rows();
++        const bool rhs_is_square = rhs_mat->Columns() == rhs_mat->Rows();
++        return !lhs_is_square || !rhs_is_square;
++    }
++
++    /// Reconstructs the first matrix operand of @p binary_op from its column vectors.
++    void Rewrite(core::ir::CoreBinary* binary_op) {
++        auto* lhs = binary_op->LHS();
++        auto* lhs_mat = lhs->Type()->As<core::type::Matrix>();
++
++        b.InsertBefore(binary_op, [&] {
++            Vector<core::ir::Value*, 4> cols;
++            for (uint32_t col = 0; col < lhs_mat->Columns(); col++) {
++                cols.Push(b.Access(lhs_mat->ColumnType(), lhs, u32(col)));
++            }
++            auto* reconstructed = b.Construct(lhs_mat, std::move(cols));
++            binary_op->SetOperand(core::ir::Binary::kLhsOperandOffset, reconstructed);
++        });
++    }
++};
++
++}  // namespace
++
++Result<SuccessType> DisguiseTransposeMatrixMultiply(core::ir::Module& ir) {
++    AssertValid(ir, "before spirv.DisguiseTransposeMatrixMultiply");
++
++    State{ir}.Process();
++
++    return Success;
++}
++
++}  // namespace tint::spirv::writer::raise
+diff --git a/third_party/dawn/src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h b/third_party/dawn/src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h
+new file mode 100644
+index 0000000..10bfdd5
+--- /dev/null
++++ b/third_party/dawn/src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h
+@@ -0,0 +1,50 @@
++// Copyright 2026 The Dawn & Tint Authors
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++#ifndef SRC_TINT_LANG_SPIRV_WRITER_RAISE_DISGUISE_TRANSPOSE_MATRIX_MULTIPLY_H_
++#define SRC_TINT_LANG_SPIRV_WRITER_RAISE_DISGUISE_TRANSPOSE_MATRIX_MULTIPLY_H_
++
++#include "src/tint/utils/result.h"
++
++// Forward declarations.
++namespace tint::core::ir {
++class Module;
++}
++
++namespace tint::spirv::writer::raise {
++
++/// DisguiseTransposeMatrixMultiply reconstructs the first matrix operand of a matrix-by-matrix
++/// multiplication from its column vectors whenever at least one of the matrix operands is
++/// non-square. This defeats a buggy optimization in Mesa's SPIR-V to NIR lowering when multiplying
++/// transposed matrices involving non-square dimensions.
++/// @param ir the module to transform
++/// @returns success or failure
++Result<SuccessType> DisguiseTransposeMatrixMultiply(core::ir::Module& ir);
++
++}  // namespace tint::spirv::writer::raise
++
++#endif  // SRC_TINT_LANG_SPIRV_WRITER_RAISE_DISGUISE_TRANSPOSE_MATRIX_MULTIPLY_H_
+diff --git a/third_party/dawn/src/tint/lang/spirv/writer/raise/raise.cc b/third_party/dawn/src/tint/lang/spirv/writer/raise/raise.cc
+index af6e4cd..f70e650 100644
+--- a/third_party/dawn/src/tint/lang/spirv/writer/raise/raise.cc
++++ b/third_party/dawn/src/tint/lang/spirv/writer/raise/raise.cc
+@@ -58,6 +58,7 @@
+ #include "src/tint/lang/spirv/writer/common/option_helpers.h"
+ #include "src/tint/lang/spirv/writer/raise/builtin_polyfill.h"
+ #include "src/tint/lang/spirv/writer/raise/case_switch_to_if_else.h"
++#include "src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h"
+ #include "src/tint/lang/spirv/writer/raise/expand_implicit_splats.h"
+ #include "src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h"
+ #include "src/tint/lang/spirv/writer/raise/handle_matrix_arithmetic.h"
+@@ -264,6 +265,10 @@
+ 
+     TINT_CHECK_RESULT(raise::UnaryPolyfill(module, unary_polyfill_cfg));
+ 
++    if (options.workarounds.disguise_transpose_matrix_multiply) {
++        TINT_CHECK_RESULT(raise::DisguiseTransposeMatrixMultiply(module));
++    }
++
+     // kAllowAnyInputAttachmentIndexType required after ExpandImplicitSplats
+     TINT_CHECK_RESULT(raise::HandleMatrixArithmetic(module));
+     TINT_CHECK_RESULT(raise::MergeReturn(module));
+diff --git a/third_party/dawn/src/tint/lang/spirv/writer/writer_fuzz.cc b/third_party/dawn/src/tint/lang/spirv/writer/writer_fuzz.cc
+index 7c13cfb..3baf0f7 100644
+--- a/third_party/dawn/src/tint/lang/spirv/writer/writer_fuzz.cc
++++ b/third_party/dawn/src/tint/lang/spirv/writer/writer_fuzz.cc
+@@ -95,6 +95,7 @@
+     bool polyfill_bool_vec_dynamic_load;
+     bool polyfill_nested_aggregate_construct;
+     bool polyfill_pow;
++    bool disguise_transpose_matrix_multiply;
+ 
+     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
+     TINT_REFLECT(FuzzedOptions,
+@@ -139,7 +140,8 @@
+                  guard_sample_rate_fragment_shaders,
+                  polyfill_bool_vec_dynamic_load,
+                  polyfill_nested_aggregate_construct,
+-                 polyfill_pow);
++                 polyfill_pow,
++                 disguise_transpose_matrix_multiply);
+     TINT_REFLECT_HASH_CODE(FuzzedOptions);
+ };
+ 
+@@ -421,6 +423,8 @@
+     options.workarounds.polyfill_nested_aggregate_construct =
+         fuzzed_options.polyfill_nested_aggregate_construct;
+     options.workarounds.polyfill_pow = fuzzed_options.polyfill_pow;
++    options.workarounds.disguise_transpose_matrix_multiply =
++        fuzzed_options.disguise_transpose_matrix_multiply;
+     options.multisampled_framebuffer_fetch = fuzzed_options.multisampled_framebuffer_fetch;
+ 
+     TINT_CHECK_RESULT_UNWRAP(output, Generate(module, options));
