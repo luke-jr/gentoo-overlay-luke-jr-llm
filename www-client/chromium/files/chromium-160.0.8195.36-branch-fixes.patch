@@ -1,0 +1,1569 @@
+Chromium 160.0.8195.36 + the later changes of its release branch, up to
+08dae8e05a946f52bebb7e79f5798167281adbfe (refs/branch-heads/8195@{#1031}), for the
+160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
+8195@{#1028}.
+
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..08dae8e05a94 (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.36
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 160.0.8195.36 tag are not tags yet),
+the DEPS files and the stamp files stay at 160.0.8195.36.
+
+Commits contributing to it (oldest first):
+  1050f5500293 [M160] [Downloads] Harden DownloadRequestLimiter lifecycle (8195@{#990})
+  5f71f234f5a2 [M160] Avoid anchoring caret positions on PseudoElements (8195@{#1001})
+  4cdc6cb76f48 [M160] Avoid CreateTexture2D with initial data on Intel (8195@{#1003})
+  9f55a904bf08 [M160] Revert CHECK to DCHECK in SessionDataDeleter::DeleteSessionOnlyData (8195@{#1007})
+  beab5cbd0fa3 [M160] Pause occlusion tracking during PopupBaseView::DoHide() (8195@{#1016})
+  9edfe74fcd5c [M160] Disallow skipping style recalc when counters change (8195@{#1018})
+  85d721df2216 [M160] SpeculationRules: Defer forced candidate updates when style stays dirty (8195@{#1020})
+  4a8f6f4821ed [M160] SpeculationRules: Skip post-force-update walk if style stays dirty (8195@{#1021})
+  b8d1471ee8bf [M160] Fix RenderFrameHost use-after-free in PermissionContextBase (8195@{#1023})
+  58a5d6221ba3 [M160] Fix use-after-free in PermissionServiceImpl::RevokePermission (8195@{#1024})
+  b409b62619a4 [M160] [gpu] DwC on missing GLES2_WRITE and disallow SharedImage in PLS (8195@{#1028})
+
+Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
+version at 08dae8e05a94.
+
+Apply with git apply.
+
+diff --git a/chrome/browser/download/BUILD.gn b/chrome/browser/download/BUILD.gn
+index ac7f9d9b..5a353a9e 100644
+--- a/chrome/browser/download/BUILD.gn
++++ b/chrome/browser/download/BUILD.gn
+@@ -516,6 +516,7 @@
+     "//components/sync_preferences",
+     "//content/public/browser",
+     "//content/test:test_support",
++    "//net",
+     "//testing/gmock",
+     "//testing/gtest",
+     "//ui/shell_dialogs",
+diff --git a/chrome/browser/download/download_request_limiter.cc b/chrome/browser/download/download_request_limiter.cc
+index 9798838..35240e06 100644
+--- a/chrome/browser/download/download_request_limiter.cc
++++ b/chrome/browser/download/download_request_limiter.cc
+@@ -8,8 +8,10 @@
+ #include <memory>
+ #include <utility>
+ 
++#include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/memory/scoped_refptr.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/content_settings/chrome_content_settings_utils.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+@@ -265,27 +267,44 @@
+       setting, constraints);
+ }
+ 
++void DownloadRequestLimiter::TabDownloadState::CompletePromptDecision(
++    const url::Origin& request_origin,
++    bool allow) {
++  // Copy `request_origin` before `SetContentSetting()` because synchronous
++  // observer notifications may destroy the caller (e.g.
++  // `DownloadPermissionRequest`) while `this` survives.
++  const url::Origin origin = request_origin;
++  base::WeakPtr<TabDownloadState> weak_this = GetWeakPtr();
++  bool throttled = NotifyCallbacks(origin, allow);
++  SetContentSetting(allow ? CONTENT_SETTING_ALLOW : CONTENT_SETTING_BLOCK,
++                    origin);
++  // Updating content settings synchronously notifies observers, which may
++  // remove and destroy `this`.
++  if (!weak_this) {
++    return;
++  }
++  const DownloadStatus unthrottled_status =
++      allow ? ALLOW_ALL_DOWNLOADS : DOWNLOADS_NOT_ALLOWED;
++  SetDownloadStatusAndNotify(
++      origin, throttled ? PROMPT_BEFORE_DOWNLOAD : unthrottled_status);
++}
++
+ void DownloadRequestLimiter::TabDownloadState::Cancel(
+     const url::Origin& request_origin) {
+-  SetContentSetting(CONTENT_SETTING_BLOCK, request_origin);
+-  bool throttled = NotifyCallbacks(request_origin, false);
+-  SetDownloadStatusAndNotify(request_origin, throttled ? PROMPT_BEFORE_DOWNLOAD
+-                                                       : DOWNLOADS_NOT_ALLOWED);
++  CompletePromptDecision(request_origin, /*allow=*/false);
+ }
+ 
+ void DownloadRequestLimiter::TabDownloadState::CancelOnce(
+     const url::Origin& request_origin) {
+-  bool throttled = NotifyCallbacks(request_origin, false);
+-  SetDownloadStatusAndNotify(request_origin, throttled ? PROMPT_BEFORE_DOWNLOAD
+-                                                       : DOWNLOADS_NOT_ALLOWED);
++  const url::Origin origin = request_origin;
++  bool throttled = NotifyCallbacks(origin, false);
++  SetDownloadStatusAndNotify(
++      origin, throttled ? PROMPT_BEFORE_DOWNLOAD : DOWNLOADS_NOT_ALLOWED);
+ }
+ 
+ void DownloadRequestLimiter::TabDownloadState::Accept(
+     const url::Origin& request_origin) {
+-  SetContentSetting(CONTENT_SETTING_ALLOW, request_origin);
+-  bool throttled = NotifyCallbacks(request_origin, true);
+-  SetDownloadStatusAndNotify(
+-      request_origin, throttled ? PROMPT_BEFORE_DOWNLOAD : ALLOW_ALL_DOWNLOADS);
++  CompletePromptDecision(request_origin, /*allow=*/true);
+ }
+ 
+ DownloadRequestLimiter::DownloadStatus
+@@ -338,6 +357,7 @@
+   download_count_ = 0;
+ 
+   if (download_status_map_.empty()) {
++    NotifyCallbacks(origin_, false);
+     host_->Remove(this, web_contents());
+     // WARNING: We've been deleted.
+   }
+@@ -471,6 +491,13 @@
+     return;
+   }
+ 
++  if (host_ && host_->on_location_bar_ui_update_callback_for_testing_) {
++    base::RepeatingClosure callback =
++        host_->on_location_bar_ui_update_callback_for_testing_;
++    callback.Run();
++    return;
++  }
++
+   content_settings::UpdateLocationBarUiForWebContents(web_contents());
+ }
+ 
+@@ -529,7 +556,7 @@
+   if (i == state_map_.end()) {
+     return nullptr;
+   }
+-  return i->second;
++  return i->second.get();
+ }
+ 
+ DownloadRequestLimiter::TabDownloadState*
+@@ -540,8 +567,9 @@
+     return state;
+   }
+ 
+-  state = new TabDownloadState(this, web_contents);
+-  state_map_[web_contents] = state;
++  auto owned_state = std::make_unique<TabDownloadState>(this, web_contents);
++  state = owned_state.get();
++  state_map_.emplace(web_contents, std::move(owned_state));
+   return state;
+ }
+ 
+@@ -626,6 +654,10 @@
+     Callback callback) {
+   CHECK(originating_contents, base::NotFatalUntil::M161);
+ 
++  // Keep `this` alive across synchronous callbacks and UI notifications below
++  // so `on_can_download_decided_callback_` remains valid.
++  scoped_refptr<DownloadRequestLimiter> self(this);
++
+   // Always allow download resulted from a cross-origin redirect from a previous
+   // download attempt, and there's no need to update any state.
+   if (from_download_cross_origin_redirect) {
+@@ -635,7 +667,8 @@
+     return;
+   }
+ 
+-  TabDownloadState* state = GetOrCreateDownloadState(originating_contents);
++  base::WeakPtr<TabDownloadState> state =
++      GetOrCreateDownloadState(originating_contents)->GetWeakPtr();
+   state->set_download_seen();
+   bool ret = true;
+ 
+@@ -673,21 +706,24 @@
+   // to hide the indicator until a download is triggered, even if we know
+   // downloads are blocked. This mirrors the behaviour of other omnibox
+   // decorations like geolocation.
++  // Note: Update `state` before calling SetDownloadStatusAndNotify(),
++  // PromptUserForDownload(), or `callback`, as those may synchronously trigger
++  // observers or navigations that remove and destroy `state`.
+   switch (status) {
+-    case ALLOW_ALL_DOWNLOADS:
+-      if (state->download_count() &&
+-          !(state->download_count() %
+-            DownloadRequestLimiter::kMaxDownloadsAtOnce)) {
+-        state->SetDownloadStatusAndNotify(origin, PROMPT_BEFORE_DOWNLOAD);
+-      } else {
+-        state->SetDownloadStatusAndNotify(origin, ALLOW_ALL_DOWNLOADS);
+-      }
+-      std::move(callback).Run(true);
++    case ALLOW_ALL_DOWNLOADS: {
++      const DownloadStatus next_status =
++          (state->download_count() &&
++           !(state->download_count() %
++             DownloadRequestLimiter::kMaxDownloadsAtOnce))
++              ? PROMPT_BEFORE_DOWNLOAD
++              : ALLOW_ALL_DOWNLOADS;
+       state->increment_download_count();
++      state->SetDownloadStatusAndNotify(origin, next_status);
++      std::move(callback).Run(true);
+       break;
++    }
+ 
+     case ALLOW_ONE_DOWNLOAD:
+-      state->SetDownloadStatusAndNotify(origin, PROMPT_BEFORE_DOWNLOAD);
+       // If one download is seen for this WebContent, ALLOW_ONE_DOWNLOAD is the
+       // same as PROMPT_BEFORE_DOWNLOAD unless all downloads are allowed for the
+       // origin. This is to avoid a page using different origins to initiate
+@@ -699,12 +735,20 @@
+           state->SetDownloadStatusAndNotify(origin, DOWNLOADS_NOT_ALLOWED);
+           std::move(callback).Run(false);
+         } else {
+-          state->PromptUserForDownload(std::move(callback), origin);
+           state->increment_download_count();
++          state->SetDownloadStatusAndNotify(origin, PROMPT_BEFORE_DOWNLOAD);
++          // Re-entrant UI updates during SetDownloadStatusAndNotify() may
++          // remove and destroy `state`.
++          if (state) {
++            state->PromptUserForDownload(std::move(callback), origin);
++          } else {
++            std::move(callback).Run(false);
++          }
+         }
+       } else {
+-        std::move(callback).Run(true);
+         state->increment_download_count();
++        state->SetDownloadStatusAndNotify(origin, PROMPT_BEFORE_DOWNLOAD);
++        std::move(callback).Run(true);
+       }
+       break;
+ 
+@@ -717,9 +761,9 @@
+     case PROMPT_BEFORE_DOWNLOAD: {
+       switch (setting) {
+         case CONTENT_SETTING_ALLOW: {
++          state->increment_download_count();
+           state->SetDownloadStatusAndNotify(origin, ALLOW_ALL_DOWNLOADS);
+           std::move(callback).Run(true);
+-          state->increment_download_count();
+           break;
+         }
+         case CONTENT_SETTING_BLOCK: {
+@@ -730,8 +774,8 @@
+         }
+         case CONTENT_SETTING_DEFAULT:
+         case CONTENT_SETTING_ASK:
+-          state->PromptUserForDownload(std::move(callback), origin);
+           state->increment_download_count();
++          state->PromptUserForDownload(std::move(callback), origin);
+           ret = false;
+           break;
+         case CONTENT_SETTING_SESSION_ONLY:
+@@ -752,9 +796,17 @@
+ 
+ void DownloadRequestLimiter::Remove(TabDownloadState* state,
+                                     content::WebContents* contents) {
+-  CHECK(state_map_.contains(contents), base::NotFatalUntil::M161);
+-  state_map_.erase(contents);
+-  delete state;
++  auto it = state_map_.find(contents);
++  CHECK(it != state_map_.end(), base::NotFatalUntil::M161);
++  if (it == state_map_.end()) {
++    return;
++  }
++  CHECK_EQ(it->second.get(), state, base::NotFatalUntil::M161);
++  // Transfer ownership out of `state_map_` and erase the entry before
++  // destroying `state` so re-entrant lookups during destruction cannot observe
++  // an entry being removed.
++  std::unique_ptr<TabDownloadState> owned_state = std::move(it->second);
++  state_map_.erase(it);
+ }
+ 
+ void DownloadRequestLimiter::SetOnCanDownloadDecidedCallbackForTesting(
+diff --git a/chrome/browser/download/download_request_limiter.h b/chrome/browser/download/download_request_limiter.h
+index 9befc4c..5dba7c6 100644
+--- a/chrome/browser/download/download_request_limiter.h
++++ b/chrome/browser/download/download_request_limiter.h
+@@ -8,6 +8,7 @@
+ #include <stddef.h>
+ 
+ #include <map>
++#include <memory>
+ #include <set>
+ #include <string>
+ #include <utility>
+@@ -157,6 +158,14 @@
+     TabDownloadState();
+ 
+    private:
++    friend class DownloadRequestLimiter;
++
++    // Returns a weak pointer tracking the lifetime of this TabDownloadState
++    // (distinct from prompt-tracking weak pointers in `factory_`).
++    base::WeakPtr<TabDownloadState> GetWeakPtr() {
++      return weak_ptr_factory_.GetWeakPtr();
++    }
++
+     // Are we showing a prompt to the user?  Determined by whether
+     // we have an outstanding weak pointer--weak pointers are only
+     // given to the info bar delegate or permission bubble request.
+@@ -176,6 +185,11 @@
+     void SetContentSetting(ContentSetting setting,
+                            const url::Origin& request_origin);
+ 
++    // Completes a prompt decision (`allow` or block) for `request_origin`,
++    // keeping callback, content setting, and status notification ordering
++    // safe across synchronous re-entrancy.
++    void CompletePromptDecision(const url::Origin& request_origin, bool allow);
++
+     // Notifies the callbacks as to whether the download is allowed or not.
+     // Only callbacks queued for `request_origin` are eligible to be allowed;
+     // callbacks queued for any other origin are always notified with false.
+@@ -231,6 +245,13 @@
+     // becomes moot.
+     base::WeakPtrFactory<DownloadRequestLimiter::TabDownloadState> factory_{
+         this};
++
++    // Weak pointer factory for tracking the lifetime of this TabDownloadState
++    // across synchronous re-entrant calls. Kept separate from `factory_`
++    // because `is_showing_prompt()` relies on `factory_.HasWeakPtrs()`.
++    // Must remain the last member so weak pointers are invalidated first on
++    // destruction.
++    base::WeakPtrFactory<TabDownloadState> weak_ptr_factory_{this};
+   };
+ 
+   DownloadRequestLimiter();
+@@ -341,15 +362,23 @@
+   void SetOnCanDownloadDecidedCallbackForTesting(
+       CanDownloadDecidedCallback callback);
+ 
++  // Sets a callback invoked when the location bar UI is notified for a tab.
++  void SetOnLocationBarUiUpdateCallbackForTesting(
++      base::RepeatingClosure callback) {
++    on_location_bar_ui_update_callback_for_testing_ = std::move(callback);
++  }
++
+   // TODO(bauerb): Change this to use WebContentsUserData.
+   // Maps from tab to download state. The download state for a tab only exists
+   // if the state is other than ALLOW_ONE_DOWNLOAD. Similarly once the state
+   // transitions from anything but ALLOW_ONE_DOWNLOAD back to ALLOW_ONE_DOWNLOAD
+   // the TabDownloadState is removed and deleted (by way of Remove).
+-  typedef std::map<content::WebContents*, raw_ptr<TabDownloadState>> StateMap;
++  using StateMap =
++      std::map<content::WebContents*, std::unique_ptr<TabDownloadState>>;
+   StateMap state_map_;
+ 
+   CanDownloadDecidedCallback on_can_download_decided_callback_;
++  base::RepeatingClosure on_location_bar_ui_update_callback_for_testing_;
+ 
+   // Weak ptr factory used when |CanDownload| asks the delegate asynchronously
+   // about the download.
+diff --git a/chrome/browser/sessions/session_data_deleter.cc b/chrome/browser/sessions/session_data_deleter.cc
+index 24753a1..a05623e0 100644
+--- a/chrome/browser/sessions/session_data_deleter.cc
++++ b/chrome/browser/sessions/session_data_deleter.cc
+@@ -188,7 +188,9 @@
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
+   // As this function is creating KeepAlives, it should not be
+   // called during shutdown.
+-  CHECK(!browser_shutdown::IsTryingToQuit(), base::NotFatalUntil::M163);
++  // TODO(crbug.com/592837278): CHECK-exclusion: Convert to a CHECK once we are
++  // confident it won't be triggered.
++  DCHECK(!browser_shutdown::IsTryingToQuit());
+ 
+   SessionStartupPref startup_pref =
+       StartupBrowserCreator::GetSessionStartupPref(
+diff --git a/chrome/browser/ui/views/autofill/popup/BUILD.gn b/chrome/browser/ui/views/autofill/popup/BUILD.gn
+index 4af44ae7..df490f0f 100644
+--- a/chrome/browser/ui/views/autofill/popup/BUILD.gn
++++ b/chrome/browser/ui/views/autofill/popup/BUILD.gn
+@@ -115,7 +115,10 @@
+   ]
+ 
+   if (use_aura) {
+-    deps += [ ":html_form_popup_observer" ]
++    deps += [
++      ":html_form_popup_observer",
++      "//ui/aura",
++    ]
+   }
+ 
+   if (use_ozone) {
+@@ -527,6 +530,10 @@
+     "//testing/gtest",
+   ]
+ 
++  if (use_aura) {
++    deps += [ "//ui/aura" ]
++  }
++
+   if (enable_extensions) {
+     sources += [ "custom_cursor_suppressor_browsertest.cc" ]
+     deps += [
+diff --git a/chrome/browser/ui/views/autofill/popup/popup_base_view.cc b/chrome/browser/ui/views/autofill/popup/popup_base_view.cc
+index 730c64a..5a94b7ca 100644
+--- a/chrome/browser/ui/views/autofill/popup/popup_base_view.cc
++++ b/chrome/browser/ui/views/autofill/popup/popup_base_view.cc
+@@ -50,6 +50,7 @@
+ #if defined(USE_AURA)
+ #include "base/functional/bind.h"
+ #include "chrome/browser/ui/views/autofill/popup/html_form_popup_observer.h"
++#include "ui/aura/env.h"
+ #endif
+ 
+ namespace autofill {
+@@ -415,6 +416,23 @@
+   RemoveWidgetObservers();
+ 
+   if (GetWidget()) {
++#if defined(USE_AURA)
++    // Pause Aura's `WindowOcclusionTracker` until the next task so `Close()`
++    // cannot synchronously trigger occlusion recomputation and destroy callers
++    // up the stack (crbug.com/591913148).
++    // TODO(crbug.com/592511776): Remove once visibility-triggered reloads are
++    // asynchronous.
++    if (base::FeatureList::IsEnabled(
++            features::kAutofillPopupPauseOcclusionOnHide)) {
++      aura::Env::GetInstance()->PauseWindowOcclusionTracking();
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce([] {
++            if (aura::Env::HasInstance()) {
++              aura::Env::GetInstance()->UnpauseWindowOcclusionTracking();
++            }
++          }));
++    }
++#endif
+     // Don't call CloseNow() because some of the functions higher up the stack
+     // assume the the widget is still valid after this point.
+     // http://crbug.com/40312043
+diff --git a/components/autofill/core/common/autofill_features.cc b/components/autofill/core/common/autofill_features.cc
+index a30de79..dee6760 100644
+--- a/components/autofill/core/common/autofill_features.cc
++++ b/components/autofill/core/common/autofill_features.cc
+@@ -1045,6 +1045,14 @@
+ BASE_FEATURE(kAutofillPopupDontAcceptNonVisibleEnoughSuggestion,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
++// Kill switch: When enabled, `PopupBaseView::DoHide()` pauses Aura's
++// `WindowOcclusionTracker` until the next task, preventing synchronous
++// occlusion recomputation that potentially destroys callers up the stack.
++// TODO(crbug.com/592511776): Remove once visibility-triggered reloads are
++// fully asynchronous (including for initial navigations).
++BASE_FEATURE(kAutofillPopupPauseOcclusionOnHide,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // If enabled, `PopupBaseView` uses `DeleteSoon` instead of synchronous
+ // `delete this` during `DoHide()` when no widget has been created, and
+ // guards against double destruction or showing while hiding.
+diff --git a/components/autofill/core/common/autofill_features.h b/components/autofill/core/common/autofill_features.h
+index 936c40a..62b1d12d 100644
+--- a/components/autofill/core/common/autofill_features.h
++++ b/components/autofill/core/common/autofill_features.h
+@@ -400,6 +400,8 @@
+ COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillPopupDontAcceptNonVisibleEnoughSuggestion);
+ COMPONENT_EXPORT(AUTOFILL)
++BASE_DECLARE_FEATURE(kAutofillPopupPauseOcclusionOnHide);
++COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillPopupUseDeleteSoon);
+ COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillPostTaskAfterFillOrPreviewForm);
+diff --git a/components/permissions/permission_context_base.cc b/components/permissions/permission_context_base.cc
+index 1d66869..0f9da61 100644
+--- a/components/permissions/permission_context_base.cc
++++ b/components/permissions/permission_context_base.cc
+@@ -810,13 +810,14 @@
+                       PermissionDecision::kAllowThisTime);
+   }
+ 
+-  // Note that rfh may be null, see crbug.com/426909787.
+-  auto* rfh = content::RenderFrameHost::FromID(
+-      request_data.id.global_render_frame_host_id());
+-
+   if (decision.is_final) {
+     UpdateTabContext(request_data, new_permission_result.status ==
+                                        blink::mojom::PermissionStatus::GRANTED);
++    // Fetch `rfh` after `UpdateSetting()` and `UpdateTabContext()` because UI
++    // updates can synchronously destroy or swap the requesting RenderFrameHost.
++    // Note that `rfh` may also be null initially; see crbug.com/426909787.
++    auto* rfh = content::RenderFrameHost::FromID(
++        request_data.id.global_render_frame_host_id());
+     if (rfh && decision.overall_decision == PermissionDecision::kAllow) {
+       PermissionUmaUtil::RecordPermissionsUsageSourceAndPolicyConfiguration(
+           content_settings_type_, rfh);
+@@ -827,7 +828,9 @@
+   if (request != pending_requests_.end() &&
+       request_data.IsEmbeddedPermissionElementInitiated()) {
+     content::WebContents* web_contents =
+-        content::WebContents::FromRenderFrameHost(rfh);
++        content::WebContents::FromRenderFrameHost(
++            content::RenderFrameHost::FromID(
++                request_data.id.global_render_frame_host_id()));
+     request->second.first->set_request_finished_callback(base::BindOnce(
+         &PermissionContextBase::CleanUpRequestEmbeddedPermissionElement,
+         weak_factory_.GetWeakPtr(), web_contents, request_data.id,
+diff --git a/content/browser/permissions/permission_service_impl.cc b/content/browser/permissions/permission_service_impl.cc
+index 1be1581..a23f02b 100644
+--- a/content/browser/permissions/permission_service_impl.cc
++++ b/content/browser/permissions/permission_service_impl.cc
+@@ -571,7 +571,14 @@
+     return;
+   }
+ 
++  // ResetPermissionStatus() synchronously notifies content setting observers,
++  // which may destroy the owning document / PermissionServiceContext and thus
++  // `this`.
++  base::WeakPtr<PermissionServiceImpl> weak_this = weak_factory_.GetWeakPtr();
+   ResetPermissionStatus(*permission_type);
++  if (!weak_this) {
++    return;
++  }
+ 
+   std::move(callback).Run(PermissionUtil::ToPermissionStatusWithDetails(
+       permission->name, GetPermissionResultForCurrentContext(permission)));
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index cf844a4..1cfe72c15 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -862,6 +862,12 @@
+     return;
+   }
+ 
++  if (!representation_->usage().Has(SHARED_IMAGE_USAGE_GLES2_WRITE)) {
++    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++    // trigger this violation before permanently restricting it.
++    base::debug::DumpWithoutCrashing();
++  }
++
+   bool all_layers_cleared = true;
+   {
+     // Allow uncleared access as we're going to clear the image.
+@@ -3321,23 +3327,58 @@
+     GLenum attachment,
+     GLuint texture_client_id,
+     const char* function_name) {
+-  // Invalid attachment points are left for GL to reject.
+-  const bool is_depth_or_stencil = attachment == GL_DEPTH_ATTACHMENT ||
+-                                   attachment == GL_STENCIL_ATTACHMENT ||
+-                                   attachment == GL_DEPTH_STENCIL_ATTACHMENT;
+-  if (!is_depth_or_stencil || texture_client_id == 0 ||
+-      !base::FeatureList::IsEnabled(
+-          kRestrictSharedImageAttachmentsToColorAttachments)) {
++  if (texture_client_id == 0) {
+     return true;
+   }
+   // Every import of a shared image has its own entry, so checking the client
+   // id also covers aliased imports.
+-  if (resources_->texture_shared_image_map.contains(texture_client_id)) {
+-    InsertError(GL_INVALID_OPERATION,
+-                base::StrCat({function_name,
+-                              ": shared image textures can only be attached to "
+-                              "color attachments"}));
+-    return false;
++  auto it = resources_->texture_shared_image_map.find(texture_client_id);
++  if (it == resources_->texture_shared_image_map.end()) {
++    return true;
++  }
++
++  // Invalid attachment points are left for GL to reject.
++  const bool is_depth_or_stencil = attachment == GL_DEPTH_ATTACHMENT ||
++                                   attachment == GL_STENCIL_ATTACHMENT ||
++                                   attachment == GL_DEPTH_STENCIL_ATTACHMENT;
++  if (is_depth_or_stencil) {
++    if (base::FeatureList::IsEnabled(
++            kRestrictSharedImageAttachmentsToColorAttachments)) {
++      InsertError(GL_INVALID_OPERATION,
++                  base::StrCat({function_name,
++                                ": shared image textures can only be attached "
++                                "to color attachments"}));
++      return false;
++    }
++    return true;
++  }
++
++  const bool is_color =
++      attachment >= GL_COLOR_ATTACHMENT0 && attachment <= GL_COLOR_ATTACHMENT31;
++  if (is_color && !it->second.representation()->usage().Has(
++                      SHARED_IMAGE_USAGE_GLES2_WRITE)) {
++    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++    // trigger this violation before permanently restricting it.
++    base::debug::DumpWithoutCrashing();
++  }
++  return true;
++}
++
++bool GLES2DecoderPassthroughImpl::CheckSharedImageTextureWriteUsage(
++    GLuint texture_client_id,
++    const char* function_name) {
++  if (texture_client_id == 0) {
++    return true;
++  }
++  auto it = resources_->texture_shared_image_map.find(texture_client_id);
++  if (it == resources_->texture_shared_image_map.end()) {
++    return true;
++  }
++  if (!it->second.representation()->usage().Has(
++          SHARED_IMAGE_USAGE_GLES2_WRITE)) {
++    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++    // trigger this violation before permanently restricting it.
++    base::debug::DumpWithoutCrashing();
+   }
+   return true;
+ }
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+index 795ed32..1919db3 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+@@ -561,6 +561,11 @@
+                                   GLuint texture_client_id,
+                                   const char* function_name);
+ 
++  // Checks whether the texture with client id `texture_client_id` is a shared
++  // image with SHARED_IMAGE_USAGE_GLES2_WRITE.
++  bool CheckSharedImageTextureWriteUsage(GLuint texture_client_id,
++                                         const char* function_name);
++
+   PassthroughProgramCache* get_passthrough_program_cache() const;
+ 
+   int commands_to_process_;
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index d1dd2b2d..48ad6c7e 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -4527,7 +4527,8 @@
+     GLboolean unpack_flip_y,
+     GLboolean unpack_premultiply_alpha,
+     GLboolean unpack_unmultiply_alpha) {
+-  if (!CheckSharedImageTextureReadAccess(source_id, "glCopyTextureCHROMIUM")) {
++  if (!CheckSharedImageTextureReadAccess(source_id, "glCopyTextureCHROMIUM") ||
++      !CheckSharedImageTextureWriteUsage(dest_id, "glCopyTextureCHROMIUM")) {
+     return error::kNoError;
+   }
+   gl::ScopedEnableTextureRectangleInShaderCompiler enable(
+@@ -4559,7 +4560,8 @@
+     GLboolean unpack_premultiply_alpha,
+     GLboolean unpack_unmultiply_alpha) {
+   if (!CheckSharedImageTextureReadAccess(source_id,
+-                                         "glCopySubTextureCHROMIUM")) {
++                                         "glCopySubTextureCHROMIUM") ||
++      !CheckSharedImageTextureWriteUsage(dest_id, "glCopySubTextureCHROMIUM")) {
+     return error::kNoError;
+   }
+   gl::ScopedEnableTextureRectangleInShaderCompiler enable(
+@@ -5076,6 +5078,13 @@
+     InsertError(GL_INVALID_OPERATION, kPLSDefaultFramebufferBound);
+     return error::kNoError;
+   }
++  if (backingtexture != 0 &&
++      resources_->texture_shared_image_map.contains(backingtexture)) {
++    InsertError(GL_INVALID_OPERATION,
++                "glFramebufferTexturePixelLocalStorageANGLE: shared image "
++                "textures cannot be bound to pixel local storage");
++    return error::kNoError;
++  }
+   api()->glFramebufferTexturePixelLocalStorageANGLEFn(
+       plane, GetTextureServiceID(api(), backingtexture, resources_), level,
+       layer, usage);
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
+index 81f77616..eda5816 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
+@@ -9,7 +9,9 @@
+ 
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/debug/dump_without_crashing.h"
+ #include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/test/bind.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "gpu/command_buffer/common/shared_image_info.h"
+@@ -1757,5 +1759,109 @@
+   EXPECT_EQ(GL_NO_ERROR, GetGLError());
+ }
+ 
++TEST_P(GLES2DecoderPassthroughSharedImageReadAccessTest,
++       ReadOnlySharedImageFBOAndCopyDestTriggersDwC) {
++  static int dump_count = 0;
++  dump_count = 0;
++  base::debug::ResetDumpWithoutCrashingThrottlingForTesting();
++  base::debug::SetDumpWithoutCrashingFunction([] { ++dump_count; });
++  base::ScopedClosureRunner reset_dwc(base::BindOnce(
++      [] { base::debug::SetDumpWithoutCrashingFunction(nullptr); }));
++
++  constexpr GLuint kReadOnlyClientId = kNewClientId + 2;
++  Mailbox read_only_mailbox = Mailbox::Generate();
++  auto backing = AllocateTextureAndCreateSharedImage(
++      read_only_mailbox, viz::SinglePlaneFormat::kRGBA_8888,
++      gfx::Size(kWidth, kHeight), gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin,
++      kPremul_SkAlphaType, {SHARED_IMAGE_USAGE_GLES2_READ});
++  backing->SetCleared();
++  auto read_only_si =
++      GetSharedImageManager()->Register(std::move(backing), &memory_tracker_);
++
++  auto& import_cmd = *GetImmediateAs<
++      cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++  import_cmd.Init(kReadOnlyClientId, read_only_mailbox.name);
++  EXPECT_EQ(error::kNoError,
++            ExecuteImmediateCmd(import_cmd, sizeof(read_only_mailbox.name)));
++  EXPECT_EQ(GL_NO_ERROR, GetGLError());
++
++  // Attaching a read-only shared image to a color attachment triggers DwC.
++  GenHelper<cmds::GenFramebuffersImmediate>(kClientFramebufferId);
++  DoBindFramebuffer(GL_FRAMEBUFFER, kClientFramebufferId);
++  cmds::FramebufferTexture2D fb_cmd;
++  fb_cmd.Init(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
++              kReadOnlyClientId, 0);
++  EXPECT_EQ(error::kNoError, ExecuteCmd(fb_cmd));
++  // TODO(crbug.com/586662561): Add a failure check here once we restrict the
++  // usage permanently.
++  EXPECT_EQ(1, dump_count);
++
++  // Binding any shared image (read-only or writable) to a PLS plane is
++  // rejected.
++  if (IsES3() &&
++      feature_info()->feature_flags().angle_shader_pixel_local_storage) {
++    cmds::FramebufferTexturePixelLocalStorageANGLE pls_cmd;
++    pls_cmd.Init(0, kReadOnlyClientId, 0, 0, 0);
++    EXPECT_EQ(error::kNoError, ExecuteCmd(pls_cmd));
++    EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
++
++    pls_cmd.Init(0, kSharedImageClientId, 0, 0, 0);
++    EXPECT_EQ(error::kNoError, ExecuteCmd(pls_cmd));
++    EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
++  }
++
++  // Copying into a read-only shared image triggers DwC.
++  base::debug::ResetDumpWithoutCrashingThrottlingForTesting();
++  cmds::CopySubTextureCHROMIUM copy_sub_cmd;
++  copy_sub_cmd.Init(kClientTextureId, 0, GL_TEXTURE_2D, kReadOnlyClientId, 0, 0,
++                    0, 0, 0, kWidth, kHeight, GL_FALSE, GL_FALSE, GL_FALSE);
++  EXPECT_EQ(error::kNoError, ExecuteCmd(copy_sub_cmd));
++  // TODO(crbug.com/586662561): Add a failure check here once we restrict the
++  // usage permanently.
++  EXPECT_EQ(2, dump_count);
++
++  base::debug::ResetDumpWithoutCrashingThrottlingForTesting();
++  cmds::CopyTextureCHROMIUM copy_cmd;
++  copy_cmd.Init(kClientTextureId, 0, GL_TEXTURE_2D, kReadOnlyClientId, 0,
++                GL_RGBA, GL_UNSIGNED_BYTE, GL_FALSE, GL_FALSE, GL_FALSE);
++  EXPECT_EQ(error::kNoError, ExecuteCmd(copy_cmd));
++  // TODO(crbug.com/586662561): Add a failure check here once we restrict the
++  // usage permanently.
++  EXPECT_EQ(3, dump_count);
++
++  DoDeleteTexture(kReadOnlyClientId);
++}
++
++TEST_P(GLES2DecoderPassthroughSharedImageReadAccessTest,
++       UnclearedReadOnlySharedImageTriggersDwCOnImport) {
++  static int dump_count = 0;
++  dump_count = 0;
++  base::debug::ResetDumpWithoutCrashingThrottlingForTesting();
++  base::debug::SetDumpWithoutCrashingFunction([] { ++dump_count; });
++  base::ScopedClosureRunner reset_dwc(base::BindOnce(
++      [] { base::debug::SetDumpWithoutCrashingFunction(nullptr); }));
++
++  constexpr GLuint kReadOnlyClientId = kNewClientId + 2;
++  Mailbox read_only_mailbox = Mailbox::Generate();
++  auto backing = AllocateTextureAndCreateSharedImage(
++      read_only_mailbox, viz::SinglePlaneFormat::kRGBA_8888,
++      gfx::Size(kWidth, kHeight), gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin,
++      kPremul_SkAlphaType, {SHARED_IMAGE_USAGE_GLES2_READ});
++  ASSERT_FALSE(backing->IsCleared());
++  auto read_only_si =
++      GetSharedImageManager()->Register(std::move(backing), &memory_tracker_);
++
++  auto& import_cmd = *GetImmediateAs<
++      cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++  import_cmd.Init(kReadOnlyClientId, read_only_mailbox.name);
++  EXPECT_EQ(error::kNoError,
++            ExecuteImmediateCmd(import_cmd, sizeof(read_only_mailbox.name)));
++  // TODO(crbug.com/586662561): Add a failure check here once we restrict the
++  // usage permanently.
++  EXPECT_GE(dump_count, 1);
++
++  DoDeleteTexture(kReadOnlyClientId);
++}
++
+ }  // namespace gles2
+ }  // namespace gpu
+diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
+index 1b47aae..0f055ee 100644
+--- a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
++++ b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
+@@ -318,6 +318,7 @@
+       angle_d3d11_device_(gl::QueryD3D11DeviceObjectFromANGLE()),
+       gl_format_caps_(gl_format_caps),
+       use_update_subresource1_(!workarounds.disable_d3d11_update_subresource1),
++      workarounds_(workarounds),
+       enable_webnn_only_d3d_factory_(enable_webnn_only_d3d_factory) {
+   CHECK(angle_d3d11_device_ || enable_webnn_only_d3d_factory)
+       << "D3DImageBackingFactory requires a D3D11 device.";
+@@ -820,9 +821,11 @@
+       return nullptr;
+     }
+ 
+-    initial_data.pSysMem = pixel_data.data();
+-    initial_data.SysMemPitch = format.BytesPerPixel() * size.width();
+-    initial_data.SysMemSlicePitch = 0;
++    if (!workarounds_.dont_use_d3d11_initial_data) {
++      initial_data.pSysMem = pixel_data.data();
++      initial_data.SysMemPitch = format.BytesPerPixel() * size.width();
++      initial_data.SysMemSlicePitch = 0;
++    }
+   }
+ 
+   Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_texture;
+@@ -834,6 +837,15 @@
+     return nullptr;
+   }
+ 
++  if (!pixel_data.empty() && workarounds_.dont_use_d3d11_initial_data) {
++    Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3d11_context;
++    d3d11_device_->GetImmediateContext(&d3d11_context);
++    d3d11_context->UpdateSubresource(
++        d3d11_texture.Get(), 0, nullptr, pixel_data.data(),
++        static_cast<UINT>(format.BytesPerPixel() * size.width()),
++        static_cast<UINT>(format.EstimatedSizeInBytes(size)));
++  }
++
+   std::string debug_label = "D3DSharedImage_" + si_info.debug_label;
+   d3d11_texture->SetPrivateData(WKPDID_D3DDebugObjectName, debug_label.length(),
+                                 debug_label.c_str());
+diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.h b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.h
+index 7e25f873..337346b1 100644
+--- a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.h
++++ b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.h
+@@ -180,6 +180,9 @@
+   // True if using UpdateSubresource1() in UploadFromMemory() is allowed.
+   const bool use_update_subresource1_;
+ 
++  // Gpu driver bug workarounds.
++  gpu::GpuDriverBugWorkarounds workarounds_;
++
+   // Allow D3D factory for WebNN even if support is disabled.
+   const bool enable_webnn_only_d3d_factory_ = false;
+ };
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
+index 16800e7..07ee26f0 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
+@@ -8,6 +8,7 @@
+ #include <vector>
+ 
+ #include "base/containers/span.h"
++#include "base/debug/dump_without_crashing.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/notimplemented.h"
+ #include "build/build_config.h"
+@@ -228,7 +229,14 @@
+     auto vk_tiling_usage = it->second;
+ 
+     // Requested usage flags must be supported.
+-    DCHECK_EQ(vk_usage & vk_tiling_usage, vk_usage);
++    if ((vk_usage & vk_tiling_usage) != vk_usage) {
++      DLOG(ERROR) << "Vulkan image usage flags " << vk_usage
++                  << " are not supported for format " << format.ToString()
++                  << " (supported: " << vk_tiling_usage << ").";
++      // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++      // trigger this violation before permanently restricting it.
++      base::debug::DumpWithoutCrashing();
++    }
+ 
+     VkImageUsageFlags vk_plane_usage = vk_usage;
+     if (request_all_flags) {
+@@ -329,6 +337,18 @@
+     return nullptr;
+   }
+ 
++  constexpr SharedImageUsageSet kUsagesNeedingColorAttachment =
++      SHARED_IMAGE_USAGE_GLES2_WRITE | SHARED_IMAGE_USAGE_RASTER_WRITE |
++      SHARED_IMAGE_USAGE_DISPLAY_WRITE | SHARED_IMAGE_USAGE_WEBGPU_WRITE;
++  if (si_info.usage.HasAny(kUsagesNeedingColorAttachment) &&
++      !(image->usage() & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
++    DLOG(ERROR) << "VkImage from GpuMemoryHandle does not support color "
++                   "attachment usage.";
++    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++    // trigger this violation before permanently restricting it.
++    base::debug::DumpWithoutCrashing();
++  }
++
+   size_t estimated_size = image->device_size();
+ 
+   std::vector<TextureHolderVk> textures;
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.cc
+index d7514da..69c80a7 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.cc
+@@ -5,6 +5,7 @@
+ #include "gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.h"
+ 
+ #include "base/check.h"
++#include "base/debug/dump_without_crashing.h"
+ #include "base/feature_list.h"
+ #include "base/logging.h"
+ #include "base/notreached.h"
+@@ -286,6 +287,32 @@
+     return false;
+   }
+ 
++  if (!format.PrefersExternalSampler()) {
++    constexpr SharedImageUsageSet kUsagesNeedingColorAttachment =
++        SHARED_IMAGE_USAGE_GLES2_WRITE | SHARED_IMAGE_USAGE_RASTER_WRITE |
++        SHARED_IMAGE_USAGE_DISPLAY_WRITE | SHARED_IMAGE_USAGE_WEBGPU_WRITE;
++    if (usage.HasAny(kUsagesNeedingColorAttachment)) {
++      if (format.is_single_plane() && !HasVkFormat(format)) {
++        // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++        // trigger this violation before permanently restricting it.
++        base::debug::DumpWithoutCrashing();
++      } else {
++        for (int plane = 0; plane < format.NumberOfPlanes(); ++plane) {
++          VkFormat vk_format = ToVkFormat(format, plane);
++          auto it = image_usage_cache_.find(vk_format);
++          if (it == image_usage_cache_.end() ||
++              !(it->second & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
++            // TODO(crbug.com/586662561): Use DwC to see if any real world
++            // usecases trigger this violation before permanently restricting
++            // it.
++            base::debug::DumpWithoutCrashing();
++            break;
++          }
++        }
++      }
++    }
++  }
++
+   if (gmb_type == gfx::EMPTY_BUFFER &&
+       usage.Has(SHARED_IMAGE_USAGE_CPU_WRITE_ONLY)) {
+     // Only CPU writable when the client provides a NativePixmap.
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc b/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc
+index 87fa8bc..e480542 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc
+@@ -6,9 +6,11 @@
+ 
+ #include <vector>
+ 
++#include "base/debug/dump_without_crashing.h"
+ #include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
+ #include "gpu/command_buffer/service/texture_manager.h"
++#include "gpu/vulkan/vulkan_image.h"
+ #include "gpu/vulkan/vulkan_util.h"
+ #include "ui/gl/gl_bindings.h"
+ 
+@@ -105,6 +107,19 @@
+   const bool readonly =
+       (mode != GL_SHARED_IMAGE_ACCESS_MODE_READWRITE_CHROMIUM);
+ 
++  if (!readonly) {
++    if (!backing_impl()->usage().Has(SHARED_IMAGE_USAGE_GLES2_WRITE) ||
++        !(backing_impl()->image()->usage() &
++          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
++      DLOG(ERROR) << "BeginAccess called with READWRITE mode on an "
++                     "ExternalVkImageBacking without GLES2_WRITE or color "
++                     "attachment usage.";
++      // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++      // trigger this violation before permanently restricting it.
++      base::debug::DumpWithoutCrashing();
++    }
++  }
++
+   DCHECK(begin_access_semaphores_.empty());
+   if (!backing_impl()->BeginAccess(readonly, &begin_access_semaphores_,
+                                    /*is_gl=*/true)) {
+diff --git a/gpu/config/gpu_driver_bug_list.json b/gpu/config/gpu_driver_bug_list.json
+index 18c96246..bdab3dc 100644
+--- a/gpu/config/gpu_driver_bug_list.json
++++ b/gpu/config/gpu_driver_bug_list.json
+@@ -3439,6 +3439,22 @@
+       "features": [
+         "disable_dawn_vulkan_adapter_enumeration"
+       ]
++    },
++    {
++      "id": 515,
++      "cr_bugs": [591583380],
++      "description": "Creating a texture with initial data is unreliable on Intel D3D11 drivers",
++      "os": {
++        "type": "win"
++      },
++      "vendor_id": "0x8086",
++      "intel_gpu_generation": {
++        "op": "<=",
++        "value": "12"
++      },
++      "features": [
++        "dont_use_d3d11_initial_data"
++      ]
+     }
+   ]
+ }
+diff --git a/gpu/config/gpu_workaround_list.txt b/gpu/config/gpu_workaround_list.txt
+index dee8185..cda6338 100644
+--- a/gpu/config/gpu_workaround_list.txt
++++ b/gpu/config/gpu_workaround_list.txt
+@@ -69,6 +69,7 @@
+ dont_change_base_level_for_npot_immutable_textures
+ dont_delete_source_texture_for_egl_image
+ dont_invalidate_incomplete_fbos
++dont_use_d3d11_initial_data
+ dont_use_loops_to_initialize_variables
+ enable_bgra8_overlays_with_yuv_overlay_support
+ enable_webgl_timer_query_extensions
+diff --git a/third_party/blink/renderer/core/editing/bidi_adjustment.cc b/third_party/blink/renderer/core/editing/bidi_adjustment.cc
+index 3e576398..7426d064 100644
+--- a/third_party/blink/renderer/core/editing/bidi_adjustment.cc
++++ b/third_party/blink/renderer/core/editing/bidi_adjustment.cc
+@@ -568,6 +568,11 @@
+       if (ShouldAdjustBaseAtBidiBoundary(base, extent)) {
+         const PositionInFlatTree adjusted_base =
+             CreateVisiblePosition(base.GetPosition()).DeepEquivalent();
++        if (adjusted_base.IsNull() &&
++            RuntimeEnabledFeatures::
++                PositionForPointSkipPseudoElementEnabled()) {
++          return unchanged_selection;
++        }
+         return SelectionInFlatTree::Builder()
+             .SetBaseAndExtent(adjusted_base, visible_extent.GetPosition())
+             .Build();
+@@ -578,6 +583,10 @@
+     if (ShouldAdjustExtentAtBidiBoundary(base, extent)) {
+       const PositionInFlatTree adjusted_extent =
+           CreateVisiblePosition(extent.GetPosition()).DeepEquivalent();
++      if (adjusted_extent.IsNull() &&
++          RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
++        return unchanged_selection;
++      }
+       return SelectionInFlatTree::Builder()
+           .SetBaseAndExtent(visible_base.GetPosition(), adjusted_extent)
+           .Build();
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 16d2f858..4d03ad22 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -803,16 +803,23 @@
+ 
+   base::AutoReset<bool> change_scheduling_enabled(&layout_scheduling_enabled_,
+                                                   false);
++  Document* document = GetFrame().GetDocument();
+   // If the layout view was marked as needing layout after we added items in
+   // the subtree roots we need to clear the roots and do the layout from the
+-  // layoutView.
+-  if (GetLayoutView()->NeedsLayout())
++  // LayoutView. Also clear when style recalc was skipped for a size container
++  // and there are multiple subtree roots, because a root may have been added
++  // inside a skipped container subtree (e.g. by UpdateCounters(), quote
++  // updates, or SVG resource invalidation) and deepest-first layout would lay
++  // it out before its ancestor container resumes style recalc.
++  if (GetLayoutView()->NeedsLayout() ||
++      (layout_subtree_root_list_.size() > 1 &&
++       document->GetStyleEngine().SkippedContainerRecalc())) {
+     ClearLayoutSubtreeRootsAndMarkContainingBlocks();
++  }
+   GetLayoutView()->ClearHitTestCache();
+ 
+   const bool has_subtree_layout_roots = HasSubtreeLayoutRoots();
+ 
+-  Document* document = GetFrame().GetDocument();
+   SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*document);
+   if (!has_subtree_layout_roots) {
+     Node* body = document->body();
+diff --git a/third_party/blink/renderer/core/layout/inline/fragment_item.cc b/third_party/blink/renderer/core/layout/inline/fragment_item.cc
+index 3bb0c3b2..03d8a48b 100644
+--- a/third_party/blink/renderer/core/layout/inline/fragment_item.cc
++++ b/third_party/blink/renderer/core/layout/inline/fragment_item.cc
+@@ -1341,8 +1341,14 @@
+     return unadjusted_position.ToPositionInDOMTreeWithAffinity();
+   if (text_offset > StartOffset() && text_offset < EndOffset())
+     return unadjusted_position.ToPositionInDOMTreeWithAffinity();
+-  return BidiAdjustment::AdjustForHitTest(unadjusted_position)
+-      .ToPositionInDOMTreeWithAffinity();
++  const PositionWithAffinity adjusted =
++      BidiAdjustment::AdjustForHitTest(unadjusted_position)
++          .ToPositionInDOMTreeWithAffinity();
++  if (adjusted.IsNotNull() ||
++      !RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
++    return adjusted;
++  }
++  return unadjusted_position.ToPositionInDOMTreeWithAffinity();
+ }
+ 
+ wtf_size_t FragmentItem::TextOffsetForPoint(const PhysicalOffset& point,
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc b/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc
+index 1aa8b27f..a967e75 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc
+@@ -13,6 +13,7 @@
+ #include "third_party/blink/renderer/core/layout/inline/offset_mapping.h"
+ #include "third_party/blink/renderer/core/layout/inline/physical_line_box_fragment.h"
+ #include "third_party/blink/renderer/core/layout/layout_block_flow.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ 
+ namespace blink {
+ 
+@@ -501,14 +502,22 @@
+   switch (position_type) {
+     case InlineCaretPositionType::kBeforeBox:
+       if (const Node* node = cursor.Current().GetNode()) {
+-        return PositionWithAffinity(Position::BeforeNode(*node),
+-                                    TextAffinity::kDownstream);
++        if (!RuntimeEnabledFeatures::
++                PositionForPointSkipPseudoElementEnabled() ||
++            !node->IsPseudoElement()) {
++          return PositionWithAffinity(Position::BeforeNode(*node),
++                                      TextAffinity::kDownstream);
++        }
+       }
+       return PositionWithAffinity();
+     case InlineCaretPositionType::kAfterBox:
+       if (const Node* node = cursor.Current().GetNode()) {
+-        return PositionWithAffinity(Position::AfterNode(*node),
+-                                    TextAffinity::kUpstreamIfPossible);
++        if (!RuntimeEnabledFeatures::
++                PositionForPointSkipPseudoElementEnabled() ||
++            !node->IsPseudoElement()) {
++          return PositionWithAffinity(Position::AfterNode(*node),
++                                      TextAffinity::kUpstreamIfPossible);
++        }
+       }
+       return PositionWithAffinity();
+     case InlineCaretPositionType::kAtTextOffset:
+diff --git a/third_party/blink/renderer/core/layout/physical_box_fragment.cc b/third_party/blink/renderer/core/layout/physical_box_fragment.cc
+index 9e9255b..ae7f211 100644
+--- a/third_party/blink/renderer/core/layout/physical_box_fragment.cc
++++ b/third_party/blink/renderer/core/layout/physical_box_fragment.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "build/build_config.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
++#include "third_party/blink/renderer/core/dom/pseudo_element.h"
+ #include "third_party/blink/renderer/core/editing/editing_utilities.h"
+ #include "third_party/blink/renderer/core/editing/position_with_affinity.h"
+ #include "third_party/blink/renderer/core/editing/text_affinity.h"
+@@ -1522,6 +1523,20 @@
+   return false;
+ }
+ 
++PositionWithAffinity PositionForDisplayLockedBox(
++    const LayoutObject& layout_object) {
++  const Node* node = layout_object.GetNode();
++  if (RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
++    if (const auto* pseudo = DynamicTo<PseudoElement>(node)) {
++      node = &pseudo->UltimateOriginatingElement();
++    }
++    if (!node) {
++      return layout_object.FirstPositionInOrBeforeThis();
++    }
++  }
++  return AdjustForEditingBoundary(FirstPositionInOrBeforeNode(*node));
++}
++
+ }  // namespace
+ 
+ PositionWithAffinity PhysicalBoxFragment::PositionForPoint(
+@@ -1573,8 +1588,7 @@
+   if (layout_object_->ChildPaintBlockedByDisplayLock()) {
+     // If this node is DisplayLocked, then Children() will have invalid layout
+     // information.
+-    return AdjustForEditingBoundary(
+-        FirstPositionInOrBeforeNode(*layout_object_->GetNode()));
++    return PositionForDisplayLockedBox(*layout_object_);
+   }
+ 
+   PhysicalFragmentLink closest_child = {nullptr};
+@@ -1656,8 +1670,7 @@
+   if (layout_object_->ChildPaintBlockedByDisplayLock()) {
+     // If this node is DisplayLocked, then Children() will have invalid layout
+     // information.
+-    return AdjustForEditingBoundary(
+-        FirstPositionInOrBeforeNode(*layout_object_->GetNode()));
++    return PositionForDisplayLockedBox(*layout_object_);
+   }
+ 
+   const bool blocks_are_flipped = Style().IsFlippedBlocksWritingMode();
+diff --git a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+index 1f652fc..6733268 100644
+--- a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
++++ b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+@@ -37,6 +37,8 @@
+ #include "third_party/blink/renderer/core/speculation_rules/document_rule_predicate.h"
+ #include "third_party/blink/renderer/core/speculation_rules/speculation_candidate.h"
+ #include "third_party/blink/renderer/core/speculation_rules/speculation_rules_metrics.h"
++#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
+ #include "third_party/blink/renderer/platform/weborigin/referrer.h"
+@@ -419,7 +421,8 @@
+   //
+   // Since style doesn't necessarily become clean promptly enough for that (a
+   // scheduled microtask is what we have in mind), we want style to be forced
+-  // clean by the deadline, if necessary.
++  // clean by the deadline, if necessary. This is best-effort; see
++  // `UpdateSpeculationCandidatesMicrotask()` for when it can be deferred.
+   QueueUpdateSpeculationCandidates(/*force_style_update=*/true);
+ 
+   probe::DidRemoveSpeculationRuleSet(*GetSupplementable(), *rule_set);
+@@ -530,6 +533,14 @@
+   if (!initialized_) {
+     return;
+   }
++
++  // If the forced style update returned early without cleaning the tree (e.g.
++  // because rendering is throttled or the lifecycle is postponed), style under
++  // `roots` was not updated and slot assignments may still be dirty.
++  if (GetSupplementable()->NeedsLayoutTreeUpdate()) {
++    return;
++  }
++
+   // During force update, the links under display-locked roots can by styled
+   // and removed from stale_links_. These links shall be added back to
+   // stale_links_ when the force update ends. To avoid repeatedly traverse
+@@ -539,6 +550,10 @@
+     elements_blocking_child_style_recalc_.erase(root);
+   }
+   for (Element* root : roots) {
++    if (!root->isConnected()) {
++      continue;
++    }
++
+     ChildStyleRecalcBlocked(root);
+   }
+ }
+@@ -548,6 +563,9 @@
+     return;
+   }
+ 
++  CHECK(!GetSupplementable()->IsSlotAssignmentDirty());
++  ScriptForbiddenScope forbid_script;
++
+   if (!elements_blocking_child_style_recalc_.insert(root).is_new_entry) {
+     return;
+   }
+@@ -587,6 +605,9 @@
+     return;
+   }
+ 
++  CHECK(!GetSupplementable()->IsSlotAssignmentDirty());
++  ScriptForbiddenScope forbid_script;
++
+   if (!elements_blocking_child_style_recalc_.Take(root)) {
+     return;
+   }
+@@ -805,7 +826,25 @@
+     if (pending_update_state_ ==
+         PendingUpdateState::kMicrotaskQueuedWithForcedStyleUpdate) {
+       document.UpdateStyleAndLayoutTree();
+-    } else {
++    }
++
++    // `UpdateStyleAndLayoutTree()` can return early without cleaning style if
++    // rendering is throttled or the lifecycle is postponed. Running the update
++    // on a dirty tree is unsafe, so wait for the next style update in that
++    // case as well.
++    //
++    // Trade-off: even a forced update (e.g. from `RemoveRuleSet()`) is then
++    // no longer guaranteed to reach the browser promptly.
++    // `DocumentStyleUpdated()` is called only when this document actually
++    // recalcs style, so the update stays pending until that happens (or until
++    // another forced update is queued) if
++    //
++    // - this document stays throttled, or
++    // - only an ancestor frame was dirty, as `NeedsLayoutTreeUpdate()` also
++    //   accounts for ancestor frames.
++    //
++    // Non-forced updates already behave this way.
++    if (document.NeedsLayoutTreeUpdate()) {
+       SetPendingUpdateState(PendingUpdateState::kOnNextStyleUpdate);
+       return;
+     }
+@@ -817,7 +856,7 @@
+ void DocumentSpeculationRules::UpdateSpeculationCandidates() {
+   Document& document = *GetSupplementable();
+   DCHECK_NE(pending_update_state_, PendingUpdateState::kNoUpdate);
+-  DCHECK(!document.NeedsLayoutTreeUpdate());
++  CHECK(!document.NeedsLayoutTreeUpdate());
+ 
+   // We are actually performing the update below, so mark as no update pending.
+   SetPendingUpdateState(PendingUpdateState::kNoUpdate);
+@@ -979,132 +1018,144 @@
+ 
+ void DocumentSpeculationRules::AddLinkBasedSpeculationCandidates(
+     HeapVector<Member<SpeculationCandidate>>& candidates) {
++  Document& document = *GetSupplementable();
++  CHECK(!document.NeedsLayoutTreeUpdate());
++  ScriptForbiddenScope forbid_script;
++
+   // Match all the unmatched
+-  while (!pending_links_.empty()) {
+-    auto it = pending_links_.begin();
+-    HTMLAnchorElementBase* link = *it;
+-    GCedHeapVector<Member<SpeculationCandidate>>* link_candidates =
+-        MakeGarbageCollected<GCedHeapVector<Member<SpeculationCandidate>>>();
+-    Document& document = *GetSupplementable();
++  if (!pending_links_.empty()) {
+     ExecutionContext* execution_context = document.GetExecutionContext();
+     CHECK(execution_context);
+ 
+-    const auto push_link_candidates =
+-        [&link, &link_candidates, &document, this](
+-            mojom::blink::SpeculationAction action,
+-            SpeculationRuleSet* rule_set,
+-            const HeapVector<Member<SpeculationRule>>& speculation_rules) {
+-          const KURL href_url = link->HrefURL();
+-          if (!href_url.ProtocolIsInHttpFamily() ||
+-              href_url.PotentiallyDanglingMarkup()) {
+-            return;
+-          }
++    HeapHashSet<Member<HTMLAnchorElementBase>> pending_links;
++    pending_links_.swap(pending_links);
+ 
+-          // We exclude links that don't have a ComputedStyle stored (or have
+-          // a ComputedStyle only because EnsureComputedStyle was called, and
+-          // otherwise wouldn't). This corresponds to links that are not in
+-          // the flat tree or links with a "display: none" inclusive-ancestor.
+-          if (ComputedStyle::IsNullOrEnsured(link->GetComputedStyle())) {
+-            return;
+-          }
++    for (HTMLAnchorElementBase* link : pending_links) {
++      GCedHeapVector<Member<SpeculationCandidate>>* link_candidates =
++          MakeGarbageCollected<GCedHeapVector<Member<SpeculationCandidate>>>();
+ 
+-          // A default-styled <area> has no box of its own. Judge it by the
+-          // <img> that uses its <map> instead.
+-          if (const auto* area = DynamicTo<HTMLAreaElement>(link);
+-              area && !area->GetLayoutObject()) {
+-            const HTMLImageElement* image = area->ImageElement();
+-            if (!image ||
+-                ComputedStyle::IsNullOrEnsured(image->GetComputedStyle())) {
++      const auto push_link_candidates =
++          [&link, &link_candidates, &document, this](
++              mojom::blink::SpeculationAction action,
++              SpeculationRuleSet* rule_set,
++              const HeapVector<Member<SpeculationRule>>& speculation_rules) {
++            const KURL href_url = link->HrefURL();
++            if (!href_url.ProtocolIsInHttpFamily() ||
++                href_url.PotentiallyDanglingMarkup()) {
+               return;
+             }
+-          }
+ 
+-          // Links with display locked ancestors can have a stale
+-          // ComputedStyle, i.e. a ComputedStyle that wasn't updated during a
+-          // style update because the element isn't currently being rendered,
+-          // but is not discarded either. We ignore these links as well.
+-          // We also check LockedAncestorPreventingStyle here
+-          // because stale_links_ may not be populated for newly inserted links
+-          // (AddLink doesn't check for locked ancestors to avoid triggering
+-          // slot assignment during node insertion).
+-          if (stale_links_.Contains(link) ||
+-              DisplayLockUtilities::LockedAncestorPreventingStyle(*link)) {
+-            return;
+-          }
++            // We exclude links that don't have a ComputedStyle stored (or have
++            // a ComputedStyle only because EnsureComputedStyle was called, and
++            // otherwise wouldn't). This corresponds to links that are not in
++            // the flat tree or links with a "display: none" inclusive-ancestor.
++            if (ComputedStyle::IsNullOrEnsured(link->GetComputedStyle())) {
++              return;
++            }
+ 
+-          for (SpeculationRule* rule : speculation_rules) {
+-            if (!rule->predicate())
+-              continue;
+-            if (!rule->predicate()->Matches(*link))
+-              continue;
+-
+-            std::optional<Referrer> referrer =
+-                GetReferrer(rule, *rule_set, document, action, link,
+-                            /*opt_url=*/std::nullopt);
+-            if (!referrer)
+-              continue;
+-
+-            mojom::blink::SpeculationTargetHint target_hint =
+-                mojom::blink::SpeculationTargetHint::kNoHint;
+-            if (action == mojom::blink::SpeculationAction::kPrerender ||
+-                action ==
+-                    mojom::blink::SpeculationAction::kPrerenderUntilScript) {
+-              if (rule->target_browsing_context_name_hint()) {
+-                target_hint = rule->target_browsing_context_name_hint().value();
+-              } else {
+-                // Obtain target hint from the link's target (if specified).
+-                target_hint =
+-                    SpeculationRuleSet::SpeculationTargetHintFromString(
+-                        link->GetEffectiveTarget());
++            // A default-styled <area> has no box of its own. Judge it by the
++            // <img> that uses its <map> instead.
++            if (const auto* area = DynamicTo<HTMLAreaElement>(link);
++                area && !area->GetLayoutObject()) {
++              const HTMLImageElement* image = area->ImageElement();
++              if (!image ||
++                  ComputedStyle::IsNullOrEnsured(image->GetComputedStyle())) {
++                return;
+               }
+             }
+ 
+-            Vector<String> tags;
+-            if (rule->rule_tag()) {
+-              tags.push_back(rule->rule_tag());
+-            }
+-            if (rule->ruleset_tag()) {
+-              tags.push_back(rule->ruleset_tag());
++            // Links with display locked ancestors can have a stale
++            // ComputedStyle, i.e. a ComputedStyle that wasn't updated during a
++            // style update because the element isn't currently being rendered,
++            // but is not discarded either. We ignore these links as well.
++            // We also check LockedAncestorPreventingStyle here
++            // because stale_links_ may not be populated for newly inserted
++            // links (AddLink doesn't check for locked ancestors to avoid
++            // triggering slot assignment during node insertion).
++            if (stale_links_.Contains(link) ||
++                DisplayLockUtilities::LockedAncestorPreventingStyle(*link)) {
++              return;
+             }
+ 
+-            // Put the default value.
+-            if (tags.empty()) {
+-              tags.push_back(g_null_atom);
++            for (SpeculationRule* rule : speculation_rules) {
++              if (!rule->predicate()) {
++                continue;
++              }
++
++              if (!rule->predicate()->Matches(*link)) {
++                continue;
++              }
++
++              std::optional<Referrer> referrer =
++                  GetReferrer(rule, *rule_set, document, action, link,
++                              /*opt_url=*/std::nullopt);
++              if (!referrer) {
++                continue;
++              }
++
++              mojom::blink::SpeculationTargetHint target_hint =
++                  mojom::blink::SpeculationTargetHint::kNoHint;
++              if (action == mojom::blink::SpeculationAction::kPrerender ||
++                  action ==
++                      mojom::blink::SpeculationAction::kPrerenderUntilScript) {
++                if (rule->target_browsing_context_name_hint()) {
++                  target_hint =
++                      rule->target_browsing_context_name_hint().value();
++                } else {
++                  // Obtain target hint from the link's target (if specified).
++                  target_hint =
++                      SpeculationRuleSet::SpeculationTargetHintFromString(
++                          link->GetEffectiveTarget());
++                }
++              }
++
++              Vector<String> tags;
++              if (rule->rule_tag()) {
++                tags.push_back(rule->rule_tag());
++              }
++
++              if (rule->ruleset_tag()) {
++                tags.push_back(rule->ruleset_tag());
++              }
++
++              // Put the default value.
++              if (tags.empty()) {
++                tags.push_back(g_null_atom);
++              }
++
++              SpeculationCandidate* candidate =
++                  MakeGarbageCollected<SpeculationCandidate>(
++                      href_url, action, referrer.value(),
++                      rule->requires_anonymous_client_ip_when_cross_origin(),
++                      target_hint, rule->eagerness(),
++                      rule->no_vary_search_hint().Clone(),
++                      rule->injection_type(), std::move(tags), rule_set, link,
++                      rule->form_submission());
++              link_candidates->push_back(std::move(candidate));
+             }
++          };
+ 
+-            SpeculationCandidate* candidate =
+-                MakeGarbageCollected<SpeculationCandidate>(
+-                    href_url, action, referrer.value(),
+-                    rule->requires_anonymous_client_ip_when_cross_origin(),
+-                    target_hint, rule->eagerness(),
+-                    rule->no_vary_search_hint().Clone(), rule->injection_type(),
+-                    std::move(tags), rule_set, link, rule->form_submission());
+-            link_candidates->push_back(std::move(candidate));
+-          }
+-        };
++      for (SpeculationRuleSet* rule_set : rule_sets_) {
++        push_link_candidates(mojom::blink::SpeculationAction::kPrefetch,
++                             rule_set, rule_set->prefetch_rules());
+ 
+-    for (SpeculationRuleSet* rule_set : rule_sets_) {
+-      push_link_candidates(mojom::blink::SpeculationAction::kPrefetch, rule_set,
+-                           rule_set->prefetch_rules());
++        push_link_candidates(mojom::blink::SpeculationAction::kPrerender,
++                             rule_set, rule_set->prerender_rules());
+ 
+-      push_link_candidates(mojom::blink::SpeculationAction::kPrerender,
+-                           rule_set, rule_set->prerender_rules());
++        if (RuntimeEnabledFeatures::PrerenderUntilScriptEnabled(
++                document.domWindow())) {
++          push_link_candidates(
++              mojom::blink::SpeculationAction::kPrerenderUntilScript, rule_set,
++              rule_set->prerender_until_script_rules());
++        }
++      }
+ 
+-      if (RuntimeEnabledFeatures::PrerenderUntilScriptEnabled(
+-              document.domWindow())) {
+-        push_link_candidates(
+-            mojom::blink::SpeculationAction::kPrerenderUntilScript, rule_set,
+-            rule_set->prerender_until_script_rules());
++      if (!link_candidates->empty()) {
++        matched_links_.Set(link, link_candidates);
++      } else {
++        unmatched_links_.insert(link);
+       }
+     }
+-
+-    if (!link_candidates->empty()) {
+-      matched_links_.Set(link, link_candidates);
+-    } else {
+-      unmatched_links_.insert(link);
+-    }
+-
+-    pending_links_.erase(it);
+   }
+ 
+   for (auto& it : matched_links_) {
+@@ -1239,9 +1290,12 @@
+           // forcing style, by a predictable moment.
+           {S::kOnNextStyleUpdate,
+            {S::kNoUpdate, S::kMicrotaskQueuedWithForcedStyleUpdate}},
+-          // When a microtask with forced style has been queued, all it can do
+-          // is complete.
+-          {S::kMicrotaskQueuedWithForcedStyleUpdate, {S::kNoUpdate}},
++          // When a microtask with forced style has been queued, it either
++          // completes immediately or falls back to waiting for the next style
++          // update if forcing style could not clean the tree (e.g. when
++          // rendering is throttled).
++          {S::kMicrotaskQueuedWithForcedStyleUpdate,
++           {S::kNoUpdate, S::kOnNextStyleUpdate}},
+       }));
+   if (pending_update_state_ != new_state) {
+     DCHECK_STATE_TRANSITION(transitions.get(), pending_update_state_,
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 78e3643..65ac31fa 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5469,6 +5469,11 @@
+       status: "stable",
+     },
+     {
++      // https://crbug.com/589701327.
++      name: "PositionForPointSkipPseudoElement",
++      status: "stable",
++    },
++    {
+       name: "PositionOutsideTabSpanCheckSiblingNode",
+       status: "stable",
+     },
