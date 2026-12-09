@@ -1,10 +1,10 @@
 Chromium 159.0.8154.100 + the later changes of its release branch, up to
-fef563a2801616badaee2f3aa4f4be1784e191bc (refs/branch-heads/8154@{#2764}), for the
+f4386fd54f62bf986b8558a91fb791e29c9c9554 (refs/branch-heads/8154@{#2766}), for the
 159.0.8154.100 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.100.patch). The newest change it carries is
-8154@{#2764}.
+8154@{#2766}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..fef563a28016 and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.100..f4386fd54f62 and
 the dependencies whose DEPS revision changed: Dawn 4a7467e9a2b2..46ad51eec7db (under
 third_party/dawn/), Skia 0cd6a1608149..8dd5129a3385 (under third_party/skia/), V8
 b9b1968b93c6..acc05803fe17 (under v8/), as served by Gitiles, with scripts/chromium-
@@ -49,6 +49,7 @@ Commits contributing to it (oldest first):
   4687e2657ec8 [M159] [MimeHandlerView] Clear frame containers on navigation (8154@{#2761})
   1bccae4f3bd1 [M159] Fix case where ConnectJobs cancel other ConnectJobs on destruction. (8154@{#2762})
   fef563a28016 Roll commits from side projects in M159 (Dawn 9281163a15e7..46ad51eec7db, 8154@{#2764})
+  f4386fd54f62 [M159] [css] Don't hold a StyleImageCache entry across Fetch() (8154@{#2766})
 Dependency commits of those rolls that touch kept files:
   bca6dcd26423 [M159] [vulkan] Fix Win Intel multi-layer copy hang/crash (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.cpp)
   39a53a3d37bc [M159] [native] Fix off-by-one in oversized copy row thresholds (Dawn: src/dawn/native/BufferTextureCopyOversizedRow.cpp)
@@ -63,7 +64,7 @@ Dependency commits of those rolls that touch kept files:
   acc05803fe17 Version 15.9.128.65 (V8: include/v8-version.h)
 
 Checked: applies to the 159.0.8154.100 tree; every patched file is byte-identical to its
-version at fef563a28016 (or Dawn's 46ad51eec7db) (or Skia's 8dd5129a3385) (or V8's
+version at f4386fd54f62 (or Dawn's 46ad51eec7db) (or Skia's 8dd5129a3385) (or V8's
 acc05803fe17).
 
 Apply with git apply.
@@ -1749,6 +1750,48 @@ index 41d86ad..4607a5a 100644
  };
  
  void PossiblyScheduleNthPseudoInvalidations(Node& node);
+diff --git a/third_party/blink/renderer/core/css/style_image_cache.cc b/third_party/blink/renderer/core/css/style_image_cache.cc
+index 2da05297..b1ea0746 100644
+--- a/third_party/blink/renderer/core/css/style_image_cache.cc
++++ b/third_party/blink/renderer/core/css/style_image_cache.cc
+@@ -68,12 +68,11 @@
+ 
+   const KURL url_without_fragment =
+       MemoryCache::RemoveFragmentIdentifierIfNeeded(params.Url());
+-  auto& image_content =
+-      fetched_image_map_.insert(url_without_fragment.GetString(), nullptr)
+-          .stored_value->value;
+-  if (image_content && !image_content->ErrorOccurred()) {
+-    if (CanReuseImageContent(*image_content, params)) {
+-      return image_content.Get();
++  const auto it = fetched_image_map_.find(url_without_fragment.GetString());
++  if (it != fetched_image_map_.end() && it->value &&
++      !it->value->ErrorOccurred()) {
++    if (CanReuseImageContent(*it->value, params)) {
++      return it->value.Get();
+     }
+     // Defer mismatched requests (e.g. different CORS/credentials mode or
+     // referrer policy) to ResourceFetcher without clobbering the valid entry.
+@@ -86,11 +85,16 @@
+       request.GetCredentialsMode(),
+       request.GetReferrerPolicy(),
+   };
+-  image_content = ImageResourceContent::Fetch(params, fetcher);
++  // Fetch() can synchronously lay out an SVG image, which can resolve style
++  // for this document and insert into fetched_image_map_. Don't hold an
++  // iterator or reference into the map across it.
++  ImageResourceContent* image_content =
++      ImageResourceContent::Fetch(params, fetcher);
++  fetched_image_map_.Set(url_without_fragment.GetString(), image_content);
+   if (image_content) {
+-    cached_fetch_properties_.Set(image_content.Get(), properties);
++    cached_fetch_properties_.Set(image_content, properties);
+   }
+-  return image_content.Get();
++  return image_content;
+ }
+ 
+ void StyleImageCache::Trace(Visitor* visitor) const {
 diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
 index 65a4757..e3e92b4a 100644
 --- a/third_party/blink/renderer/core/dom/container_node.cc
