@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.101 tag, up to #2843 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.101 tag, up to #2848 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -203,29 +203,28 @@ KEYWORDS="~amd64 ~arm64"
 # re-entering keyframe model iteration (crbug 513791322; merged to 160; with its prerequisite, the
 # paint worklet stale value fix, crbug 581870108), display locks keeping a top-layer descendant's
 # layout objects (crbug 590200886; merged to 160; backported), WebUI searchbox handlers accepting
-# tab IDs from other profiles (crbugs 566858934, 579564006; merged to 160),
-# WebContentsModalDialogManager re-entered while iterating its dialogs (crbug 590077499; merged to
-# 160), the composebox query controller's destructor allowing observer re-entrancy (b:590930512;
-# merged to 160), WebUI searchbox handlers destroyed by navigating their own tab (b:580286718 and
-# related; merged to 160), the new tab page's application locale reads (crbug 407832571; merged to
-# 160), XRFrameProvider's frame timer outliving the provider (crbug 586643181; merged to 160),
-# grid fragmentation skipping or restarting items (crbugs 591950869, 591885441; merged to 160),
-# the Drive picker's invisible file name characters (crbug 587115071), WebUI omnibox popups
-# attaching to their window in several places (crbug 578985321; merged to 160), popup adoption
-# across profiles (crbug 578985321; merged to 160), background tabs' stale page context
-# eligibility (crbug 590094780; merged to 160), the tab picker's recent tab label (crbug
-# 591951430; merged to 160), the queued OpenUrlAsync() navigations owned by the tab (merged to
-# 160), InputStateModel's duplicated notify and rebuild calls (crbugs 591866023 and 587465818;
-# merged to 160), contextual tasks' tab context lost on title mismatches (crbug 586546098; merged
-# to 160), TurboFan's ReduceJSToObject() widening the receiver type (crbug 592586831; in V8's 16.0
-# branch), view transitions kept by the old document after SkipTransition() moved their element to
-# another document (crbug 591887568; merged to 160), ORB stripping the headers of blocked
-# responses in place, shared with cached signed exchanges (crbug 584002294; merged to 160), the
-# contextual searchbox using a session destroyed by its own lookup after a tab context fetch
-# (crbug 590484048; merged to 160), the PDF viewer accepting scripting messages from other origins
-# (crbug 589392173; merged to 160), the PDF plugin client updating Blink's selection and text
-# input synchronously from plugin callbacks (crbug 585383535; merged to 160), the native web
-# contents modal dialog manager used after a re-entrant close (crbug 590071831; merged to 160),
+# tab IDs from other profiles (crbugs 566858934, 579564006; merged to 160), the composebox query
+# controller's destructor allowing observer re-entrancy (b:590930512; merged to 160), WebUI
+# searchbox handlers destroyed by navigating their own tab (b:580286718 and related; merged to
+# 160), the new tab page's application locale reads (crbug 407832571; merged to 160),
+# XRFrameProvider's frame timer outliving the provider (crbug 586643181; merged to 160), grid
+# fragmentation skipping or restarting items (crbugs 591950869, 591885441; merged to 160), the
+# Drive picker's invisible file name characters (crbug 587115071), WebUI omnibox popups attaching
+# to their window in several places (crbug 578985321; merged to 160), popup adoption across
+# profiles (crbug 578985321; merged to 160), background tabs' stale page context eligibility
+# (crbug 590094780; merged to 160), the tab picker's recent tab label (crbug 591951430; merged to
+# 160), the queued OpenUrlAsync() navigations owned by the tab (merged to 160), InputStateModel's
+# duplicated notify and rebuild calls (crbugs 591866023 and 587465818; merged to 160), contextual
+# tasks' tab context lost on title mismatches (crbug 586546098; merged to 160), TurboFan's
+# ReduceJSToObject() widening the receiver type (crbug 592586831; in V8's 16.0 branch), view
+# transitions kept by the old document after SkipTransition() moved their element to another
+# document (crbug 591887568; merged to 160), ORB stripping the headers of blocked responses in
+# place, shared with cached signed exchanges (crbug 584002294; merged to 160), the contextual
+# searchbox using a session destroyed by its own lookup after a tab context fetch (crbug
+# 590484048; merged to 160), the PDF viewer accepting scripting messages from other origins (crbug
+# 589392173; merged to 160), the PDF plugin client updating Blink's selection and text input
+# synchronously from plugin callbacks (crbug 585383535; merged to 160), the native web contents
+# modal dialog manager used after a re-entrant close (crbug 590071831; merged to 160),
 # same-document history navigations sending a frame entry's state to a RenderFrameHost of another
 # site (crbugs 584893933, 586072209; merged to 160), content settings observers notified twice
 # after the first call destroyed them (crbug 591887565; merged to 160), Dawn splitting oversized
@@ -260,7 +259,6 @@ CHROMIUM_FIXES=(
 	chromium-159-cc-impl-only-event-reentrancy.patch
 	chromium-159-display-lock-top-layer-detach.patch
 	chromium-159-searchbox-tab-ids-same-profile.patch
-	chromium-159-web-modal-dialog-reconcile.patch
 	chromium-159-composebox-controller-dtor-notify.patch
 	chromium-159-searchbox-post-own-tab-navigations.patch
 	chromium-159-ntp-application-locale-storage.patch
