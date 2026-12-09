@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.101 tag, up to #2806 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.101 tag, up to #2807 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -243,11 +243,10 @@ KEYWORDS="~amd64 ~arm64"
 # merged to 160; backported), DownloadRequestLimiter's tab states and limiter freed by re-entrant
 # calls while still in use (crbug 590484045; merged to 160; backported), caret positions anchored
 # on pseudo-elements, which handed a live ::view-transition pseudo-element to page script (crbug
-# 589701327; merged to 160), layout roots marked inside a size container's skipped subtree when
-# counters changed (crbug 591937781; merged to 160), speculation rules updating candidates on a
-# dirty tree, where slot assignment could change the pending links being iterated (crbugs
-# 567651964, 589816930; merged to 160), and speculation rules walking display-locked roots after a
-# forced update that left style dirty (crbug 567651964; merged to 160).
+# 589701327; merged to 160), speculation rules updating candidates on a dirty tree, where slot
+# assignment could change the pending links being iterated (crbugs 567651964, 589816930; merged to
+# 160), and speculation rules walking display-locked roots after a forced update that left style
+# dirty (crbug 567651964; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.101-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -294,7 +293,6 @@ CHROMIUM_FIXES=(
 	chromium-159-delay-scroll-offset-clamp-per-frame-view.patch
 	chromium-159-download-request-limiter-lifecycle.patch
 	chromium-159-caret-position-skip-pseudo-elements.patch
-	chromium-159-counters-disallow-style-recalc-skip.patch
 	chromium-159-speculation-rules-defer-dirty-style-update.patch
 	chromium-159-speculation-rules-skip-dirty-force-update-walk.patch
 )
