@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.101 tag, up to #2837 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.101 tag, up to #2843 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -231,24 +231,22 @@ KEYWORDS="~amd64 ~arm64"
 # after the first call destroyed them (crbug 591887565; merged to 160), Dawn splitting oversized
 # depth/stencil buffer copies into per-row sub-copies (crbug 590159189; in Dawn's 160 branch;
 # backported), Dawn's Stencil8 texture-to-buffer blit ORing copied bytes into the buffer's old
-# contents (crbug 590159189; in Dawn's 160 branch), TextTracks left registered with a media
-# element's old document's StyleEngine after removal or adoption (crbug 591253717; merged to 160;
-# backported), the Lens Overlay saving screenshot crops on request of its WebUI although the
-# option is unshipped (crbug 588526935; removed in 160; own fix), scroll offset clamping freeing
-# its static list while iterating it when an SVG image's layout runs a nested clamp scope (crbug
-# 589094220; merged to 160; backported), DownloadRequestLimiter's tab states and limiter freed by
-# re-entrant calls while still in use (crbug 590484045; merged to 160; backported), caret
-# positions anchored on pseudo-elements, which handed a live ::view-transition pseudo-element to
-# page script (crbug 589701327; merged to 160), speculation rules updating candidates on a dirty
-# tree, where slot assignment could change the pending links being iterated (crbugs 567651964,
-# 589816930; merged to 160), speculation rules walking display-locked roots after a forced update
-# that left style dirty (crbug 567651964; merged to 160), permission decisions using a requesting
-# RenderFrameHost that the tab update had destroyed (crbug 592817720; merged to 160),
-# PermissionServiceImpl::RevokePermission() using the service after observers destroyed it (crbug
-# 592817718; merged to 160), the GPU process's passthrough decoder attaching read-only
-# SharedImages to framebuffers and pixel local storage (crbug 586662561; merged to 160), and V8's
-# property lookups skipping regular properties while processing non-masking interceptors (crbug
-# 589215591; in V8's 16.0 branch).
+# contents (crbug 590159189; in Dawn's 160 branch), the Lens Overlay saving screenshot crops on
+# request of its WebUI although the option is unshipped (crbug 588526935; removed in 160; own
+# fix), scroll offset clamping freeing its static list while iterating it when an SVG image's
+# layout runs a nested clamp scope (crbug 589094220; merged to 160; backported),
+# DownloadRequestLimiter's tab states and limiter freed by re-entrant calls while still in use
+# (crbug 590484045; merged to 160; backported), caret positions anchored on pseudo-elements, which
+# handed a live ::view-transition pseudo-element to page script (crbug 589701327; merged to 160),
+# speculation rules updating candidates on a dirty tree, where slot assignment could change the
+# pending links being iterated (crbugs 567651964, 589816930; merged to 160), speculation rules
+# walking display-locked roots after a forced update that left style dirty (crbug 567651964;
+# merged to 160), permission decisions using a requesting RenderFrameHost that the tab update had
+# destroyed (crbug 592817720; merged to 160), PermissionServiceImpl::RevokePermission() using the
+# service after observers destroyed it (crbug 592817718; merged to 160), the GPU process's
+# passthrough decoder attaching read-only SharedImages to framebuffers and pixel local storage
+# (crbug 586662561; merged to 160), and V8's property lookups skipping regular properties while
+# processing non-masking interceptors (crbug 589215591; in V8's 16.0 branch).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.101-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -287,7 +285,6 @@ CHROMIUM_FIXES=(
 	chromium-159-content-settings-observer-single-call.patch
 	chromium-159-dawn-depth-stencil-oversized-copies.patch
 	chromium-159-dawn-stencil8-blit-mask.patch
-	chromium-159-text-track-style-engine-registration.patch
 	chromium-159-lens-overlay-save-as-image-noop.patch
 	chromium-159-delay-scroll-offset-clamp-per-frame-view.patch
 	chromium-159-download-request-limiter-lifecycle.patch
