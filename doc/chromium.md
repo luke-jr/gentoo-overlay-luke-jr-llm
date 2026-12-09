@@ -33,13 +33,11 @@ masked) keeps the previous set and its packages.
 3. Google's Linux Stable needs only `amd64`. For Early Stable and the bleeding-edge `_p<N>_pre`
    builds, accept `~amd64` for `www-client/chromium` and the overlay packages they build with (their
    newer versions are `~amd64`). The Beta (`SLOT="beta"`) and the next major's builds before it (Canary: `SLOT="canary"`, Dev: `SLOT="unstable"`) have no keywords: accept them with `**`
-   (e.g. `=www-client/chromium-160* **` in `package.accept_keywords`; there is no Beta while the Linux Beta is the Early Stable),
-   and the same for the overlay package versions only they build with (for 160: `=dev-build/gn-0.2658 **`,
-   `dev-util/chromium-node-modules:160 **`, `dev-util/chromium-rust-crates:160 **`,
-   `dev-util/chromium-icu4x-datagen:160 **` and the `dev-util/crubit` build for your Rust, e.g.
-   `=dev-util/crubit-1.98.1_p20261126 **`; `emerge`
-   names any it is missing; gn is one slot and 158/159 can't use 160's gn, so building one of them
-   swaps gn back to 0.2616). Don't unmask `www-client/chromium`: since
+   (e.g. `=www-client/chromium-161* **` in `package.accept_keywords`; there is no Beta while the Linux Beta is the Early Stable,
+   as 160.0.8195.19 is since 2026-12-09), and the same for the overlay package versions only they
+   build with (none now: 160's, e.g. `gn-0.2658` and `dev-util/crubit-*_p20261126`, are `~amd64`
+   since 160 became Early Stable; `emerge` names any it is missing; gn is one slot and 159 can't
+   use 160's gn, so building 159 swaps gn back to 0.2616). Don't unmask `www-client/chromium`: since
    2026-11-05 (bug #982204), `::gentoo`'s `profiles/package.mask` masks only
    `<www-client/chromium-151.0.7922.169-r1`, and an unmask entry would also override the
    overlay's `profiles/package.mask`, which masks versions with known unfixed vulnerabilities.
@@ -340,13 +338,14 @@ OpenXR's with `USE=-openxr`, XNNPACK's RISC-V kernels).
 
 ## 160
 
-`160.0.8195.36_p1067_pre` is 160's Beta build: the 160.0.8195.36 tag (the newest of 160's release
-branch, `refs/branch-heads/8195`, cut 2026-12-01: 8195@{#988}) plus the branch up to 8195@{#1067}
+`160.0.8195.36_p1077_pre` is 160's bleeding-edge build: the 160.0.8195.36 tag (the newest of 160's release
+branch, `refs/branch-heads/8195`, cut 2026-12-01: 8195@{#988}) plus the branch up to 8195@{#1077}
 (`files/chromium-160.0.8195.36-branch-fixes.patch`), from Google's lite
-tarball of 160.0.8195.11 (the newest 160 tarball; the Linux Beta is 160.0.8195.7) plus
+tarball of 160.0.8195.11 plus
 `files/chromium-160.0.8195.11-to-160.0.8195.36.patch`:
-`SLOT="beta/fixes"` since 160.0.8195.7 became the Linux Beta (2026-12-02; `unstable/fixes` before), no
-keywords. Before the branch point the port followed
+`SLOT="stable/fixes"`, `~amd64 ~arm64`, since 160 became Google's Early Stable (160.0.8195.19/.20,
+2026-12-09); `beta/fixes` (no keywords) from 2026-12-02, when 160.0.8195.7 became the Linux Beta,
+`unstable/fixes` before. Before the branch point the port followed
 Google's Linux Canary (160.0.8191.0, 2026-11-29, `SLOT="canary"`), which had replaced 160.0.8171.0
 (Linux Dev, 2026-11-20). Differences from 159:
 - Pins: gn 0.2658 (8195.3 pins 0.2660, two internal cleanups later); Crubit commit 20261126
