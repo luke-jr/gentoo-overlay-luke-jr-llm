@@ -1,10 +1,10 @@
 Chromium 159.0.8154.101 + the later changes of its release branch, up to
-6b691761b5e9361dd5cd5b968a2fcf7da9a67186 (refs/branch-heads/8154@{#2796}), for the
+dc1508a1a5f517b9a040f922675de8db865b1be2 (refs/branch-heads/8154@{#2798}), for the
 159.0.8154.101 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.101.patch). The newest change it carries is
-8154@{#2796}.
+8154@{#2798}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..6b691761b5e9 and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..dc1508a1a5f5 and
 the dependency whose DEPS revision changed: Dawn 9281163a15e7..46ad51eec7db (under
 third_party/dawn/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
 (filter.py --branch-fixes, against the 159.0.8154.101 tree's files): left out are files not
@@ -23,11 +23,13 @@ Commits contributing to it (oldest first):
   298cd3833faa [M159] Guard lifecycle and proxy cleanup against re-entrancy (8154@{#2769})
   f9e6217116c8 [M159] Abort editing commands when the frame navigates to a new Document (8154@{#2781})
   6b691761b5e9 [M159] [FSA] Look up grants by path while revoking them (8154@{#2796})
+  018ac7d5f990 [M159] Revert "Restricted DevTools timezone and locale overrides to trusted sessions" (8154@{#2797})
+  dc1508a1a5f5 [M159] [ServiceWorker] Protect ServiceWorkerVersion lifetime in FinishRequest (8154@{#2798})
 Dependency commits of those rolls that touch kept files:
   46ad51eec7db [M159] vulkan: under toggle, disguise matrix multiply operands (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.h, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/dawn/native/vulkan/VulkanInfo.cpp, src/dawn/native/vulkan/VulkanInfo.h, src/dawn/tests/BUILD.gn, src/tint/cmd/tint/main.cc, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/BUILD.bazel, src/tint/lang/spirv/writer/raise/BUILD.cmake, src/tint/lang/spirv/writer/raise/BUILD.gn, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
 
 Checked: applies to the 159.0.8154.101 tree; every patched file is byte-identical to its
-version at 6b691761b5e9 (or Dawn's 46ad51eec7db).
+version at dc1508a1a5f5 (or Dawn's 46ad51eec7db).
 
 Apply with git apply.
 
@@ -356,6 +358,114 @@ index 28e0b7b1..a0e3d3c 100644
        // After deleting the proxy we will not have either a proxy or
        // main frame associated with the RenderViewHost. Do not allow
        // it to be used for new navigations in this inconsistent state.
+diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
+index 47f5dc4a..1f1795ea 100644
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -712,7 +712,7 @@
+ }
+ 
+ void ServiceWorkerVersion::ScheduleUpdate() {
+-  if (!context_) {
++  if (!context_ || in_dtor_) {
+     return;
+   }
+   if (update_timer_.IsRunning()) {
+@@ -843,8 +843,8 @@
+           : base::TimeDelta::Max();
+   int request_id = StartRequestWithCustomTimeout(
+       ServiceWorkerMetrics::EventType::EXTERNAL_REQUEST,
+-      base::BindOnce(&ServiceWorkerVersion::CleanUpExternalRequest, this,
+-                     request_uuid),
++      base::BindOnce(&ServiceWorkerVersion::CleanUpExternalRequest,
++                     weak_factory_.GetWeakPtr(), request_uuid),
+       request_timeout, CONTINUE_ON_TIMEOUT);
+   external_request_uuid_to_request_id_[request_uuid] = request_id;
+ 
+@@ -870,6 +870,14 @@
+   if (!request) {
+     return false;
+   }
++  // Protect `this` because removing `request_id` from `inflight_requests_`
++  // destroys the request's `error_callback`, which may hold the final
++  // reference to `this`, and `OnNoWorkInBrowser()` may also drop references.
++  scoped_refptr<ServiceWorkerVersion> protect;
++  if (!in_dtor_) {
++    protect = this;
++  }
++
+   ServiceWorkerMetrics::RecordEventDuration(
+       request->event_type, tick_clock_->NowTicks() - request->start_time_ticks,
+       was_handled, fetch_count);
+@@ -894,10 +902,14 @@
+     // Equivalent to the previous, non-optional iterator behavior. Maybe unsafe.
+     request_timeouts_.erase(request->timeout_iter.value_or({}));
+   }
++  // Move `error_callback` to the stack before erasing so its destructor cannot
++  // run while `inflight_requests_` is mid-removal.
++  StatusCallback error_callback = std::move(request->error_callback);
+   inflight_requests_.Remove(request_id);
+   // TODO(crbug.com/40864997): remove the following DCHECK when the cause
+   // identified.
+   DCHECK_EQ(request_timeouts_.size(), inflight_requests_.size());
++  error_callback.Reset();
+ 
+   if (!HasWorkInBrowser()) {
+     OnNoWorkInBrowser();
+@@ -3451,6 +3463,9 @@
+ 
+ void ServiceWorkerVersion::OnNoWorkInBrowser() {
+   DCHECK(!HasWorkInBrowser());
++  if (in_dtor_) {
++    return;
++  }
+   // StartExternalRequest() calls AddKeepAlive(), which cancels the renderer's
+   // idle timer. Once all browser requests finish, notify the renderer once to
+   // reschedule its idle timer for the external keepalive.
+diff --git a/content/web_test/browser/devtools_protocol_test_bindings.cc b/content/web_test/browser/devtools_protocol_test_bindings.cc
+index 750acc6..42f82b4 100644
+--- a/content/web_test/browser/devtools_protocol_test_bindings.cc
++++ b/content/web_test/browser/devtools_protocol_test_bindings.cc
+@@ -178,10 +178,6 @@
+   if (*method == "setAllowUnsafeOperations" && params && params->size() == 1) {
+     allow_unsafe_operations_ = (*params)[0].GetIfBool().value_or(false);
+   }
+-
+-  if (*method == "setIsTrusted" && params && params->size() == 1) {
+-    is_trusted_ = (*params)[0].GetIfBool().value_or(false);
+-  }
+ }
+ 
+ void DevToolsProtocolTestBindings::DispatchProtocolMessage(
+@@ -228,8 +224,4 @@
+   return allow_unsafe_operations_;
+ }
+ 
+-bool DevToolsProtocolTestBindings::IsTrusted() {
+-  return is_trusted_;
+-}
+-
+ }  // namespace content
+diff --git a/content/web_test/browser/devtools_protocol_test_bindings.h b/content/web_test/browser/devtools_protocol_test_bindings.h
+index 51c9916..b08bc9c 100644
+--- a/content/web_test/browser/devtools_protocol_test_bindings.h
++++ b/content/web_test/browser/devtools_protocol_test_bindings.h
+@@ -35,7 +35,6 @@
+   void DispatchProtocolMessage(DevToolsAgentHost* agent_host,
+                                base::span<const uint8_t> message) override;
+   bool AllowUnsafeOperations() override;
+-  bool IsTrusted() override;
+ 
+   // WebContentsObserver overrides
+   void ReadyToCommitNavigation(NavigationHandle* navigation_handle) override;
+@@ -60,7 +59,6 @@
+   bool log_enabled_ = false;
+   // Whether CDP has access to unsafe operations.
+   bool allow_unsafe_operations_ = true;
+-  bool is_trusted_ = true;
+ };
+ 
+ }  // namespace content
 diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
 index def9a888..433bbcd 100644
 --- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
@@ -1456,6 +1566,173 @@ index 7980a6f4..6df681b 100644
  
    WritingMode writing_mode = WritingMode::kHorizontalTb;
    const Node* node =
+diff --git a/third_party/blink/renderer/core/inspector/devtools_session.cc b/third_party/blink/renderer/core/inspector/devtools_session.cc
+index c74851d..ab4d7b5 100644
+--- a/third_party/blink/renderer/core/inspector/devtools_session.cc
++++ b/third_party/blink/renderer/core/inspector/devtools_session.cc
+@@ -265,8 +265,7 @@
+ void DevToolsSession::Append(InspectorAgent* agent) {
+   agents_.push_back(agent);
+   agent->Init(agent_->probe_sink_.Get(), inspector_backend_dispatcher_.get(),
+-              &session_state_, v8_session_,
+-              ClientIsTrusted(client_is_trusted_));
++              &session_state_, v8_session_);
+ }
+ 
+ void DevToolsSession::Detach() {
+diff --git a/third_party/blink/renderer/core/inspector/inspector_base_agent.h b/third_party/blink/renderer/core/inspector/inspector_base_agent.h
+index 93eed22..519c1a79 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_base_agent.h
++++ b/third_party/blink/renderer/core/inspector/inspector_base_agent.h
+@@ -31,7 +31,6 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_INSPECTOR_INSPECTOR_BASE_AGENT_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_INSPECTOR_INSPECTOR_BASE_AGENT_H_
+ 
+-#include "base/types/strong_alias.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/core_probe_sink.h"
+ #include "third_party/blink/renderer/core/inspector/inspector_session_state.h"
+@@ -43,8 +42,6 @@
+ 
+ namespace blink {
+ 
+-using ClientIsTrusted = base::StrongAlias<class ClientIsTrustedTag, bool>;
+-
+ class LocalFrame;
+ 
+ class CORE_EXPORT InspectorAgent : public GarbageCollected<InspectorAgent> {
+@@ -60,8 +57,7 @@
+   virtual void Init(CoreProbeSink*,
+                     protocol::UberDispatcher*,
+                     InspectorSessionState*,
+-                    V8SessionHolder,
+-                    ClientIsTrusted) = 0;
++                    V8SessionHolder) = 0;
+   virtual void Dispose() = 0;
+ };
+ 
+@@ -72,8 +68,7 @@
+   void Init(CoreProbeSink* instrumenting_agents,
+             protocol::UberDispatcher* dispatcher,
+             InspectorSessionState* session_state,
+-            V8SessionHolder v8_session,
+-            ClientIsTrusted client_is_trusted) override {
++            V8SessionHolder v8_session) override {
+     instrumenting_agents_ = instrumenting_agents;
+     frontend_.reset(
+         new typename DomainMetainfo::FrontendClass(dispatcher->channel()));
+@@ -81,7 +76,6 @@
+ 
+     agent_state_.InitFrom(session_state);
+     v8_session_ = std::move(v8_session);
+-    client_is_trusted_ = client_is_trusted.value();
+   }
+ 
+   protocol::Response disable() override {
+@@ -101,7 +95,6 @@
+   }
+ 
+   V8SessionHolder V8Session() const { return v8_session_; }
+-  bool IsTrustedClient() const { return client_is_trusted_; }
+ 
+  protected:
+   InspectorBaseAgent() : agent_state_(DomainMetainfo::domainName) {}
+@@ -114,7 +107,6 @@
+ 
+   Member<CoreProbeSink> instrumenting_agents_;
+   InspectorAgentState agent_state_;
+-  bool client_is_trusted_ = false;
+ 
+  private:
+   std::unique_ptr<typename DomainMetainfo::FrontendClass> frontend_;
+diff --git a/third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc b/third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc
+index 1d3875a7..26715f05 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc
+@@ -1049,10 +1049,6 @@
+ 
+ protocol::Response InspectorEmulationAgent::setLocaleOverride(
+     std::optional<String> maybe_locale) {
+-  if (!IsTrustedClient()) {
+-    return protocol::Response::ServerError(
+-        "Locale override is only available to trusted clients");
+-  }
+   String locale = maybe_locale.value_or(String());
+   String error = LocaleController::instance().SetLocaleOverride(
+       locale, locale_override_.Get().empty());
+@@ -1064,10 +1060,6 @@
+ 
+ protocol::Response InspectorEmulationAgent::setTimezoneOverride(
+     const String& timezone_id) {
+-  if (!IsTrustedClient()) {
+-    return protocol::Response::ServerError(
+-        "Timezone override is only available to trusted clients");
+-  }
+   if (timezone_id.empty()) {
+     timezone_override_.reset();
+   } else {
+diff --git a/third_party/blink/renderer/core/inspector/inspector_network_agent.cc b/third_party/blink/renderer/core/inspector/inspector_network_agent.cc
+index f3b1cb3..faba3fca 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_network_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_network_agent.cc
+@@ -828,10 +828,9 @@
+ void InspectorNetworkAgent::Init(CoreProbeSink* instrumenting_agents,
+                                  protocol::UberDispatcher* dispatcher,
+                                  InspectorSessionState* session_state,
+-                                 V8SessionHolder v8_session,
+-                                 ClientIsTrusted client_is_trusted) {
++                                 V8SessionHolder v8_session) {
+   InspectorBaseAgent::Init(instrumenting_agents, dispatcher, session_state,
+-                           v8_session, client_is_trusted);
++                           v8_session);
+   extra_request_headers_.clear();
+   const auto* reattach_state = session_state->ReattachState();
+   if (reattach_state && reattach_state->browser_originating_session_state) {
+diff --git a/third_party/blink/renderer/core/inspector/inspector_network_agent.h b/third_party/blink/renderer/core/inspector/inspector_network_agent.h
+index 2ecd5a3..7ec0a30 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_network_agent.h
++++ b/third_party/blink/renderer/core/inspector/inspector_network_agent.h
+@@ -100,8 +100,7 @@
+   void Init(CoreProbeSink*,
+             protocol::UberDispatcher*,
+             InspectorSessionState*,
+-            V8SessionHolder,
+-            ClientIsTrusted) override;
++            V8SessionHolder) override;
+ 
+   void Restore() override;
+ 
+diff --git a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
+index bb2e9d1..eb5d06a 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
+@@ -556,10 +556,8 @@
+ void InspectorOverlayAgent::Init(CoreProbeSink* instrumenting_agents,
+                                  protocol::UberDispatcher* dispatcher,
+                                  InspectorSessionState* state,
+-                                 V8SessionHolder v8_session,
+-                                 ClientIsTrusted client_is_trusted) {
+-  InspectorBaseAgent::Init(instrumenting_agents, dispatcher, state, v8_session,
+-                           client_is_trusted);
++                                 V8SessionHolder v8_session) {
++  InspectorBaseAgent::Init(instrumenting_agents, dispatcher, state, v8_session);
+   const auto* reattach_state = state->ReattachState();
+   if (reattach_state && reattach_state->browser_originating_session_state) {
+     const auto& browser_state =
+diff --git a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.h b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.h
+index ba6b32c..7d699c32 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.h
++++ b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.h
+@@ -307,8 +307,7 @@
+   void Init(CoreProbeSink*,
+             protocol::UberDispatcher*,
+             InspectorSessionState*,
+-            V8SessionHolder,
+-            ClientIsTrusted) override;
++            V8SessionHolder) override;
+   void Restore() override;
+   void Dispose() override;
+ 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 index ed0e3ca..786e4f95 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
