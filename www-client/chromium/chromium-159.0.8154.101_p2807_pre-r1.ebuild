@@ -247,9 +247,10 @@ KEYWORDS="~amd64 ~arm64"
 # assignment could change the pending links being iterated (crbugs 567651964, 589816930; merged to
 # 160), speculation rules walking display-locked roots after a forced update that left style dirty
 # (crbug 567651964; merged to 160), permission decisions using a requesting RenderFrameHost that
-# the tab update had destroyed (crbug 592817720; merged to 160), and
+# the tab update had destroyed (crbug 592817720; merged to 160),
 # PermissionServiceImpl::RevokePermission() using the service after observers destroyed it (crbug
-# 592817718; merged to 160).
+# 592817718; merged to 160), and the GPU process's passthrough decoder attaching read-only
+# SharedImages to framebuffers and pixel local storage (crbug 586662561; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.101-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -300,6 +301,7 @@ CHROMIUM_FIXES=(
 	chromium-159-speculation-rules-skip-dirty-force-update-walk.patch
 	chromium-159-permission-context-rfh-after-tab-update.patch
 	chromium-159-permission-service-revoke-weak-this.patch
+	chromium-159-gpu-shared-image-pls-write-usage.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
