@@ -7,15 +7,13 @@ EAPI=8
 # version: upstream's pins (set before inherit: the eclass's global scope uses them), and
 # the patches and fixes it applies.
 
-GN_MIN_VER=0.2616
-# gn 0.2658 and later reject these BUILD.gn files (see GN_BELOW_VER in the eclass).
-GN_BELOW_VER=0.2658
+GN_MIN_VER=0.2658
 # chromium-tools/get-chromium-toolchain-strings.py (or just use Chromicler)
-# Node for M145+ should be 24.12.0 but that's not packaged in Gentoo yet. See #969145
 TEST_FONT="9c07d19d9c5ee1ff94f717e6fb17e0c8c354e6f9"
-BUNDLED_CLANG_VER="llvmorg-24-init-17044-gc3223914-1"
-BUNDLED_RUST_VER="96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-4"
-NODE_VER="24.12.0"
+BUNDLED_CLANG_VER="llvmorg-24-init-22876-g87a9299d-2"
+BUNDLED_RUST_VER="b8794ab3b96cbe1cd0698ecec35b7ffcedc9e995-1"
+# third_party/node/update_node_binaries (NODE_VERSION)
+NODE_VER="26.13.1"
 GO_MIN_VER="1.25.0"
 ESBUILD_VER="0.28.2"
 # TypeScript 7 compiler (tsgo); third_party/typescript/linux-amd64/src/package.json
@@ -42,13 +40,13 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 # The dev-util/crubit this version needs: <Rust version>_p<CRUBIT_DATE>, the commit date of
 # CRUBIT_REVISION in tools/rust/update_rust.py (each Crubit version has its own slot). BDEPEND
 # names the one for RUST_MIN_VER, the only Rust that goes with LLVM_COMPAT.
-CRUBIT_DATE="20261104"
+CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
-COPIUM_COMMIT="8f644ae974c69af28134dd8b3b4ca4cf20bfe602"
-# 159.0.8154.101, the 159 branch's newest tag, has no tarball: built from Google's lite tarball
-# of 159.0.8154.58 (the newest 159 tarball) plus files/chromium-159.0.8154.58-to-159.0.8154.101.patch
-# (see its header).
-CHROMIUM_TARBALL_PV="159.0.8154.58"
+COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
+# 160.0.8195.36, the 160 branch's newest tag (8195@{#988}), has no tarball: built from Google's
+# lite tarball of 160.0.8195.11 plus
+# files/chromium-160.0.8195.11-to-160.0.8195.36.patch (see its header).
+CHROMIUM_TARBALL_PV="160.0.8195.11"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
@@ -56,7 +54,7 @@ CHROMIUM_TARBALL_PV="159.0.8154.58"
 ANGLE_GL_REGISTRY_COMMIT=9cb90ca4902d588bef3c830fbb1da484893bd5fb
 ANGLE_EGL_REGISTRY_COMMIT=7dea2ed79187cd13f76183c4b9100159b9e3e071
 ANGLE_CL_DOCS_COMMIT=5b4ca15f0e5a5be87b56b99f652f728e05cab587
-VULKAN_HEADERS_COMMIT=88487f687f3100ebe1d3559a8a34d971ee85b977
+VULKAN_HEADERS_COMMIT=d277a0a3cda9c682708c93279f0c72cd6b0ae3f3
 ANGLE_PERFECT_HASH_VER=0.2.1
 # Inputs of ICU's generated files (files/chromium-icu-regen.sh): Unicode's release files for
 # the Unicode version of the bundled ICU, and the generators from ICU's repository that its
@@ -81,8 +79,8 @@ DAWN_GO_MODULES="
 	github.com/tidwall/jsonc@v0.3.3
 "
 # Vulkan-Docs' header generator script, which Vulkan-Headers (third_party/vulkan-headers) doesn't
-# ship (its registry has the rest), at the tag of the headers' version (v1.4.368).
-VULKAN_DOCS_COMMIT="fa30d4e312e843193601be7cb926c7e25d9ec885"
+# ship (its registry has the rest), at the tag of the headers' version (v1.4.369).
+VULKAN_DOCS_COMMIT="33d3353757d83d6aca683120114fe74cc4eaf8fb"
 # SwiftShader's Vulkan headers (third_party/swiftshader/include): its C headers come from the
 # registry of Vulkan-Headers v1.4.355 (the video headers: v1.4.322's), made with Vulkan-Docs'
 # genvk.py at the same tags, its C++ headers from Vulkan-Hpp v1.4.355's generator (with the
@@ -120,11 +118,13 @@ PDFIUM_LIBTIFF_COMMIT="d01a94be176f5f6a87f7ee1c0b32e65416aa2b4d"
 # The sources of the CDDL chromium-bidi makes its protocol types from (its
 # tools/update_bidi_types.py): the specs' sources at the commits current when
 # its checked-in types were last regenerated, and the extraction script of the
-# WebDriver BiDi spec. Repository, commit, files (see the eclass's src_prepare).
+# WebDriver BiDi spec. Repository, commit, files (see the eclass's src_prepare). Web Bluetooth's
+# is the head of its pull request #672 (bluetooth.simulateGattMtuChange), whose CDDL chromium-bidi
+# 160 added to its types ahead of the spec.
 CHROMIUM_BIDI_SPECS="
 	w3c/webdriver-bidi:ff4f83dfae2c8c51482acd503c50fb5abfac2cca:index.bs,scripts/cddl/generate.js,scripts/cddl/utils.js
 	w3c/permissions:0051a836a92c4f8e37d016f261bbbed5b6312b96:index.html
-	WebBluetoothCG/web-bluetooth:2e451c162f6a3f2277f86104223de4630710506e:index.bs
+	WebBluetoothCG/web-bluetooth:0d803570575d14bad94e9da91773a2ff52947fb0:index.bs
 	WICG/nav-speculation:55f0c9565659d4af2fda2cb93060c17a04feb7fd:prefetch.bs
 	WICG/ua-client-hints:6cf1025597fe4ee96063f32e94442613a7fa77f9:index.bs
 	w3c-fedid/digital-credentials:b31343b4890a39ad3aa6d2bf066db1069458da4f:index.html
@@ -159,11 +159,16 @@ HB_UCD_FILES="ArabicShaping Blocks DerivedCoreProperties IndicPositionalCategory
 	Scripts UnicodeData emoji/emoji-data"
 HB_PACKTAB_VER="1.9.0"
 
+# The Unicode version of Blink's emoji property table (character_emoji_data.h, made from
+# emoji-data.txt; see the eclass's chromium_regen_blink_emoji).
+BLINK_EMOJI_UNICODE_VER="18.0.0"
+
 # Selenium's sources at the revision chromedriver's atoms (third_party/selenium-atoms) are built
 # from (its README.chromium), for building them without Closure Compiler (see the eclass's src_prepare).
 SELENIUM_COMMIT="c0b8ff6451419542dcecc53c922e1a79e4dc3940"
 
-# 159's tools/crates/gnrt is 158's.
+# gnrt:158 (158's tools/crates/gnrt): 160's only drops the allow_first_party_usage crate setting,
+# which its gnrt_config.toml no longer uses, so both write the same BUILD.gn files.
 CHROMIUM_GNRT_SLOT=158
 
 # ICU4X's baked data (third_party/rust/icu4x_data, see the eclass's chromium_regen_icu4x_data):
@@ -192,107 +197,20 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.101 tag, up to #2848 (see its header), and the
-# carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
-# and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
-# dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
-# 587542721), the composebox query controller's re-entrant destruction (b:590930512),
-# ResponseBodyLoader's buffer handling (crbug 590363717; on main only), V8 Maglev's root-constant
-# checks of constant inputs (crbug 590772715; in V8's 16.0 branch), Autofill AI's cached encrypted
-# SPII outliving its TTL (crbug 548257908; merged to 160), cc's impl-only animation events
-# re-entering keyframe model iteration (crbug 513791322; merged to 160; with its prerequisite, the
-# paint worklet stale value fix, crbug 581870108), display locks keeping a top-layer descendant's
-# layout objects (crbug 590200886; merged to 160; backported), WebUI searchbox handlers accepting
-# tab IDs from other profiles (crbugs 566858934, 579564006; merged to 160), the composebox query
-# controller's destructor allowing observer re-entrancy (b:590930512; merged to 160), WebUI
-# searchbox handlers destroyed by navigating their own tab (b:580286718 and related; merged to
-# 160), the new tab page's application locale reads (crbug 407832571; merged to 160),
-# XRFrameProvider's frame timer outliving the provider (crbug 586643181; merged to 160), grid
-# fragmentation skipping or restarting items (crbugs 591950869, 591885441; merged to 160), the
-# Drive picker's invisible file name characters (crbug 587115071), WebUI omnibox popups attaching
-# to their window in several places (crbug 578985321; merged to 160), popup adoption across
-# profiles (crbug 578985321; merged to 160), background tabs' stale page context eligibility
-# (crbug 590094780; merged to 160), the tab picker's recent tab label (crbug 591951430; merged to
-# 160), the queued OpenUrlAsync() navigations owned by the tab (merged to 160), InputStateModel's
-# duplicated notify and rebuild calls (crbugs 591866023 and 587465818; merged to 160), contextual
-# tasks' tab context lost on title mismatches (crbug 586546098; merged to 160), TurboFan's
-# ReduceJSToObject() widening the receiver type (crbug 592586831; in V8's 16.0 branch), view
-# transitions kept by the old document after SkipTransition() moved their element to another
-# document (crbug 591887568; merged to 160), ORB stripping the headers of blocked responses in
-# place, shared with cached signed exchanges (crbug 584002294; merged to 160), the contextual
-# searchbox using a session destroyed by its own lookup after a tab context fetch (crbug
-# 590484048; merged to 160), the PDF viewer accepting scripting messages from other origins (crbug
-# 589392173; merged to 160), the PDF plugin client updating Blink's selection and text input
-# synchronously from plugin callbacks (crbug 585383535; merged to 160), the native web contents
-# modal dialog manager used after a re-entrant close (crbug 590071831; merged to 160),
-# same-document history navigations sending a frame entry's state to a RenderFrameHost of another
-# site (crbugs 584893933, 586072209; merged to 160), content settings observers notified twice
-# after the first call destroyed them (crbug 591887565; merged to 160), Dawn splitting oversized
-# depth/stencil buffer copies into per-row sub-copies (crbug 590159189; in Dawn's 160 branch;
-# backported), Dawn's Stencil8 texture-to-buffer blit ORing copied bytes into the buffer's old
-# contents (crbug 590159189; in Dawn's 160 branch), the Lens Overlay saving screenshot crops on
-# request of its WebUI although the option is unshipped (crbug 588526935; removed in 160; own
-# fix), scroll offset clamping freeing its static list while iterating it when an SVG image's
-# layout runs a nested clamp scope (crbug 589094220; merged to 160; backported),
-# DownloadRequestLimiter's tab states and limiter freed by re-entrant calls while still in use
-# (crbug 590484045; merged to 160; backported), caret positions anchored on pseudo-elements, which
-# handed a live ::view-transition pseudo-element to page script (crbug 589701327; merged to 160),
-# speculation rules updating candidates on a dirty tree, where slot assignment could change the
-# pending links being iterated (crbugs 567651964, 589816930; merged to 160), speculation rules
-# walking display-locked roots after a forced update that left style dirty (crbug 567651964;
-# merged to 160), permission decisions using a requesting RenderFrameHost that the tab update had
-# destroyed (crbug 592817720; merged to 160), PermissionServiceImpl::RevokePermission() using the
-# service after observers destroyed it (crbug 592817718; merged to 160), the GPU process's
-# passthrough decoder attaching read-only SharedImages to framebuffers and pixel local storage
-# (crbug 586662561; merged to 160), and V8's property lookups skipping regular properties while
-# processing non-masking interceptors (crbug 589215591; in V8's 16.0 branch).
+# The 160 branch's changes after the 160.0.8195.36 tag, up to #1077 (see its header), and the
+# carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
+# main), HintsManager callbacks re-entering its callback map (crbug 590513447; merged to 159),
+# prerender activation using a destroyed NavigationRequest (crbug 591378379; merged to 159),
+# ServiceWorkerVersion destroyed by its own pending request's error callback (crbug 591500833;
+# merged to 159), and tab restore reading a closed window's tab groups after removing the window
+# entry (crbugs 585798277, 579214222; merged to 159).
 CHROMIUM_FIXES=(
-	chromium-159.0.8154.101-branch-fixes.patch
-	chromium-159-clip-path-linear-easing.patch
-	chromium-159-npw-dirty-layout-tree.patch
-	chromium-159-linear-timing-extreme-values.patch
-	chromium-159-composebox-controller-reentrancy.patch
-	chromium-159-response-body-loader-buffer-hardening.patch
-	chromium-159-v8-maglev-root-constant-fold.patch
-	chromium-159-autofill-ai-encrypted-spii-eviction.patch
-	chromium-159-npw-stale-inactive-effect-value.patch
-	chromium-159-cc-impl-only-event-reentrancy.patch
-	chromium-159-display-lock-top-layer-detach.patch
-	chromium-159-searchbox-tab-ids-same-profile.patch
-	chromium-159-composebox-controller-dtor-notify.patch
-	chromium-159-searchbox-post-own-tab-navigations.patch
-	chromium-159-ntp-application-locale-storage.patch
-	chromium-159-xr-frame-provider-heap-timer.patch
-	chromium-159-grid-fragmentation-item-tracking.patch
-	chromium-159-drive-picker-invisible-file-name-chars.patch
-	chromium-159-omnibox-popup-attach-to-window.patch
-	chromium-159-omnibox-popup-adopt-same-profile.patch
-	chromium-159-page-context-eligibility-live.patch
-	chromium-159-tab-picker-no-recent-tab-label.patch
-	chromium-159-searchbox-open-url-async-owned-by-tab.patch
-	chromium-159-input-state-model-dedupe-notify.patch
-	chromium-159-contextual-tab-context-title-mismatch.patch
-	chromium-159-v8-js-to-object-type-guard.patch
-	chromium-159-view-transition-owning-document-after-skip.patch
-	chromium-159-orb-blocked-headers-no-in-place-mutation.patch
-	chromium-159-contextual-searchbox-tab-context-session-swap.patch
-	chromium-159-pdf-scripting-message-sender-origin.patch
-	chromium-159-pdf-plugin-client-defer-blink-updates.patch
-	chromium-159-web-contents-modal-dialog-manager-views-reentrancy.patch
-	chromium-159-history-navigation-check-rfh.patch
-	chromium-159-content-settings-observer-single-call.patch
-	chromium-159-dawn-depth-stencil-oversized-copies.patch
-	chromium-159-dawn-stencil8-blit-mask.patch
-	chromium-159-lens-overlay-save-as-image-noop.patch
-	chromium-159-delay-scroll-offset-clamp-per-frame-view.patch
-	chromium-159-download-request-limiter-lifecycle.patch
-	chromium-159-caret-position-skip-pseudo-elements.patch
-	chromium-159-speculation-rules-defer-dirty-style-update.patch
-	chromium-159-speculation-rules-skip-dirty-force-update-walk.patch
-	chromium-159-permission-context-rfh-after-tab-update.patch
-	chromium-159-permission-service-revoke-weak-this.patch
-	chromium-159-gpu-shared-image-pls-write-usage.patch
-	chromium-159-v8-lookup-non-masking-interceptors.patch
+	chromium-160.0.8195.36-branch-fixes.patch
+	chromium-160-response-body-loader-buffer-hardening.patch
+	chromium-160-hints-manager-gather-closures.patch
+	chromium-160-prerender-activation-weakptr.patch
+	chromium-160-service-worker-finish-request-lifetime.patch
+	chromium-160-tab-restore-focused-group-whole-window.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
@@ -301,7 +219,7 @@ CHROMIUM_PATCHES=(
 	# what web pages themselves load): Widevine CDM, Screen AI, SODA,
 	# TranslateKit, the WASM TTS engine, component-extension JS updates
 	# and the remote DevTools front-end.
-	chromium-158-no-runtime-executable-downloads.patch
+	chromium-160-no-runtime-executable-downloads.patch
 	chromium-157-v8-metagen-resource-dir.patch
 	# V8's keyword table generator, for the system gperf (see the eclass's src_prepare).
 	chromium-156-v8-keywords-gperf.patch
@@ -335,6 +253,9 @@ CHROMIUM_PATCHES=(
 	# v8.h without V8's version macros: a new V8 patch level rebuilds only what uses them (see
 	# the patch, and the eclass's src_prepare).
 	chromium-158-v8-h-without-version.patch
+	# Crubit's ctor (since 20261124) uses core::mem::DropGuard (stable only since Rust 1.100): allow the
+	# feature, which dev-util/crubit enables for older Rusts (see the patch).
+	chromium-160-crubit-drop-guard-feature.patch
 )
 
 # Copium's patches (with the system toolchain).
@@ -345,6 +266,15 @@ CHROMIUM_COPIUM_PATCHES=(
 	cr152-unbundle-opus-devtools.patch
 	cr153-unbundle-opus-iamf.patch
 	cr156-unbundle-icu-remoting.patch
+	# 160 turns on Crubit's rust_api_from_cpp (rs_bindings_from_cc), which dev-util/crubit doesn't
+	# build; only the Rust ORB content sniffers (behind a feature flag, off by default) use it.
+	cr160-crubit-gn-disable-rust_api_from_cpp.patch
+	cr160-orb_sniffers-no-rust_api_from_cpp.patch
+	# 160.0.8191.0's .gn names a vendored Python as a list (script_executable = [ ... ]), which
+	# the eclass's one-line substitution can't replace; this makes it "python3" again.
+	cr160-no-python-vendoring.patch
+	# (cr160-unbundle-zstd-executable.patch, which 160.0.8191.0 needed: 160.0.8195.3's
+	# build/linux/unbundle/zstd.gn has the same //third_party/zstd:zstd target.)
 )
 
 # 158 supports a system Crubit (dev-util/crubit, rust_crubit_root) with the prebuilt system
@@ -362,7 +292,7 @@ CHROMIUM_HARDENED_PATCHES=(
 	# Hexavalent / Vanadium; see the patch headers). Plus V8's WebAssembly
 	# interpreter for sites with JIT disabled.
 	chromium-156-hardened-0178-seccomp-restrict-dynamic-code.patch
-	chromium-156-hardened-0183-seccomp-restrict-dynamic-code-support.patch
+	chromium-160-hardened-0183-seccomp-restrict-dynamic-code-support.patch
 	chromium-156-hardened-0212-wasm-interpreter-without-jit.patch
 	# Page info bubble toggles for the JavaScript JIT and optimizer site
 	# settings (JIT off makes the above apply to that site).
@@ -390,6 +320,9 @@ CHROMIUM_HARDENED_PATCHES=(
 CHROMIUM_KEEPLIBS=(
 	# 159 renamed ANGLE's libXNVCtrl.
 	third_party/angle/src/third_party/libxnvctrl
+	# 160 builds LiteRT with ML Drift, its WebGPU accelerator (build_litert_with_ml_drift, false
+	# in 159, now on for desktop).
+	third_party/ml_drift
 	third_party/oak/src/oak_session/tls
 	# OpenH264 in Rust (159's media_use_rust_openh264, with proprietary_codecs).
 	third_party/openh264rs
@@ -401,7 +334,7 @@ CHROMIUM_KEEPLIBS=(
 CHROMIUM_TS_DEFINITIONS_KEPT=(
 	tools/typescript/definitions/wallpaper.d.ts
 )
-# Those of the eclass's list that 159 no longer has.
+# Those of the eclass's list that 160 no longer has.
 CHROMIUM_KEEPLIBS_DROP=(
 	third_party/angle/src/third_party/libXNVCtrl
 	third_party/dom_distiller_js

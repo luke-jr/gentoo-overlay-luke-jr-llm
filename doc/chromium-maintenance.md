@@ -33,7 +33,7 @@ was added with (and 156 updated from .12 to .47).
     `~amd64 ~arm64` when it becomes Early Stable. When the Linux Beta is the same version as
     Google's Early Stable (e.g. 158.0.8127.18), there is one plain ebuild, as Early Stable
     (`SLOT="stable"`), and no Beta one until the Linux Beta moves to another version
-    (159 is both since 2026-11-18, now 159.0.8154.33/.34: no Beta ebuild until 160).
+    (160.0.8195.19 is both since 2026-12-09: no Beta ebuild until 161; 159 was both from 2026-11-18).
   - The next major before it is the Linux Beta: no `KEYWORDS`, and the slot of the Linux channel
     the version comes from: Canary (`SLOT="canary"`, e.g. 160.0.8191.0) or Dev
     (`SLOT="unstable"`, `::gentoo`'s name for Dev; e.g. 160.0.8171.0-r1). The newest Canary is
@@ -49,13 +49,14 @@ was added with (and 156 updated from .12 to .47).
     160.0.8195.7_p100.
   - The overlay package versions only an unkeyworded Chromium (Beta, Dev or Canary) uses (e.g.
     160's `gn-0.2658`, `chromium-node-modules-160.1`, `chromium-rust-crates-160.2`,
-    `chromium-icu4x-datagen-160.0` and the `crubit-*_p20261126` builds) have no `KEYWORDS`
-    either, and get `~amd64 ~arm64` with their Chromium: otherwise a user accepting `~amd64` for
+    `chromium-icu4x-datagen-160.0` and the `crubit-*_p20261126` builds, until 160 became Early
+    Stable) have no `KEYWORDS` either, and get `~amd64 ~arm64` with their Chromium: otherwise a user accepting `~amd64` for
     the Early Stable is upgraded to them for a Chromium they don't build.
-  - The line-up (2026-12-08): Stable 159.0.8154.58 (`amd64`), which replaced 158.0.8127.107;
-    Early Stable 159.0.8154.59 (`159.0.8154.59_pre-r1`, official, `~amd64`, Windows and Mac; kept
-    next to the Linux .58); the bleeding edge 159.0.8154.101_p2848_pre (`stable/fixes`); the Beta
-    160.0.8195.36_p1067_pre (`beta/fixes`: the bleeding edge of 160's branch; the Linux Beta is 160.0.8195.7; it was 160.0.8191.0, `canary`, until the branch point, then `unstable/fixes`).
+  - The line-up (2026-12-09): Stable 159.0.8154.58 (`amd64`), which replaced 158.0.8127.107;
+    Google's Early Stable is 160.0.8195.19/.20 (Windows and Mac) since 2026-12-09, whose official
+    build follows (until then 159.0.8154.59, `159.0.8154.59_pre-r1`, official, `~amd64`, stays);
+    the bleeding edge 160.0.8195.36_p1077_pre (`stable/fixes`; `beta/fixes` from 2026-12-02, before
+    that `unstable/fixes`, and 160.0.8191.0, `canary`, until the branch point); no Beta until 161.
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
     `chromium-<version>-linux.tar.xz` on GitHub, with a `.hashes` file) is the same content;
     an ebuild sets `CHROMIUM_TARBALL_SOURCE="linux-tarballs"` for it (159.0.8154.14_pre was
@@ -65,7 +66,11 @@ was added with (and 156 updated from .12 to .47).
     when the next major becomes Early Stable (the newer branch gets every fix first; the old
     one relies on backports and never gets main-only fixes): 158's (158.0.8127.70_p1961_pre)
     went when 159.0.8154.13/.14 became Early Stable, and 159's, until then the Beta's
-    (`beta/fixes`, unkeyworded), moved to `stable/fixes`.
+    (`beta/fixes`, unkeyworded), moved to `stable/fixes`; 159's (159.0.8154.101_p2848_pre) went
+    when 160.0.8195.19/.20 became Early Stable (2026-12-09), and 160's moved to `stable/fixes`.
+    Before dropping the old one, check that the new one has every fix the old one has: the old
+    branch's cherry-picks from main after the new branch point (each merged to the new branch,
+    or carried), the old V8 and Dawn branches' (in the new ones), and the old one's carries.
   `arm64` stays `~arm64`: nobody has built or run it.
 - **Vulnerable releases:** a version is masked in `profiles/package.mask` only for serious,
   known vulnerabilities, i.e. when it lacks, from an unmasked official Stable or Early Stable:
