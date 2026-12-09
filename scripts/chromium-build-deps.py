@@ -7,9 +7,12 @@ BDEPEND) of www-client/chromium, one atom per line.
 The dependencies are evaluated by Portage exactly as for building Chromium:
 the best visible www-client/chromium of this repository, with its effective
 USE flags (package.use, profile masks and forces, ...). Chromium doesn't need
-to be installed. For || ( ) choices, an installed alternative is kept,
-otherwise the first one. Blockers and Chromium itself are left out; slot
-operators are dropped.
+to be installed. For || ( ) choices, an installed alternative is kept;
+otherwise the first one whose packages' runtime dependencies are installed
+(e.g. the dev-util/crubit build for the installed Rust, not the first one,
+for the newest Rust, which may not be installed or even visible), otherwise
+the first visible one, otherwise the first. Blockers and Chromium itself are
+left out; slot operators are dropped.
 
 Usage:
   chromium-build-deps.py            print the atoms
@@ -29,7 +32,27 @@ import sys
 REPO = "luke-jr-llm"
 
 
-def flatten(deps, out, vardb):
+def visible(atom, portdb):
+    return bool(portdb.xmatch("match-visible", atom))
+
+
+def runtime_ready(atom, portdb, vardb):
+    """Whether the best visible package for atom has its unconditional runtime
+    dependencies (RDEPEND) installed, i.e. it can be installed without pulling
+    in other versions of them (a dev-util/crubit build and its Rust)."""
+    from portage.dep import Atom, use_reduce
+
+    cpv = portdb.xmatch("bestmatch-visible", atom)
+    if not cpv:
+        return False
+    eapi, rdepend = portdb.aux_get(cpv, ["EAPI", "RDEPEND"])
+    for d in use_reduce(rdepend, uselist=[], eapi=eapi, flat=True, token_class=Atom):
+        if isinstance(d, Atom) and not d.blocker and not vardb.match(d):
+            return False
+    return True
+
+
+def flatten(deps, out, portdb, vardb):
     """Collect the atoms of a use_reduce(opconvert=True) result."""
     from portage.dep import Atom
 
@@ -37,18 +60,22 @@ def flatten(deps, out, vardb):
         alts = []
         for alt in deps[1:]:
             atoms = []
-            flatten(alt if isinstance(alt, list) else [alt], atoms, vardb)
-            alts.append(atoms)
-        for alt in alts:
-            if alt and all(vardb.match(a) for a in alt):
-                out.extend(alt)
-                return
+            flatten(alt if isinstance(alt, list) else [alt], atoms, portdb, vardb)
+            alts.append([a for a in atoms])
+        alts = [alt for alt in alts if alt]
+        for ok in (lambda a: vardb.match(a),
+                   lambda a: runtime_ready(a, portdb, vardb),
+                   lambda a: visible(a, portdb)):
+            for alt in alts:
+                if all(ok(a) for a in alt):
+                    out.extend(alt)
+                    return
         if alts:
             out.extend(alts[0])
         return
     for d in deps:
         if isinstance(d, list):
-            flatten(d, out, vardb)
+            flatten(d, out, portdb, vardb)
         elif isinstance(d, Atom) and not d.blocker:
             out.append(d)
 
@@ -70,7 +97,7 @@ def evaluate():
     atoms = []
     for depstr in (depend, bdepend):
         flatten(use_reduce(depstr, uselist=use, eapi=eapi, opconvert=True,
-                           token_class=Atom), atoms, vardb)
+                           token_class=Atom), atoms, portdb, vardb)
 
     lines = set()
     for a in atoms:
