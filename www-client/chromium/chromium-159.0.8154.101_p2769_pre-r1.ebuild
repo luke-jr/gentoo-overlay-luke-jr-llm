@@ -242,8 +242,10 @@ KEYWORDS="~amd64 ~arm64"
 # Turboshaft's graph builder taking Phi inputs and frame states from blocks that ended early
 # (crbug 592581501; in V8's 16.0 branch; backported), the Lens Overlay saving screenshot crops on
 # request of its WebUI although the option is unshipped (crbug 588526935; removed in 160; own
-# fix), and scroll offset clamping freeing its static list while iterating it when an SVG image's
-# layout runs a nested clamp scope (crbug 589094220; merged to 160; backported).
+# fix), scroll offset clamping freeing its static list while iterating it when an SVG image's
+# layout runs a nested clamp scope (crbug 589094220; merged to 160; backported), and
+# DownloadRequestLimiter's tab states and limiter freed by re-entrant calls while still in use
+# (crbug 590484045; merged to 160; backported).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.101-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -291,6 +293,7 @@ CHROMIUM_FIXES=(
 	chromium-159-v8-turboshaft-graph-builder-emitted-control.patch
 	chromium-159-lens-overlay-save-as-image-noop.patch
 	chromium-159-delay-scroll-offset-clamp-per-frame-view.patch
+	chromium-159-download-request-limiter-lifecycle.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
