@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.100 tag, up to #2764 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.100 tag, up to #2767 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -240,9 +240,10 @@ KEYWORDS="~amd64 ~arm64"
 # 590159189; in Dawn's 160 branch), TextTracks left registered with a media element's old
 # document's StyleEngine after removal or adoption (crbug 591253717; merged to 160; backported),
 # Turboshaft's graph builder taking Phi inputs and frame states from blocks that ended early
-# (crbug 592581501; in V8's 16.0 branch; backported), and the Lens Overlay saving screenshot crops
-# on request of its WebUI although the option is unshipped (crbug 588526935; removed in 160; own
-# fix).
+# (crbug 592581501; in V8's 16.0 branch; backported), the Lens Overlay saving screenshot crops on
+# request of its WebUI although the option is unshipped (crbug 588526935; removed in 160; own
+# fix), and scroll offset clamping freeing its static list while iterating it when an SVG image's
+# layout runs a nested clamp scope (crbug 589094220; merged to 160; backported).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.100-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -289,6 +290,7 @@ CHROMIUM_FIXES=(
 	chromium-159-text-track-style-engine-registration.patch
 	chromium-159-v8-turboshaft-graph-builder-emitted-control.patch
 	chromium-159-lens-overlay-save-as-image-noop.patch
+	chromium-159-delay-scroll-offset-clamp-per-frame-view.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
