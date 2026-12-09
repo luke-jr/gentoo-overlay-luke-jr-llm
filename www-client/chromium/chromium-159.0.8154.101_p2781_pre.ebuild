@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.101 tag, up to #2769 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.101 tag, up to #2781 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -228,12 +228,11 @@ KEYWORDS="~amd64 ~arm64"
 # input synchronously from plugin callbacks (crbug 585383535; merged to 160), the load event
 # firing synchronously inside ResourceFetcher::StartLoad() (crbug 590435432; merged to 160),
 # IntersectionObserver computing stale entries of targets moved to another frame (crbug 589824264;
-# merged to 160), editing commands continuing on a Document that a navigation committed while they
-# ran (crbug 589891966; merged to 160), the native web contents modal dialog manager used after a
-# re-entrant close (crbug 590071831; merged to 160), same-document history navigations sending a
-# frame entry's state to a RenderFrameHost of another site (crbugs 584893933, 586072209; merged to
-# 160), SimpleCache entry files ending in stale bytes before Close() writes their EOF record
-# (crbug 589852955; merged to 160), content settings observers notified twice after the first call
+# merged to 160), the native web contents modal dialog manager used after a re-entrant close
+# (crbug 590071831; merged to 160), same-document history navigations sending a frame entry's
+# state to a RenderFrameHost of another site (crbugs 584893933, 586072209; merged to 160),
+# SimpleCache entry files ending in stale bytes before Close() writes their EOF record (crbug
+# 589852955; merged to 160), content settings observers notified twice after the first call
 # destroyed them (crbug 591887565; merged to 160), Dawn splitting oversized depth/stencil buffer
 # copies into per-row sub-copies (crbug 590159189; in Dawn's 160 branch; backported), Dawn's
 # Stencil8 texture-to-buffer blit ORing copied bytes into the buffer's old contents (crbug
@@ -282,7 +281,6 @@ CHROMIUM_FIXES=(
 	chromium-159-pdf-plugin-client-defer-blink-updates.patch
 	chromium-159-resource-fetcher-start-load-no-sync-complete.patch
 	chromium-159-intersection-observer-prune-stale-entries.patch
-	chromium-159-editing-command-abort-on-document-change.patch
 	chromium-159-web-contents-modal-dialog-manager-views-reentrancy.patch
 	chromium-159-history-navigation-check-rfh.patch
 	chromium-159-simple-cache-zeroed-eof-slot.patch
