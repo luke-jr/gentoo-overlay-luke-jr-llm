@@ -1,10 +1,10 @@
 Chromium 160.0.8195.36 + the later changes of its release branch, up to
-db5f66b129cf2c14b155222287b93cab1b1805bb (refs/branch-heads/8195@{#1091}), for the
+4d8dedc0ae2ae8f6898b6bae013be67574d38481 (refs/branch-heads/8195@{#1093}), for the
 160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
-8195@{#1091}.
+8195@{#1093}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..db5f66b129cf and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..4d8dedc0ae2a and the
 dependencies whose DEPS revision changed: Dawn 81d24661c3a8..fbfa0ddcaf80 (under
 third_party/dawn/), V8 f5349d9e6131..3d585f1d2c56 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.36
@@ -46,6 +46,8 @@ Commits contributing to it (oldest first):
   a3619d4cd01d [M160] Extend devtools-instrumentation-breakpoints flag expiry to M200 (8195@{#1089})
   2f3bccf68d0f [M160] Restore TouchEventContext after event dispatch (8195@{#1090})
   db5f66b129cf [M160] Retarget TouchEventManager touch points removed from shadow trees (8195@{#1091})
+  2c8a1375d4d9 [M160] [ServiceWorker] Protect ServiceWorkerVersion lifetime in FinishRequest (8195@{#1092})
+  4d8dedc0ae2a [M160] on_device_model: Fix GPU blocklist result being overwritten (8195@{#1093})
 Dependency commits of those rolls that touch kept files:
   fbfa0ddcaf80 [M160] [glsl] Add option to limit serialized member key length (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer.cc, src/tint/lang/glsl/writer/writer_fuzz.cc)
   efeeb95d9a93 [M160] [wasm][turbofan] Bake in WasmInternalFunction target and implicit_arg (V8: src/compiler/js-call-reducer.cc, src/compiler/js-inlining.cc, src/compiler/js-operator.cc, src/compiler/js-operator.h, src/compiler/pipeline.cc, src/compiler/wasm-compiler.cc, src/compiler/wasm-compiler.h)
@@ -58,7 +60,7 @@ Dependency commits of those rolls that touch kept files:
   3d585f1d2c56 Version 16.0.141.17 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
-version at db5f66b129cf (or Dawn's fbfa0ddcaf80) (or V8's 3d585f1d2c56).
+version at 4d8dedc0ae2a (or Dawn's fbfa0ddcaf80) (or V8's 3d585f1d2c56).
 
 Apply with git apply.
 
@@ -1188,6 +1190,70 @@ index 2f7bfb5..5d4b930 100644
        // After deleting the proxy we will not have either a proxy or
        // main frame associated with the RenderViewHost. Do not allow
        // it to be used for new navigations in this inconsistent state.
+diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
+index 8bae69d..c06cae5 100644
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -733,7 +733,7 @@
+ }
+ 
+ void ServiceWorkerVersion::ScheduleUpdate() {
+-  if (!context_) {
++  if (!context_ || in_dtor_) {
+     return;
+   }
+   if (update_timer_.IsRunning()) {
+@@ -864,8 +864,8 @@
+           : base::TimeDelta::Max();
+   int request_id = StartRequestWithCustomTimeout(
+       ServiceWorkerMetrics::EventType::EXTERNAL_REQUEST,
+-      base::BindOnce(&ServiceWorkerVersion::CleanUpExternalRequest, this,
+-                     request_uuid),
++      base::BindOnce(&ServiceWorkerVersion::CleanUpExternalRequest,
++                     weak_factory_.GetWeakPtr(), request_uuid),
+       request_timeout, CONTINUE_ON_TIMEOUT);
+   external_request_uuid_to_request_id_[request_uuid] = request_id;
+ 
+@@ -891,6 +891,14 @@
+   if (!request) {
+     return false;
+   }
++  // Protect `this` because removing `request_id` from `inflight_requests_`
++  // destroys the request's `error_callback`, which may hold the final
++  // reference to `this`, and `OnNoWorkInBrowser()` may also drop references.
++  scoped_refptr<ServiceWorkerVersion> protect;
++  if (!in_dtor_) {
++    protect = this;
++  }
++
+   ServiceWorkerMetrics::RecordEventDuration(
+       request->event_type, tick_clock_->NowTicks() - request->start_time_ticks,
+       was_handled, fetch_count);
+@@ -915,10 +923,14 @@
+     // Equivalent to the previous, non-optional iterator behavior. Maybe unsafe.
+     request_timeouts_.erase(request->timeout_iter.value_or({}));
+   }
++  // Move `error_callback` to the stack before erasing so its destructor cannot
++  // run while `inflight_requests_` is mid-removal.
++  StatusCallback error_callback = std::move(request->error_callback);
+   inflight_requests_.Remove(request_id);
+   // TODO(crbug.com/40864997): remove the following DCHECK when the cause
+   // identified.
+   DCHECK_EQ(request_timeouts_.size(), inflight_requests_.size());
++  error_callback.Reset();
+ 
+   if (!HasWorkInBrowser()) {
+     OnNoWorkInBrowser();
+@@ -3498,6 +3510,9 @@
+ 
+ void ServiceWorkerVersion::OnNoWorkInBrowser() {
+   DCHECK(!HasWorkInBrowser());
++  if (in_dtor_) {
++    return;
++  }
+   // StartExternalRequest() calls AddKeepAlive(), which cancels the renderer's
+   // idle timer. Once all browser requests finish, notify the renderer once to
+   // reschedule its idle timer for the external keepalive.
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
 index cf844a4..1cfe72c15 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
@@ -1913,6 +1979,36 @@ index 0871ff5..1ce6079 100644
        break;
      case network::mojom::SSLNamedGroupsPreset::kCnsa2:
        net_config.supported_named_groups = {
+diff --git a/services/on_device_model/ml/gpu_blocklist.cc b/services/on_device_model/ml/gpu_blocklist.cc
+index 3983ff0..614d7d618f 100644
+--- a/services/on_device_model/ml/gpu_blocklist.cc
++++ b/services/on_device_model/ml/gpu_blocklist.cc
+@@ -107,20 +107,18 @@
+                         .ignores = kIgnoreReasons,
+                     })
+                     .blocked) {
+-              device_info->gpu_blocked_reason = GpuBlockedReason::kBlocklisted;
+-            }
+-            if (device_info->gpu_blocked_reason ==
+-                    GpuBlockedReason::kBlocklisted &&
+-                info.adapterType == wgpu::AdapterType::CPU) {
+               device_info->gpu_blocked_reason =
+-                  GpuBlockedReason::kBlocklistedForCpuAdapter;
++                  info.adapterType == wgpu::AdapterType::CPU
++                      ? GpuBlockedReason::kBlocklistedForCpuAdapter
++                      : GpuBlockedReason::kBlocklisted;
++            } else {
++              device_info->gpu_blocked_reason = GpuBlockedReason::kNotBlocked;
+             }
+           },
+           &query_device_info)) {
+     LOG(ERROR) << "Unable to get gpu adapter";
+     return query_device_info;
+   }
+-  query_device_info.gpu_blocked_reason = GpuBlockedReason::kNotBlocked;
+   return query_device_info;
+ }
+ 
 diff --git a/testing/variations/fieldtrial_testing_config.json b/testing/variations/fieldtrial_testing_config.json
 index 99ffde71..d463b4d 100644
 --- a/testing/variations/fieldtrial_testing_config.json
