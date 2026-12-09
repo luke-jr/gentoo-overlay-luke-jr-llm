@@ -1,0 +1,176 @@
+Carried fix for restricted crbug 589701327 "Avoid anchoring caret positions
+on PseudoElements": PositionForPoint() and
+InlineCaretPosition::ToPositionInDOMTreeWithAffinity() could build Positions
+anchored on PseudoElement nodes (a display-locked pseudo-element with
+pointer-events: none, or bidi adjustment next to an atomic-inline
+pseudo-element); for nested pseudo-elements such as
+::view-transition-group(), resolving that position handed a live
+::view-transition PseudoElement to page script through
+caretPositionFromPoint() / caretRangeFromPoint() (renderer). Display-locked
+pseudo-elements now map to their ultimate originating element, and
+pseudo-element boxes are skipped when converting caret positions; behind the
+PositionForPointSkipPseudoElement runtime flag (a kill switch).
+
+From main a2f044cad5e08d856237c4fe35c581e6ff275e38 (refs/heads/main@{#1761194},
+after 159's branch point), merged to 160 as 5f71f234f5a2
+(refs/branch-heads/8195@{#1001}). This is 159's pending cherry-pick (Gerrit
+change 8938070), the same lines as 160's. Without its tests; applies to
+159's files at 8154@{#2786} cleanly. Drop this patch once 159's branch has
+the fix.
+
+diff --git a/third_party/blink/renderer/core/editing/bidi_adjustment.cc b/third_party/blink/renderer/core/editing/bidi_adjustment.cc
+index 3e576398..7426d064 100644
+--- a/third_party/blink/renderer/core/editing/bidi_adjustment.cc
++++ b/third_party/blink/renderer/core/editing/bidi_adjustment.cc
+@@ -568,6 +568,11 @@
+       if (ShouldAdjustBaseAtBidiBoundary(base, extent)) {
+         const PositionInFlatTree adjusted_base =
+             CreateVisiblePosition(base.GetPosition()).DeepEquivalent();
++        if (adjusted_base.IsNull() &&
++            RuntimeEnabledFeatures::
++                PositionForPointSkipPseudoElementEnabled()) {
++          return unchanged_selection;
++        }
+         return SelectionInFlatTree::Builder()
+             .SetBaseAndExtent(adjusted_base, visible_extent.GetPosition())
+             .Build();
+@@ -578,6 +583,10 @@
+     if (ShouldAdjustExtentAtBidiBoundary(base, extent)) {
+       const PositionInFlatTree adjusted_extent =
+           CreateVisiblePosition(extent.GetPosition()).DeepEquivalent();
++      if (adjusted_extent.IsNull() &&
++          RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
++        return unchanged_selection;
++      }
+       return SelectionInFlatTree::Builder()
+           .SetBaseAndExtent(visible_base.GetPosition(), adjusted_extent)
+           .Build();
+diff --git a/third_party/blink/renderer/core/layout/inline/fragment_item.cc b/third_party/blink/renderer/core/layout/inline/fragment_item.cc
+index c3669422..f5c398a 100644
+--- a/third_party/blink/renderer/core/layout/inline/fragment_item.cc
++++ b/third_party/blink/renderer/core/layout/inline/fragment_item.cc
+@@ -1316,8 +1316,14 @@
+     return unadjusted_position.ToPositionInDOMTreeWithAffinity();
+   if (text_offset > StartOffset() && text_offset < EndOffset())
+     return unadjusted_position.ToPositionInDOMTreeWithAffinity();
+-  return BidiAdjustment::AdjustForHitTest(unadjusted_position)
+-      .ToPositionInDOMTreeWithAffinity();
++  const PositionWithAffinity adjusted =
++      BidiAdjustment::AdjustForHitTest(unadjusted_position)
++          .ToPositionInDOMTreeWithAffinity();
++  if (adjusted.IsNotNull() ||
++      !RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
++    return adjusted;
++  }
++  return unadjusted_position.ToPositionInDOMTreeWithAffinity();
+ }
+ 
+ unsigned FragmentItem::TextOffsetForPoint(const PhysicalOffset& point,
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc b/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc
+index 6c0c6c7..9d91a85 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_caret_position.cc
+@@ -13,6 +13,7 @@
+ #include "third_party/blink/renderer/core/layout/inline/offset_mapping.h"
+ #include "third_party/blink/renderer/core/layout/inline/physical_line_box_fragment.h"
+ #include "third_party/blink/renderer/core/layout/layout_block_flow.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ 
+ namespace blink {
+ 
+@@ -501,14 +502,22 @@
+   switch (position_type) {
+     case InlineCaretPositionType::kBeforeBox:
+       if (const Node* node = cursor.Current().GetNode()) {
+-        return PositionWithAffinity(Position::BeforeNode(*node),
+-                                    TextAffinity::kDownstream);
++        if (!RuntimeEnabledFeatures::
++                PositionForPointSkipPseudoElementEnabled() ||
++            !node->IsPseudoElement()) {
++          return PositionWithAffinity(Position::BeforeNode(*node),
++                                      TextAffinity::kDownstream);
++        }
+       }
+       return PositionWithAffinity();
+     case InlineCaretPositionType::kAfterBox:
+       if (const Node* node = cursor.Current().GetNode()) {
+-        return PositionWithAffinity(Position::AfterNode(*node),
+-                                    TextAffinity::kUpstreamIfPossible);
++        if (!RuntimeEnabledFeatures::
++                PositionForPointSkipPseudoElementEnabled() ||
++            !node->IsPseudoElement()) {
++          return PositionWithAffinity(Position::AfterNode(*node),
++                                      TextAffinity::kUpstreamIfPossible);
++        }
+       }
+       return PositionWithAffinity();
+     case InlineCaretPositionType::kAtTextOffset:
+diff --git a/third_party/blink/renderer/core/layout/physical_box_fragment.cc b/third_party/blink/renderer/core/layout/physical_box_fragment.cc
+index 9e3d4c2..7787cbf5 100644
+--- a/third_party/blink/renderer/core/layout/physical_box_fragment.cc
++++ b/third_party/blink/renderer/core/layout/physical_box_fragment.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "build/build_config.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
++#include "third_party/blink/renderer/core/dom/pseudo_element.h"
+ #include "third_party/blink/renderer/core/editing/editing_utilities.h"
+ #include "third_party/blink/renderer/core/editing/position_with_affinity.h"
+ #include "third_party/blink/renderer/core/editing/text_affinity.h"
+@@ -1496,6 +1497,20 @@
+   return false;
+ }
+ 
++PositionWithAffinity PositionForDisplayLockedBox(
++    const LayoutObject& layout_object) {
++  const Node* node = layout_object.GetNode();
++  if (RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
++    if (const auto* pseudo = DynamicTo<PseudoElement>(node)) {
++      node = &pseudo->UltimateOriginatingElement();
++    }
++    if (!node) {
++      return layout_object.FirstPositionInOrBeforeThis();
++    }
++  }
++  return AdjustForEditingBoundary(FirstPositionInOrBeforeNode(*node));
++}
++
+ }  // namespace
+ 
+ PositionWithAffinity PhysicalBoxFragment::PositionForPoint(
+@@ -1547,8 +1562,7 @@
+   if (layout_object_->ChildPaintBlockedByDisplayLock()) {
+     // If this node is DisplayLocked, then Children() will have invalid layout
+     // information.
+-    return AdjustForEditingBoundary(
+-        FirstPositionInOrBeforeNode(*layout_object_->GetNode()));
++    return PositionForDisplayLockedBox(*layout_object_);
+   }
+ 
+   PhysicalFragmentLink closest_child = {nullptr};
+@@ -1630,8 +1644,7 @@
+   if (layout_object_->ChildPaintBlockedByDisplayLock()) {
+     // If this node is DisplayLocked, then Children() will have invalid layout
+     // information.
+-    return AdjustForEditingBoundary(
+-        FirstPositionInOrBeforeNode(*layout_object_->GetNode()));
++    return PositionForDisplayLockedBox(*layout_object_);
+   }
+ 
+   const bool blocks_are_flipped = Style().IsFlippedBlocksWritingMode();
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 786e4f95..25e842e 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5248,6 +5248,11 @@
+       status: "stable",
+     },
+     {
++      // https://crbug.com/589701327.
++      name: "PositionForPointSkipPseudoElement",
++      status: "stable",
++    },
++    {
+       name: "PositionOutsideTabSpanCheckSiblingNode",
+       status: "stable",
+     },

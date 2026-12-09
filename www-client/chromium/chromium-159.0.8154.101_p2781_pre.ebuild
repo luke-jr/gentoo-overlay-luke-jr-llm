@@ -242,9 +242,11 @@ KEYWORDS="~amd64 ~arm64"
 # (crbug 592581501; in V8's 16.0 branch; backported), the Lens Overlay saving screenshot crops on
 # request of its WebUI although the option is unshipped (crbug 588526935; removed in 160; own
 # fix), scroll offset clamping freeing its static list while iterating it when an SVG image's
-# layout runs a nested clamp scope (crbug 589094220; merged to 160; backported), and
+# layout runs a nested clamp scope (crbug 589094220; merged to 160; backported),
 # DownloadRequestLimiter's tab states and limiter freed by re-entrant calls while still in use
-# (crbug 590484045; merged to 160; backported).
+# (crbug 590484045; merged to 160; backported), and caret positions anchored on pseudo-elements,
+# which handed a live ::view-transition pseudo-element to page script (crbug 589701327; merged to
+# 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.101-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -292,6 +294,7 @@ CHROMIUM_FIXES=(
 	chromium-159-lens-overlay-save-as-image-noop.patch
 	chromium-159-delay-scroll-offset-clamp-per-frame-view.patch
 	chromium-159-download-request-limiter-lifecycle.patch
+	chromium-159-caret-position-skip-pseudo-elements.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
