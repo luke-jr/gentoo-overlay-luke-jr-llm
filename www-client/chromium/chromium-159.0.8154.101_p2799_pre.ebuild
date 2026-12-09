@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.101 tag, up to #2798 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.101 tag, up to #2799 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -229,23 +229,21 @@ KEYWORDS="~amd64 ~arm64"
 # IntersectionObserver computing stale entries of targets moved to another frame (crbug 589824264;
 # merged to 160), the native web contents modal dialog manager used after a re-entrant close
 # (crbug 590071831; merged to 160), same-document history navigations sending a frame entry's
-# state to a RenderFrameHost of another site (crbugs 584893933, 586072209; merged to 160),
-# SimpleCache entry files ending in stale bytes before Close() writes their EOF record (crbug
-# 589852955; merged to 160), content settings observers notified twice after the first call
-# destroyed them (crbug 591887565; merged to 160), Dawn splitting oversized depth/stencil buffer
-# copies into per-row sub-copies (crbug 590159189; in Dawn's 160 branch; backported), Dawn's
-# Stencil8 texture-to-buffer blit ORing copied bytes into the buffer's old contents (crbug
-# 590159189; in Dawn's 160 branch), TextTracks left registered with a media element's old
-# document's StyleEngine after removal or adoption (crbug 591253717; merged to 160; backported),
-# Turboshaft's graph builder taking Phi inputs and frame states from blocks that ended early
-# (crbug 592581501; in V8's 16.0 branch; backported), the Lens Overlay saving screenshot crops on
-# request of its WebUI although the option is unshipped (crbug 588526935; removed in 160; own
-# fix), scroll offset clamping freeing its static list while iterating it when an SVG image's
-# layout runs a nested clamp scope (crbug 589094220; merged to 160; backported),
-# DownloadRequestLimiter's tab states and limiter freed by re-entrant calls while still in use
-# (crbug 590484045; merged to 160; backported), and caret positions anchored on pseudo-elements,
-# which handed a live ::view-transition pseudo-element to page script (crbug 589701327; merged to
-# 160).
+# state to a RenderFrameHost of another site (crbugs 584893933, 586072209; merged to 160), content
+# settings observers notified twice after the first call destroyed them (crbug 591887565; merged
+# to 160), Dawn splitting oversized depth/stencil buffer copies into per-row sub-copies (crbug
+# 590159189; in Dawn's 160 branch; backported), Dawn's Stencil8 texture-to-buffer blit ORing
+# copied bytes into the buffer's old contents (crbug 590159189; in Dawn's 160 branch), TextTracks
+# left registered with a media element's old document's StyleEngine after removal or adoption
+# (crbug 591253717; merged to 160; backported), Turboshaft's graph builder taking Phi inputs and
+# frame states from blocks that ended early (crbug 592581501; in V8's 16.0 branch; backported),
+# the Lens Overlay saving screenshot crops on request of its WebUI although the option is
+# unshipped (crbug 588526935; removed in 160; own fix), scroll offset clamping freeing its static
+# list while iterating it when an SVG image's layout runs a nested clamp scope (crbug 589094220;
+# merged to 160; backported), DownloadRequestLimiter's tab states and limiter freed by re-entrant
+# calls while still in use (crbug 590484045; merged to 160; backported), and caret positions
+# anchored on pseudo-elements, which handed a live ::view-transition pseudo-element to page script
+# (crbug 589701327; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.101-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -283,7 +281,6 @@ CHROMIUM_FIXES=(
 	chromium-159-intersection-observer-prune-stale-entries.patch
 	chromium-159-web-contents-modal-dialog-manager-views-reentrancy.patch
 	chromium-159-history-navigation-check-rfh.patch
-	chromium-159-simple-cache-zeroed-eof-slot.patch
 	chromium-159-content-settings-observer-single-call.patch
 	chromium-159-dawn-depth-stencil-oversized-copies.patch
 	chromium-159-dawn-stencil8-blit-mask.patch
