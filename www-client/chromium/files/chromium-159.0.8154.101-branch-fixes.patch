@@ -1,10 +1,10 @@
 Chromium 159.0.8154.101 + the later changes of its release branch, up to
-18b69c6e4e55dfcc02873dc15144a807cd6a4032 (refs/branch-heads/8154@{#2800}), for the
+09b7bf9ed8b77d11b099f3b40d049eaf4b9e87d5 (refs/branch-heads/8154@{#2806}), for the
 159.0.8154.101 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.101.patch). The newest change it carries is
-8154@{#2799}.
+8154@{#2806}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..18b69c6e4e55 and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..09b7bf9ed8b7 and
 the dependency whose DEPS revision changed: Dawn 9281163a15e7..46ad51eec7db (under
 third_party/dawn/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
 (filter.py --branch-fixes, against the 159.0.8154.101 tree's files): left out are files not
@@ -26,11 +26,12 @@ Commits contributing to it (oldest first):
   018ac7d5f990 [M159] Revert "Restricted DevTools timezone and locale overrides to trusted sessions" (8154@{#2797})
   dc1508a1a5f5 [M159] [ServiceWorker] Protect ServiceWorkerVersion lifetime in FinishRequest (8154@{#2798})
   ab6c40e1a3e0 [M159] [SimpleCache] Keep zeroed EOF slot until Close (8154@{#2799})
+  09b7bf9ed8b7 [M159] Pause occlusion tracking during PopupBaseView::DoHide() (8154@{#2806})
 Dependency commits of those rolls that touch kept files:
   46ad51eec7db [M159] vulkan: under toggle, disguise matrix multiply operands (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.h, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/dawn/native/vulkan/VulkanInfo.cpp, src/dawn/native/vulkan/VulkanInfo.h, src/dawn/tests/BUILD.gn, src/tint/cmd/tint/main.cc, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/BUILD.bazel, src/tint/lang/spirv/writer/raise/BUILD.cmake, src/tint/lang/spirv/writer/raise/BUILD.gn, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
 
 Checked: applies to the 159.0.8154.101 tree; every patched file is byte-identical to its
-version at 18b69c6e4e55 (or Dawn's 46ad51eec7db).
+version at 09b7bf9ed8b7 (or Dawn's 46ad51eec7db).
 
 Apply with git apply.
 
@@ -238,6 +239,104 @@ index 7ca98e6..7e73965 100644
    }
  
    if (base::FeatureList::IsEnabled(
+diff --git a/chrome/browser/ui/views/autofill/popup/BUILD.gn b/chrome/browser/ui/views/autofill/popup/BUILD.gn
+index 85ded2c7..07d60016 100644
+--- a/chrome/browser/ui/views/autofill/popup/BUILD.gn
++++ b/chrome/browser/ui/views/autofill/popup/BUILD.gn
+@@ -103,6 +103,10 @@
+     "//ui/views",
+   ]
+ 
++  if (use_aura) {
++    deps += [ "//ui/aura" ]
++  }
++
+   if (use_ozone) {
+     deps += [ "//ui/ozone" ]
+   }
+@@ -538,6 +542,10 @@
+     "//testing/gtest",
+   ]
+ 
++  if (use_aura) {
++    deps += [ "//ui/aura" ]
++  }
++
+   if (enable_extensions) {
+     sources += [ "custom_cursor_suppressor_browsertest.cc" ]
+     deps += [
+diff --git a/chrome/browser/ui/views/autofill/popup/popup_base_view.cc b/chrome/browser/ui/views/autofill/popup/popup_base_view.cc
+index f279cb2e..60cc2bd 100644
+--- a/chrome/browser/ui/views/autofill/popup/popup_base_view.cc
++++ b/chrome/browser/ui/views/autofill/popup/popup_base_view.cc
+@@ -45,6 +45,11 @@
+ #include "base/containers/fixed_flat_set.h"
+ #endif
+ 
++#if defined(USE_AURA)
++#include "base/functional/bind.h"
++#include "ui/aura/env.h"
++#endif
++
+ namespace autofill {
+ 
+ namespace {
+@@ -388,6 +393,23 @@
+   RemoveWidgetObservers();
+ 
+   if (GetWidget()) {
++#if defined(USE_AURA)
++    // Pause Aura's `WindowOcclusionTracker` until the next task so `Close()`
++    // cannot synchronously trigger occlusion recomputation and destroy callers
++    // up the stack (crbug.com/591913148).
++    // TODO(crbug.com/592511776): Remove once visibility-triggered reloads are
++    // asynchronous.
++    if (base::FeatureList::IsEnabled(
++            features::kAutofillPopupPauseOcclusionOnHide)) {
++      aura::Env::GetInstance()->PauseWindowOcclusionTracking();
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce([] {
++            if (aura::Env::HasInstance()) {
++              aura::Env::GetInstance()->UnpauseWindowOcclusionTracking();
++            }
++          }));
++    }
++#endif
+     // Don't call CloseNow() because some of the functions higher up the stack
+     // assume the the widget is still valid after this point.
+     // http://crbug.com/40312043
+diff --git a/components/autofill/core/common/autofill_features.cc b/components/autofill/core/common/autofill_features.cc
+index 0f87bde0..3b5fcd0 100644
+--- a/components/autofill/core/common/autofill_features.cc
++++ b/components/autofill/core/common/autofill_features.cc
+@@ -1042,6 +1042,14 @@
+ BASE_FEATURE(kAutofillPopupDontAcceptNonVisibleEnoughSuggestion,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
++// Kill switch: When enabled, `PopupBaseView::DoHide()` pauses Aura's
++// `WindowOcclusionTracker` until the next task, preventing synchronous
++// occlusion recomputation that potentially destroys callers up the stack.
++// TODO(crbug.com/592511776): Remove once visibility-triggered reloads are
++// fully asynchronous (including for initial navigations).
++BASE_FEATURE(kAutofillPopupPauseOcclusionOnHide,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // If enabled, `PopupBaseView` uses `DeleteSoon` instead of synchronous
+ // `delete this` during `DoHide()` when no widget has been created, and
+ // guards against double destruction or showing while hiding.
+diff --git a/components/autofill/core/common/autofill_features.h b/components/autofill/core/common/autofill_features.h
+index b8e0d71..6a0178b 100644
+--- a/components/autofill/core/common/autofill_features.h
++++ b/components/autofill/core/common/autofill_features.h
+@@ -407,6 +407,8 @@
+ COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillPopupDontAcceptNonVisibleEnoughSuggestion);
+ COMPONENT_EXPORT(AUTOFILL)
++BASE_DECLARE_FEATURE(kAutofillPopupPauseOcclusionOnHide);
++COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillPopupUseDeleteSoon);
+ COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillQueryPerIframeStructuralSignatures);
 diff --git a/content/browser/renderer_host/browsing_context_state.cc b/content/browser/renderer_host/browsing_context_state.cc
 index b039a394..764764d 100644
 --- a/content/browser/renderer_host/browsing_context_state.cc

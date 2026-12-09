@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.101 tag, up to #2799 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.101 tag, up to #2806 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -241,10 +241,9 @@ KEYWORDS="~amd64 ~arm64"
 # unshipped (crbug 588526935; removed in 160; own fix), scroll offset clamping freeing its static
 # list while iterating it when an SVG image's layout runs a nested clamp scope (crbug 589094220;
 # merged to 160; backported), DownloadRequestLimiter's tab states and limiter freed by re-entrant
-# calls while still in use (crbug 590484045; merged to 160; backported), caret positions anchored
-# on pseudo-elements, which handed a live ::view-transition pseudo-element to page script (crbug
-# 589701327; merged to 160), and an Autofill popup's hide recomputing window occlusion
-# synchronously and destroying objects up the stack (crbug 591913148; merged to 160).
+# calls while still in use (crbug 590484045; merged to 160; backported), and caret positions
+# anchored on pseudo-elements, which handed a live ::view-transition pseudo-element to page script
+# (crbug 589701327; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.101-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -291,7 +290,6 @@ CHROMIUM_FIXES=(
 	chromium-159-delay-scroll-offset-clamp-per-frame-view.patch
 	chromium-159-download-request-limiter-lifecycle.patch
 	chromium-159-caret-position-skip-pseudo-elements.patch
-	chromium-159-autofill-popup-pause-occlusion-on-hide.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
