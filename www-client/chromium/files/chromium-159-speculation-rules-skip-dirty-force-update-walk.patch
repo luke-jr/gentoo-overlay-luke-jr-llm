@@ -1,0 +1,68 @@
+Carried fix for restricted crbug 567651964 "SpeculationRules: Skip
+post-force-update walk if style stays dirty": when a display-lock forced
+update ended without cleaning style (rendering throttled, lifecycle
+postponed), DisplayLockedRootsForceUpdateEnded() still walked the flat tree
+under the locked roots, running pending SlotAssignment::RecalcAssignment()
+outside style recalc (renderer). The walk is now skipped while the tree
+needs a layout tree update or a root is disconnected, and
+ChildStyleRecalcBlocked() and DidStyleChildren() enforce clean slot
+assignments and forbid script.
+
+From main 169b46f78b135a47940dbd13fd0501c2ac86bc1c (refs/heads/main@{#1759358},
+after 159's branch point), merged to 160 as 4a8f6f4821ed
+(refs/branch-heads/8195@{#1021}). This is 159's pending cherry-pick (Gerrit
+change 8939386), the same lines as 160's. Without its test; applies to
+159's file at 8154@{#2806} cleanly after
+chromium-159-speculation-rules-defer-dirty-style-update.patch. Drop this
+patch once 159's branch has the fix.
+
+diff --git a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+index 8e7d98b..0886aa5 100644
+--- a/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
++++ b/third_party/blink/renderer/core/speculation_rules/document_speculation_rules.cc
+@@ -547,6 +547,14 @@
+   if (!initialized_) {
+     return;
+   }
++
++  // If the forced style update returned early without cleaning the tree (e.g.
++  // because rendering is throttled or the lifecycle is postponed), style under
++  // `roots` was not updated and slot assignments may still be dirty.
++  if (GetSupplementable()->NeedsLayoutTreeUpdate()) {
++    return;
++  }
++
+   // During force update, the links under display-locked roots can by styled
+   // and removed from stale_links_. These links shall be added back to
+   // stale_links_ when the force update ends. To avoid repeatedly traverse
+@@ -556,6 +564,10 @@
+     elements_blocking_child_style_recalc_.erase(root);
+   }
+   for (Element* root : roots) {
++    if (!root->isConnected()) {
++      continue;
++    }
++
+     ChildStyleRecalcBlocked(root);
+   }
+ }
+@@ -565,6 +577,9 @@
+     return;
+   }
+ 
++  CHECK(!GetSupplementable()->IsSlotAssignmentDirty());
++  ScriptForbiddenScope forbid_script;
++
+   if (!elements_blocking_child_style_recalc_.insert(root).is_new_entry) {
+     return;
+   }
+@@ -604,6 +619,9 @@
+     return;
+   }
+ 
++  CHECK(!GetSupplementable()->IsSlotAssignmentDirty());
++  ScriptForbiddenScope forbid_script;
++
+   if (!elements_blocking_child_style_recalc_.Take(root)) {
+     return;
+   }
