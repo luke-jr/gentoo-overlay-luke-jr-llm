@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.101 tag, up to #2781 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.101 tag, up to #2796 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -202,9 +202,8 @@ KEYWORDS="~amd64 ~arm64"
 # SPII outliving its TTL (crbug 548257908; merged to 160), cc's impl-only animation events
 # re-entering keyframe model iteration (crbug 513791322; merged to 160; with its prerequisite, the
 # paint worklet stale value fix, crbug 581870108), display locks keeping a top-layer descendant's
-# layout objects (crbug 590200886; merged to 160; backported), File System Access grant revocation
-# reading erased grant map entries (crbug 589895021; merged to 160), WebUI searchbox handlers
-# accepting tab IDs from other profiles (crbugs 566858934, 579564006; merged to 160),
+# layout objects (crbug 590200886; merged to 160; backported), WebUI searchbox handlers accepting
+# tab IDs from other profiles (crbugs 566858934, 579564006; merged to 160),
 # WebContentsModalDialogManager re-entered while iterating its dialogs (crbug 590077499; merged to
 # 160), the composebox query controller's destructor allowing observer re-entrancy (b:590930512;
 # merged to 160), WebUI searchbox handlers destroyed by navigating their own tab (b:580286718 and
@@ -259,7 +258,6 @@ CHROMIUM_FIXES=(
 	chromium-159-npw-stale-inactive-effect-value.patch
 	chromium-159-cc-impl-only-event-reentrancy.patch
 	chromium-159-display-lock-top-layer-detach.patch
-	chromium-159-fsa-revoke-grants-by-path.patch
 	chromium-159-searchbox-tab-ids-same-profile.patch
 	chromium-159-web-modal-dialog-reconcile.patch
 	chromium-159-composebox-controller-dtor-notify.patch
