@@ -192,7 +192,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 159 branch's changes after the 159.0.8154.101 tag, up to #2769 (see its header), and the
+# The 159 branch's changes after the 159.0.8154.101 tag, up to #2807 (see its header), and the
 # carried fixes 159 hasn't merged (all in 160): LinearTimingFunction::Range() with inverted bounds
 # and clip-path linear() easing (crbug 568408119), native paint worklet keyframe resolution on
 # dirty layout trees (crbug 587057770), timing functions with extreme and non-finite values (crbug
@@ -202,9 +202,8 @@ KEYWORDS="~amd64 ~arm64"
 # SPII outliving its TTL (crbug 548257908; merged to 160), cc's impl-only animation events
 # re-entering keyframe model iteration (crbug 513791322; merged to 160; with its prerequisite, the
 # paint worklet stale value fix, crbug 581870108), display locks keeping a top-layer descendant's
-# layout objects (crbug 590200886; merged to 160; backported), File System Access grant revocation
-# reading erased grant map entries (crbug 589895021; merged to 160), WebUI searchbox handlers
-# accepting tab IDs from other profiles (crbugs 566858934, 579564006; merged to 160),
+# layout objects (crbug 590200886; merged to 160; backported), WebUI searchbox handlers accepting
+# tab IDs from other profiles (crbugs 566858934, 579564006; merged to 160),
 # WebContentsModalDialogManager re-entered while iterating its dialogs (crbug 590077499; merged to
 # 160), the composebox query controller's destructor allowing observer re-entrancy (b:590930512;
 # merged to 160), WebUI searchbox handlers destroyed by navigating their own tab (b:580286718 and
@@ -228,24 +227,29 @@ KEYWORDS="~amd64 ~arm64"
 # input synchronously from plugin callbacks (crbug 585383535; merged to 160), the load event
 # firing synchronously inside ResourceFetcher::StartLoad() (crbug 590435432; merged to 160),
 # IntersectionObserver computing stale entries of targets moved to another frame (crbug 589824264;
-# merged to 160), editing commands continuing on a Document that a navigation committed while they
-# ran (crbug 589891966; merged to 160), the native web contents modal dialog manager used after a
-# re-entrant close (crbug 590071831; merged to 160), same-document history navigations sending a
-# frame entry's state to a RenderFrameHost of another site (crbugs 584893933, 586072209; merged to
-# 160), SimpleCache entry files ending in stale bytes before Close() writes their EOF record
-# (crbug 589852955; merged to 160), content settings observers notified twice after the first call
-# destroyed them (crbug 591887565; merged to 160), Dawn splitting oversized depth/stencil buffer
-# copies into per-row sub-copies (crbug 590159189; in Dawn's 160 branch; backported), Dawn's
-# Stencil8 texture-to-buffer blit ORing copied bytes into the buffer's old contents (crbug
-# 590159189; in Dawn's 160 branch), TextTracks left registered with a media element's old
-# document's StyleEngine after removal or adoption (crbug 591253717; merged to 160; backported),
-# Turboshaft's graph builder taking Phi inputs and frame states from blocks that ended early
-# (crbug 592581501; in V8's 16.0 branch; backported), the Lens Overlay saving screenshot crops on
-# request of its WebUI although the option is unshipped (crbug 588526935; removed in 160; own
-# fix), scroll offset clamping freeing its static list while iterating it when an SVG image's
-# layout runs a nested clamp scope (crbug 589094220; merged to 160; backported), and
-# DownloadRequestLimiter's tab states and limiter freed by re-entrant calls while still in use
-# (crbug 590484045; merged to 160; backported).
+# merged to 160), the native web contents modal dialog manager used after a re-entrant close
+# (crbug 590071831; merged to 160), same-document history navigations sending a frame entry's
+# state to a RenderFrameHost of another site (crbugs 584893933, 586072209; merged to 160), content
+# settings observers notified twice after the first call destroyed them (crbug 591887565; merged
+# to 160), Dawn splitting oversized depth/stencil buffer copies into per-row sub-copies (crbug
+# 590159189; in Dawn's 160 branch; backported), Dawn's Stencil8 texture-to-buffer blit ORing
+# copied bytes into the buffer's old contents (crbug 590159189; in Dawn's 160 branch), TextTracks
+# left registered with a media element's old document's StyleEngine after removal or adoption
+# (crbug 591253717; merged to 160; backported), Turboshaft's graph builder taking Phi inputs and
+# frame states from blocks that ended early (crbug 592581501; in V8's 16.0 branch; backported),
+# the Lens Overlay saving screenshot crops on request of its WebUI although the option is
+# unshipped (crbug 588526935; removed in 160; own fix), scroll offset clamping freeing its static
+# list while iterating it when an SVG image's layout runs a nested clamp scope (crbug 589094220;
+# merged to 160; backported), DownloadRequestLimiter's tab states and limiter freed by re-entrant
+# calls while still in use (crbug 590484045; merged to 160; backported), caret positions anchored
+# on pseudo-elements, which handed a live ::view-transition pseudo-element to page script (crbug
+# 589701327; merged to 160), speculation rules updating candidates on a dirty tree, where slot
+# assignment could change the pending links being iterated (crbugs 567651964, 589816930; merged to
+# 160), speculation rules walking display-locked roots after a forced update that left style dirty
+# (crbug 567651964; merged to 160), permission decisions using a requesting RenderFrameHost that
+# the tab update had destroyed (crbug 592817720; merged to 160), and
+# PermissionServiceImpl::RevokePermission() using the service after observers destroyed it (crbug
+# 592817718; merged to 160).
 CHROMIUM_FIXES=(
 	chromium-159.0.8154.101-branch-fixes.patch
 	chromium-159-clip-path-linear-easing.patch
@@ -258,7 +262,6 @@ CHROMIUM_FIXES=(
 	chromium-159-npw-stale-inactive-effect-value.patch
 	chromium-159-cc-impl-only-event-reentrancy.patch
 	chromium-159-display-lock-top-layer-detach.patch
-	chromium-159-fsa-revoke-grants-by-path.patch
 	chromium-159-searchbox-tab-ids-same-profile.patch
 	chromium-159-web-modal-dialog-reconcile.patch
 	chromium-159-composebox-controller-dtor-notify.patch
@@ -282,10 +285,8 @@ CHROMIUM_FIXES=(
 	chromium-159-pdf-plugin-client-defer-blink-updates.patch
 	chromium-159-resource-fetcher-start-load-no-sync-complete.patch
 	chromium-159-intersection-observer-prune-stale-entries.patch
-	chromium-159-editing-command-abort-on-document-change.patch
 	chromium-159-web-contents-modal-dialog-manager-views-reentrancy.patch
 	chromium-159-history-navigation-check-rfh.patch
-	chromium-159-simple-cache-zeroed-eof-slot.patch
 	chromium-159-content-settings-observer-single-call.patch
 	chromium-159-dawn-depth-stencil-oversized-copies.patch
 	chromium-159-dawn-stencil8-blit-mask.patch
@@ -294,6 +295,11 @@ CHROMIUM_FIXES=(
 	chromium-159-lens-overlay-save-as-image-noop.patch
 	chromium-159-delay-scroll-offset-clamp-per-frame-view.patch
 	chromium-159-download-request-limiter-lifecycle.patch
+	chromium-159-caret-position-skip-pseudo-elements.patch
+	chromium-159-speculation-rules-defer-dirty-style-update.patch
+	chromium-159-speculation-rules-skip-dirty-force-update-walk.patch
+	chromium-159-permission-context-rfh-after-tab-update.patch
+	chromium-159-permission-service-revoke-weak-this.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.

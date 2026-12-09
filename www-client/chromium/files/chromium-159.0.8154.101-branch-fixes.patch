@@ -1,10 +1,10 @@
 Chromium 159.0.8154.101 + the later changes of its release branch, up to
-c3fa6ad1cc0f9875105b3d9023a02e26ed90a8c1 (refs/branch-heads/8154@{#2771}), for the
+478cb75c79eb4b7f058603e27b348cdff4b2c1d0 (refs/branch-heads/8154@{#2807}), for the
 159.0.8154.101 tree (the chromium-159.0.8154.58-lite.tar.xz tarball, upgrade patches:
 chromium-159.0.8154.58-to-159.0.8154.101.patch). The newest change it carries is
-8154@{#2769}.
+8154@{#2807}.
 
-Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..c3fa6ad1cc0f and
+Generated from the upstream diffs chromium/src refs/tags/159.0.8154.101..478cb75c79eb and
 the dependency whose DEPS revision changed: Dawn 9281163a15e7..46ad51eec7db (under
 third_party/dawn/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
 (filter.py --branch-fixes, against the 159.0.8154.101 tree's files): left out are files not
@@ -21,14 +21,323 @@ Commits contributing to it (oldest first):
   f4386fd54f62 [M159] [css] Don't hold a StyleImageCache entry across Fetch() (8154@{#2766})
   d1a60eb557b2 [M159] Skip ChildrenChanged() for nodes moved out during insertion (8154@{#2767})
   298cd3833faa [M159] Guard lifecycle and proxy cleanup against re-entrancy (8154@{#2769})
+  f9e6217116c8 [M159] Abort editing commands when the frame navigates to a new Document (8154@{#2781})
+  6b691761b5e9 [M159] [FSA] Look up grants by path while revoking them (8154@{#2796})
+  018ac7d5f990 [M159] Revert "Restricted DevTools timezone and locale overrides to trusted sessions" (8154@{#2797})
+  dc1508a1a5f5 [M159] [ServiceWorker] Protect ServiceWorkerVersion lifetime in FinishRequest (8154@{#2798})
+  ab6c40e1a3e0 [M159] [SimpleCache] Keep zeroed EOF slot until Close (8154@{#2799})
+  09b7bf9ed8b7 [M159] Pause occlusion tracking during PopupBaseView::DoHide() (8154@{#2806})
+  478cb75c79eb [M159] Disallow skipping style recalc when counters change (8154@{#2807})
 Dependency commits of those rolls that touch kept files:
   46ad51eec7db [M159] vulkan: under toggle, disguise matrix multiply operands (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/PhysicalDeviceVk.h, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/dawn/native/vulkan/VulkanInfo.cpp, src/dawn/native/vulkan/VulkanInfo.h, src/dawn/tests/BUILD.gn, src/tint/cmd/tint/main.cc, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/BUILD.bazel, src/tint/lang/spirv/writer/raise/BUILD.cmake, src/tint/lang/spirv/writer/raise/BUILD.gn, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.cc, src/tint/lang/spirv/writer/raise/disguise_transpose_matrix_multiply.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
 
 Checked: applies to the 159.0.8154.101 tree; every patched file is byte-identical to its
-version at c3fa6ad1cc0f (or Dawn's 46ad51eec7db).
+version at 478cb75c79eb (or Dawn's 46ad51eec7db).
 
 Apply with git apply.
 
+diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+index 7ca98e6..7e73965 100644
+--- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
++++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+@@ -18,6 +18,7 @@
+ #include "base/feature_list.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
++#include "base/functional/function_ref.h"
+ #include "base/json/values_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -1712,6 +1713,52 @@
+     grant_to_move->SetPath(new_path);
+   }
+ 
++  // Calls `update` on the grant at `path` in `grants`, if present, and returns
++  // whether it called `update`.
++  static bool UpdateGrant(
++      std::map<base::FilePath, raw_ptr<PermissionGrantImpl, CtnExperimental>>&
++          grants,
++      const base::FilePath& path,
++      base::FunctionRef<void(const base::FilePath&, PermissionGrantImpl&)>
++          update) {
++    auto it = grants.find(path);
++    if (it == grants.end() || !it->second) {
++      return false;
++    }
++    // Keep the grant alive while `update` runs, since an observer may
++    // release its last reference.
++    scoped_refptr<PermissionGrantImpl> grant(it->second.get());
++    update(path, *grant);
++    return true;
++  }
++
++  // Calls `update` on each grant in `grants` whose path satisfies `predicate`,
++  // and returns whether it called `update`. `update` may notify observers, and
++  // an observer may release or replace any grant, which erases its entry from
++  // `grants`. So this collects the matching paths first and looks each one up
++  // again, instead of holding an iterator into `grants` across `update`.
++  // Looking up by path also skips a replaced grant, which must stay `DENIED`.
++  static bool UpdateGrants(
++      std::map<base::FilePath, raw_ptr<PermissionGrantImpl, CtnExperimental>>&
++          grants,
++      base::FunctionRef<bool(const base::FilePath&)> predicate,
++      base::FunctionRef<void(const base::FilePath&, PermissionGrantImpl&)>
++          update) {
++    std::vector<base::FilePath> paths;
++    for (const auto& [path, grant] : grants) {
++      if (grant && predicate(path)) {
++        paths.push_back(path);
++      }
++    }
++    bool updated = false;
++    for (const base::FilePath& path : paths) {
++      if (UpdateGrant(grants, path, update)) {
++        updated = true;
++      }
++    }
++    return updated;
++  }
++
+   // Downgrades the in-memory read permission grant. This is different from
+   // ChromeFileSystemAccessPermissionContext::RevokeGrant in that this method
+   // does not reset the persisted permission state.
+@@ -2125,53 +2172,44 @@
+   if (origin_it != active_permissions_map_.end()) {
+     OriginState& origin_state = origin_it->second;
+ 
++    auto revoke = [](const base::FilePath&, PermissionGrantImpl& grant) {
++      grant.SetStatus(
++          PermissionStatus::ASK,
++          PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
++    };
+     if (file_path.empty()) {
+       if (!origin_state.downgraded_read_paths.empty()) {
+         origin_state.downgraded_read_paths.clear();
+         grant_revoked = true;
+       }
++      auto all = [](const base::FilePath&) { return true; };
++      if (PermissionGrantImpl::UpdateGrants(origin_state.read_grants, all,
++                                            revoke)) {
++        grant_revoked = true;
++      }
++      if (PermissionGrantImpl::UpdateGrants(origin_state.write_grants, all,
++                                            revoke)) {
++        grant_revoked = true;
++      }
++      // Only update `persisted_grant_status` if the state has not already been
++      // set via tab backgrounding.
++      if (origin_state.persisted_grant_status !=
++          PersistedGrantStatus::kBackgrounded) {
++        origin_state.persisted_grant_status = PersistedGrantStatus::kLoaded;
++      }
+     } else {
+       if (origin_state.downgraded_read_paths.erase(file_path)) {
+         grant_revoked = true;
+       }
+-    }
+-
+-    for (auto grant_iter = origin_state.read_grants.begin(),
+-              grant_end = origin_state.read_grants.end();
+-         grant_iter != grant_end;) {
+-      // The grant may be removed from `read_grants`, so increase the iterator
+-      // before continuing.
+-      auto& grant = *(grant_iter++);
+-      if (file_path.empty() || grant.first == file_path) {
+-        if (grant.second) {
+-          grant.second->SetStatus(
+-              PermissionStatus::ASK,
+-              PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
+-          grant_revoked = true;
+-        }
++      if (PermissionGrantImpl::UpdateGrant(origin_state.read_grants, file_path,
++                                           revoke)) {
++        grant_revoked = true;
+       }
+-    }
+-    for (auto grant_iter = origin_state.write_grants.begin(),
+-              grant_end = origin_state.write_grants.end();
+-         grant_iter != grant_end;) {
+-      // The grant may be removed from `write_grants`, so increase the iterator
+-      // before continuing.
+-      auto& grant = *(grant_iter++);
+-      if (file_path.empty() || grant.first == file_path) {
+-        if (grant.second) {
+-          grant.second->SetStatus(
+-              PermissionStatus::ASK,
+-              PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
+-          grant_revoked = true;
+-        }
++      if (PermissionGrantImpl::UpdateGrant(origin_state.write_grants, file_path,
++                                           revoke)) {
++        grant_revoked = true;
+       }
+     }
+-    // Only update `persisted_grant_status` if the state has not already been
+-    // set via tab backgrounding.
+-    if (file_path.empty() && origin_state.persisted_grant_status !=
+-                                 PersistedGrantStatus::kBackgrounded) {
+-      origin_state.persisted_grant_status = PersistedGrantStatus::kLoaded;
+-    }
+   }
+   return grant_revoked;
+ }
+@@ -2191,26 +2229,14 @@
+       origin_state.persisted_grant_status = PersistedGrantStatus::kLoaded;
+     }
+ 
+-    for (auto grant_iter = origin_state.read_grants.begin(),
+-              grant_end = origin_state.read_grants.end();
+-         grant_iter != grant_end;) {
+-      // The grant may be removed from `read_grants`, so increase the iterator
+-      // before continuing.
+-      auto& [_, grant] = *(grant_iter++);
+-      grant->SetStatus(
++    auto all = [](const base::FilePath&) { return true; };
++    auto revoke = [](const base::FilePath&, PermissionGrantImpl& grant) {
++      grant.SetStatus(
+           PermissionStatus::ASK,
+           PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
+-    }
+-    for (auto grant_iter = origin_state.write_grants.begin(),
+-              grant_end = origin_state.write_grants.end();
+-         grant_iter != grant_end;) {
+-      // The grant may be removed from `write_grants`, so increase the iterator
+-      // before continuing.
+-      auto& [_, grant] = *(grant_iter++);
+-      grant->SetStatus(
+-          PermissionStatus::ASK,
+-          PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
+-    }
++    };
++    PermissionGrantImpl::UpdateGrants(origin_state.read_grants, all, revoke);
++    PermissionGrantImpl::UpdateGrants(origin_state.write_grants, all, revoke);
+   }
+ }
+ 
+@@ -3253,18 +3279,13 @@
+     updated = true;
+ 
+     // Revoke active read grants for the removed entry and its descendants.
+-    for (auto grant_iter = origin_state.read_grants.begin(),
+-              grant_end = origin_state.read_grants.end();
+-         grant_iter != grant_end;) {
+-      // The grant may be removed from `read_grants`, so increase the iterator
+-      // before continuing.
+-      auto& [grant_path, grant] = *(grant_iter++);
+-      if (!is_path_or_descendant(grant_path)) {
+-        continue;
+-      }
+-      origin_state.downgraded_read_paths.insert(grant_path);
+-      grant->DowngradeActiveReadGrant();
+-    }
++    PermissionGrantImpl::UpdateGrants(
++        origin_state.read_grants, is_path_or_descendant,
++        [&origin_state](const base::FilePath& grant_path,
++                        PermissionGrantImpl& grant) {
++          origin_state.downgraded_read_paths.insert(grant_path);
++          grant.DowngradeActiveReadGrant();
++        });
+   }
+ 
+   if (base::FeatureList::IsEnabled(
+diff --git a/chrome/browser/ui/views/autofill/popup/BUILD.gn b/chrome/browser/ui/views/autofill/popup/BUILD.gn
+index 85ded2c7..07d60016 100644
+--- a/chrome/browser/ui/views/autofill/popup/BUILD.gn
++++ b/chrome/browser/ui/views/autofill/popup/BUILD.gn
+@@ -103,6 +103,10 @@
+     "//ui/views",
+   ]
+ 
++  if (use_aura) {
++    deps += [ "//ui/aura" ]
++  }
++
+   if (use_ozone) {
+     deps += [ "//ui/ozone" ]
+   }
+@@ -538,6 +542,10 @@
+     "//testing/gtest",
+   ]
+ 
++  if (use_aura) {
++    deps += [ "//ui/aura" ]
++  }
++
+   if (enable_extensions) {
+     sources += [ "custom_cursor_suppressor_browsertest.cc" ]
+     deps += [
+diff --git a/chrome/browser/ui/views/autofill/popup/popup_base_view.cc b/chrome/browser/ui/views/autofill/popup/popup_base_view.cc
+index f279cb2e..60cc2bd 100644
+--- a/chrome/browser/ui/views/autofill/popup/popup_base_view.cc
++++ b/chrome/browser/ui/views/autofill/popup/popup_base_view.cc
+@@ -45,6 +45,11 @@
+ #include "base/containers/fixed_flat_set.h"
+ #endif
+ 
++#if defined(USE_AURA)
++#include "base/functional/bind.h"
++#include "ui/aura/env.h"
++#endif
++
+ namespace autofill {
+ 
+ namespace {
+@@ -388,6 +393,23 @@
+   RemoveWidgetObservers();
+ 
+   if (GetWidget()) {
++#if defined(USE_AURA)
++    // Pause Aura's `WindowOcclusionTracker` until the next task so `Close()`
++    // cannot synchronously trigger occlusion recomputation and destroy callers
++    // up the stack (crbug.com/591913148).
++    // TODO(crbug.com/592511776): Remove once visibility-triggered reloads are
++    // asynchronous.
++    if (base::FeatureList::IsEnabled(
++            features::kAutofillPopupPauseOcclusionOnHide)) {
++      aura::Env::GetInstance()->PauseWindowOcclusionTracking();
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce([] {
++            if (aura::Env::HasInstance()) {
++              aura::Env::GetInstance()->UnpauseWindowOcclusionTracking();
++            }
++          }));
++    }
++#endif
+     // Don't call CloseNow() because some of the functions higher up the stack
+     // assume the the widget is still valid after this point.
+     // http://crbug.com/40312043
+diff --git a/components/autofill/core/common/autofill_features.cc b/components/autofill/core/common/autofill_features.cc
+index 0f87bde0..3b5fcd0 100644
+--- a/components/autofill/core/common/autofill_features.cc
++++ b/components/autofill/core/common/autofill_features.cc
+@@ -1042,6 +1042,14 @@
+ BASE_FEATURE(kAutofillPopupDontAcceptNonVisibleEnoughSuggestion,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
++// Kill switch: When enabled, `PopupBaseView::DoHide()` pauses Aura's
++// `WindowOcclusionTracker` until the next task, preventing synchronous
++// occlusion recomputation that potentially destroys callers up the stack.
++// TODO(crbug.com/592511776): Remove once visibility-triggered reloads are
++// fully asynchronous (including for initial navigations).
++BASE_FEATURE(kAutofillPopupPauseOcclusionOnHide,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // If enabled, `PopupBaseView` uses `DeleteSoon` instead of synchronous
+ // `delete this` during `DoHide()` when no widget has been created, and
+ // guards against double destruction or showing while hiding.
+diff --git a/components/autofill/core/common/autofill_features.h b/components/autofill/core/common/autofill_features.h
+index b8e0d71..6a0178b 100644
+--- a/components/autofill/core/common/autofill_features.h
++++ b/components/autofill/core/common/autofill_features.h
+@@ -407,6 +407,8 @@
+ COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillPopupDontAcceptNonVisibleEnoughSuggestion);
+ COMPONENT_EXPORT(AUTOFILL)
++BASE_DECLARE_FEATURE(kAutofillPopupPauseOcclusionOnHide);
++COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillPopupUseDeleteSoon);
+ COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillQueryPerIframeStructuralSignatures);
 diff --git a/content/browser/renderer_host/browsing_context_state.cc b/content/browser/renderer_host/browsing_context_state.cc
 index b039a394..764764d 100644
 --- a/content/browser/renderer_host/browsing_context_state.cc
@@ -150,6 +459,114 @@ index 28e0b7b1..a0e3d3c 100644
        // After deleting the proxy we will not have either a proxy or
        // main frame associated with the RenderViewHost. Do not allow
        // it to be used for new navigations in this inconsistent state.
+diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
+index 47f5dc4a..1f1795ea 100644
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -712,7 +712,7 @@
+ }
+ 
+ void ServiceWorkerVersion::ScheduleUpdate() {
+-  if (!context_) {
++  if (!context_ || in_dtor_) {
+     return;
+   }
+   if (update_timer_.IsRunning()) {
+@@ -843,8 +843,8 @@
+           : base::TimeDelta::Max();
+   int request_id = StartRequestWithCustomTimeout(
+       ServiceWorkerMetrics::EventType::EXTERNAL_REQUEST,
+-      base::BindOnce(&ServiceWorkerVersion::CleanUpExternalRequest, this,
+-                     request_uuid),
++      base::BindOnce(&ServiceWorkerVersion::CleanUpExternalRequest,
++                     weak_factory_.GetWeakPtr(), request_uuid),
+       request_timeout, CONTINUE_ON_TIMEOUT);
+   external_request_uuid_to_request_id_[request_uuid] = request_id;
+ 
+@@ -870,6 +870,14 @@
+   if (!request) {
+     return false;
+   }
++  // Protect `this` because removing `request_id` from `inflight_requests_`
++  // destroys the request's `error_callback`, which may hold the final
++  // reference to `this`, and `OnNoWorkInBrowser()` may also drop references.
++  scoped_refptr<ServiceWorkerVersion> protect;
++  if (!in_dtor_) {
++    protect = this;
++  }
++
+   ServiceWorkerMetrics::RecordEventDuration(
+       request->event_type, tick_clock_->NowTicks() - request->start_time_ticks,
+       was_handled, fetch_count);
+@@ -894,10 +902,14 @@
+     // Equivalent to the previous, non-optional iterator behavior. Maybe unsafe.
+     request_timeouts_.erase(request->timeout_iter.value_or({}));
+   }
++  // Move `error_callback` to the stack before erasing so its destructor cannot
++  // run while `inflight_requests_` is mid-removal.
++  StatusCallback error_callback = std::move(request->error_callback);
+   inflight_requests_.Remove(request_id);
+   // TODO(crbug.com/40864997): remove the following DCHECK when the cause
+   // identified.
+   DCHECK_EQ(request_timeouts_.size(), inflight_requests_.size());
++  error_callback.Reset();
+ 
+   if (!HasWorkInBrowser()) {
+     OnNoWorkInBrowser();
+@@ -3451,6 +3463,9 @@
+ 
+ void ServiceWorkerVersion::OnNoWorkInBrowser() {
+   DCHECK(!HasWorkInBrowser());
++  if (in_dtor_) {
++    return;
++  }
+   // StartExternalRequest() calls AddKeepAlive(), which cancels the renderer's
+   // idle timer. Once all browser requests finish, notify the renderer once to
+   // reschedule its idle timer for the external keepalive.
+diff --git a/content/web_test/browser/devtools_protocol_test_bindings.cc b/content/web_test/browser/devtools_protocol_test_bindings.cc
+index 750acc6..42f82b4 100644
+--- a/content/web_test/browser/devtools_protocol_test_bindings.cc
++++ b/content/web_test/browser/devtools_protocol_test_bindings.cc
+@@ -178,10 +178,6 @@
+   if (*method == "setAllowUnsafeOperations" && params && params->size() == 1) {
+     allow_unsafe_operations_ = (*params)[0].GetIfBool().value_or(false);
+   }
+-
+-  if (*method == "setIsTrusted" && params && params->size() == 1) {
+-    is_trusted_ = (*params)[0].GetIfBool().value_or(false);
+-  }
+ }
+ 
+ void DevToolsProtocolTestBindings::DispatchProtocolMessage(
+@@ -228,8 +224,4 @@
+   return allow_unsafe_operations_;
+ }
+ 
+-bool DevToolsProtocolTestBindings::IsTrusted() {
+-  return is_trusted_;
+-}
+-
+ }  // namespace content
+diff --git a/content/web_test/browser/devtools_protocol_test_bindings.h b/content/web_test/browser/devtools_protocol_test_bindings.h
+index 51c9916..b08bc9c 100644
+--- a/content/web_test/browser/devtools_protocol_test_bindings.h
++++ b/content/web_test/browser/devtools_protocol_test_bindings.h
+@@ -35,7 +35,6 @@
+   void DispatchProtocolMessage(DevToolsAgentHost* agent_host,
+                                base::span<const uint8_t> message) override;
+   bool AllowUnsafeOperations() override;
+-  bool IsTrusted() override;
+ 
+   // WebContentsObserver overrides
+   void ReadyToCommitNavigation(NavigationHandle* navigation_handle) override;
+@@ -60,7 +59,6 @@
+   bool log_enabled_ = false;
+   // Whether CDP has access to unsafe operations.
+   bool allow_unsafe_operations_ = true;
+-  bool is_trusted_ = true;
+ };
+ 
+ }  // namespace content
 diff --git a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc b/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
 index def9a888..433bbcd 100644
 --- a/extensions/renderer/guest_view/mime_handler_view/mime_handler_view_container_manager.cc
@@ -298,6 +715,656 @@ index 177086e..8c11cf5b 100644
    bool AreFramesAlive();
  
    // Establishes the expected FrameTokens for the content frame and its first
+diff --git a/net/disk_cache/disk_cache_test_base.cc b/net/disk_cache/disk_cache_test_base.cc
+index 4cf2b3b..bb2cd9f 100644
+--- a/net/disk_cache/disk_cache_test_base.cc
++++ b/net/disk_cache/disk_cache_test_base.cc
+@@ -466,7 +466,7 @@
+           std::make_unique<disk_cache::SimpleFileTracker>(64);
+     std::unique_ptr<disk_cache::SimpleBackendImpl> simple_backend =
+         std::make_unique<disk_cache::SimpleBackendImpl>(
+-            /*file_operations=*/nullptr, cache_path_,
++            simple_file_operations_factory_, cache_path_,
+             /* cleanup_tracker = */ nullptr, simple_file_tracker_.get(), size_,
+             type_, /*cache_entry_hasher=*/nullptr, /*net_log = */ nullptr);
+     simple_backend->Init(cb.callback());
+diff --git a/net/disk_cache/disk_cache_test_base.h b/net/disk_cache/disk_cache_test_base.h
+index 6fcab30..0e1de3d9 100644
+--- a/net/disk_cache/disk_cache_test_base.h
++++ b/net/disk_cache/disk_cache_test_base.h
+@@ -12,6 +12,7 @@
+ #include "base/files/file_path.h"
+ #include "base/files/scoped_temp_dir.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/test/task_environment.h"
+ #include "base/threading/thread.h"
+ #include "build/buildflag.h"
+@@ -227,6 +228,9 @@
+   std::unique_ptr<disk_cache::Backend> cache_;
+   raw_ptr<disk_cache::BackendImpl> cache_impl_ = nullptr;
+   std::unique_ptr<disk_cache::SimpleFileTracker> simple_file_tracker_;
++  // Used by the simple backend if set.
++  scoped_refptr<disk_cache::BackendFileOperationsFactory>
++      simple_file_operations_factory_;
+   raw_ptr<disk_cache::SimpleBackendImpl> simple_cache_impl_ = nullptr;
+ #if BUILDFLAG(ENABLE_DISK_CACHE_SQL_BACKEND)
+   raw_ptr<disk_cache::SqlBackendImpl> sql_cache_impl_ = nullptr;
+diff --git a/net/disk_cache/simple/simple_entry_format.h b/net/disk_cache/simple/simple_entry_format.h
+index 2bde6f16..d4b1a918 100644
+--- a/net/disk_cache/simple/simple_entry_format.h
++++ b/net/disk_cache/simple/simple_entry_format.h
+@@ -39,6 +39,12 @@
+ //   - the data.
+ //   - at the end, a SimpleFileEOF record.
+ 
++// Newly created normal stream files and normal stream files modified on disk
++// maintain a trailing zeroed SimpleFileEOF slot until Close() writes the final
++// SimpleFileEOF record (reopened stream-0-only writes stay buffered in memory
++// until a stream 1 write or Close() clears file 0's committed footer). Sparse
++// files do not have a SimpleFileEOF record.
++
+ // This is the number of files we can use for representing normal/dense streams.
+ static const int kSimpleEntryNormalFileCount = 2;
+ static const int kSimpleEntryStreamCount = 3;
+diff --git a/net/disk_cache/simple/simple_synchronous_entry.cc b/net/disk_cache/simple/simple_synchronous_entry.cc
+index e7d6b38..50071475 100644
+--- a/net/disk_cache/simple/simple_synchronous_entry.cc
++++ b/net/disk_cache/simple/simple_synchronous_entry.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "net/disk_cache/simple/simple_synchronous_entry.h"
+ 
++#include <stddef.h>
++
+ #include <algorithm>
+ #include <array>
+ #include <cstring>
+@@ -11,6 +13,7 @@
+ #include <limits>
+ #include <optional>
+ 
++#include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/feature_list.h"
+@@ -109,6 +112,30 @@
+   return sub_file == SimpleFileTracker::SubFile::FILE_0 ? 0 : 1;
+ }
+ 
++bool WriteZeroEOF(CacheFile* file, int64_t offset) {
++  constexpr std::array<uint8_t, sizeof(SimpleFileEOF)> kZeroEof = {};
++  return file->WriteAndCheck(offset, kZeroEof);
++}
++
++SimpleFileEOF MakeEOFRecord(
++    int stream_index,
++    const SimpleEntryStat& entry_stat,
++    const SimpleSynchronousEntry::CRCRecord& crc_record) {
++  SimpleFileEOF eof_record;
++  eof_record.stream_size =
++      stream_index == 0 ? static_cast<uint32_t>(entry_stat.data_size(0)) : 0;
++  eof_record.final_magic_number = kSimpleFinalMagicNumber;
++  eof_record.flags = 0;
++  if (crc_record.has_crc32) {
++    eof_record.flags |= SimpleFileEOF::FLAG_HAS_CRC32;
++  }
++  if (stream_index == 0) {
++    eof_record.flags |= SimpleFileEOF::FLAG_HAS_KEY_SHA256;
++  }
++  eof_record.data_crc32 = crc_record.data_crc32;
++  return eof_record;
++}
++
+ }  // namespace
+ 
+ // Helper class to track a range of data prefetched from a file.
+@@ -310,14 +337,6 @@
+          GetOffsetInFile(key_length, data_size_[stream_index], stream_index);
+ }
+ 
+-int64_t SimpleEntryStat::GetLastEOFOffsetInFile(size_t key_length,
+-                                                int stream_index) const {
+-  if (stream_index == 1) {
+-    return GetEOFOffsetInFile(key_length, 0);
+-  }
+-  return GetEOFOffsetInFile(key_length, stream_index);
+-}
+-
+ int64_t SimpleEntryStat::GetFileSize(size_t key_length, int file_index) const {
+   int64_t total_data_size;
+   if (file_index == 0) {
+@@ -712,9 +731,12 @@
+   bool truncate = in_entry_op.truncate;
+   bool doomed = in_entry_op.doomed;
+   size_t key_size = key_->size();
+-  const int64_t file_offset = out_entry_stat->GetOffsetInFile(
+-      key_size, in_entry_op.offset, in_entry_op.index);
+-  bool extending_by_write = offset + buf_len > out_entry_stat->data_size(index);
++
++  auto fail_write = [&](SyncWriteResult reason) {
++    RecordWriteResult(cache_type_, reason);
++    DoomInternal(file_operations);
++    out_write_result->result = net::ERR_CACHE_WRITE_FAILURE;
++  };
+ 
+   if (empty_file_omitted_[file_index]) {
+     // Don't create a new file if the entry has been doomed, to avoid it being
+@@ -729,15 +751,11 @@
+     }
+     base::File::Error error;
+     if (!MaybeCreateFile(file_operations, file_index, FILE_REQUIRED, &error)) {
+-      RecordWriteResult(cache_type_, SYNC_WRITE_RESULT_LAZY_CREATE_FAILURE);
+-      DoomInternal(file_operations);
+-      out_write_result->result = net::ERR_CACHE_WRITE_FAILURE;
++      fail_write(SYNC_WRITE_RESULT_LAZY_CREATE_FAILURE);
+       return;
+     }
+     if (!InitializeCreatedFile(file_operations, file_index)) {
+-      RecordWriteResult(cache_type_, SYNC_WRITE_RESULT_LAZY_INITIALIZE_FAILURE);
+-      DoomInternal(file_operations);
+-      out_write_result->result = net::ERR_CACHE_WRITE_FAILURE;
++      fail_write(SYNC_WRITE_RESULT_LAZY_INITIALIZE_FAILURE);
+       return;
+     }
+   }
+@@ -753,40 +771,76 @@
+     return;
+   }
+ 
+-  if (extending_by_write) {
+-    // The EOF record and the eventual stream afterward need to be zeroed out.
+-    const int64_t file_eof_offset =
+-        out_entry_stat->GetEOFOffsetInFile(key_size, index);
+-    if (!file->SetLength(file_eof_offset)) {
+-      RecordWriteResult(cache_type_, SYNC_WRITE_RESULT_PRETRUNCATE_FAILURE);
+-      DoomInternal(file_operations);
+-      out_write_result->result = net::ERR_CACHE_WRITE_FAILURE;
++  const int64_t old_data_size = out_entry_stat->data_size(index);
++  int64_t write_end = 0;
++  int64_t header_size = 0;
++  if (offset < 0 || buf_len < 0 || old_data_size < 0 ||
++      !base::CheckAdd(offset, buf_len).AssignIfValid(&write_end) ||
++      !base::CheckAdd(sizeof(SimpleFileHeader), key_size)
++           .AssignIfValid(&header_size)) {
++    fail_write(SYNC_WRITE_RESULT_WRITE_FAILURE);
++    return;
++  }
++
++  const int64_t new_data_size =
++      truncate ? write_end : std::max(old_data_size, write_end);
++  constexpr int64_t kEofSize = sizeof(SimpleFileEOF);
++  int64_t target_length = 0;
++  if (!base::CheckAdd(header_size, new_data_size, kEofSize)
++           .AssignIfValid(&target_length)) {
++    fail_write(SYNC_WRITE_RESULT_WRITE_FAILURE);
++    return;
++  }
++
++  const int64_t file_offset = base::CheckAdd(header_size, offset).ValueOrDie();
++  const int64_t keep_limit =
++      base::CheckAdd(header_size, std::min(old_data_size, new_data_size))
++          .ValueOrDie();
++  const int64_t keep_limit_with_eof =
++      base::CheckAdd(keep_limit, kEofSize).ValueOrDie();
++
++  if (has_committed_footer_[file_index]) {
++    // Resize only to `keep_limit_with_eof` (not `target_length`): on file 0
++    // this truncates away old stream 1 EOF / stream 0 / SHA-256 bytes so they
++    // cannot remain in a write gap when growing; on file 1 when growing,
++    // `keep_limit_with_eof` equals the current length so this only clears the
++    // footer. Growing writes then extend to `target_length` below.
++    const SyncWriteResult resize_result = ClearCommittedFooterAndResize(
++        file.get(), file_index, keep_limit_with_eof);
++    if (resize_result != SYNC_WRITE_RESULT_SUCCESS) {
++      fail_write(resize_result);
++      return;
++    }
++  } else if (new_data_size < old_data_size) {
++    // Shrinking an uncommitted file: write a zeroed EOF slot at the new end
++    // before truncating.
++    if (!WriteZeroEOF(file.get(), keep_limit)) {
++      fail_write(SYNC_WRITE_RESULT_WRITE_FAILURE);
++      return;
++    }
++    if (!file->SetLength(target_length)) {
++      fail_write(SYNC_WRITE_RESULT_TRUNCATE_FAILURE);
+       return;
+     }
+   }
++
++  if (new_data_size > old_data_size) {
++    // Extend before writing so the trailing EOF slot (and any gap before
++    // `offset`) is zero-filled before writing payload data.
++    if (!file->SetLength(target_length)) {
++      fail_write(SYNC_WRITE_RESULT_PRETRUNCATE_FAILURE);
++      return;
++    }
++  }
++
+   if (buf_len > 0) {
+     if (!file->WriteAndCheck(
+             file_offset, in_buf->first(base::checked_cast<size_t>(buf_len)))) {
+-      RecordWriteResult(cache_type_, SYNC_WRITE_RESULT_WRITE_FAILURE);
+-      DoomInternal(file_operations);
+-      out_write_result->result = net::ERR_CACHE_WRITE_FAILURE;
++      fail_write(SYNC_WRITE_RESULT_WRITE_FAILURE);
+       return;
+     }
+   }
+-  if (!truncate && (buf_len > 0 || !extending_by_write)) {
+-    out_entry_stat->set_data_size(
+-        index, std::max(out_entry_stat->data_size(index), offset + buf_len));
+-  } else {
+-    out_entry_stat->set_data_size(index, offset + buf_len);
+-    const int64_t file_eof_offset =
+-        out_entry_stat->GetLastEOFOffsetInFile(key_size, index);
+-    if (!file->SetLength(file_eof_offset)) {
+-      RecordWriteResult(cache_type_, SYNC_WRITE_RESULT_TRUNCATE_FAILURE);
+-      DoomInternal(file_operations);
+-      out_write_result->result = net::ERR_CACHE_WRITE_FAILURE;
+-      return;
+-    }
+-  }
++  out_entry_stat->set_data_size(index, new_data_size);
+ 
+   if (in_entry_op.request_update_crc && buf_len > 0) {
+     out_write_result->updated_crc32 = simple_util::IncrementalCrc32(
+@@ -1122,6 +1176,153 @@
+   return net::OK;
+ }
+ 
++SyncWriteResult SimpleSynchronousEntry::ClearCommittedFooterAndResize(
++    CacheFile* file,
++    int file_index,
++    int64_t new_length) {
++  constexpr int64_t kEofSize = sizeof(SimpleFileEOF);
++  CHECK(has_committed_footer_[file_index]);
++  CHECK_GE(new_length, kEofSize);
++  const int64_t current_len = file->GetLength();
++  if (current_len < kEofSize) {
++    return SYNC_WRITE_RESULT_WRITE_FAILURE;
++  }
++  if (!WriteZeroEOF(file, current_len - kEofSize)) {
++    return SYNC_WRITE_RESULT_WRITE_FAILURE;
++  }
++  if (new_length < current_len) {
++    if (!WriteZeroEOF(file, new_length - kEofSize)) {
++      return SYNC_WRITE_RESULT_WRITE_FAILURE;
++    }
++  }
++  if (new_length != current_len) {
++    if (!file->SetLength(new_length)) {
++      return SYNC_WRITE_RESULT_TRUNCATE_FAILURE;
++    }
++  }
++  has_committed_footer_[file_index] = false;
++  return SYNC_WRITE_RESULT_SUCCESS;
++}
++
++bool SimpleSynchronousEntry::CommitStreamsForClose(
++    BackendFileOperations* file_operations,
++    const SimpleEntryStat& entry_stat,
++    std::vector<CRCRecord>& crc32s_to_write,
++    net::GrowableIOBuffer* stream_0_data,
++    SimpleEntryCloseResults* out_results) {
++  static_assert(kSimpleEntryStreamCount == 3);
++  static_assert(kSimpleEntryNormalFileCount == 2);
++  constexpr int64_t kEofSize = sizeof(SimpleFileEOF);
++  const std::string& key = *key_;
++
++  std::array<CRCRecord*, kSimpleEntryStreamCount> records_by_stream = {};
++  for (CRCRecord& record : crc32s_to_write) {
++    CHECK_GE(record.index, 0);
++    CHECK_LT(record.index, kSimpleEntryStreamCount);
++    CHECK(!records_by_stream[record.index]);
++    records_by_stream[record.index] = &record;
++  }
++
++  CHECK(!empty_file_omitted_[0]);
++  const bool writing_stream_0 = records_by_stream[0] != nullptr;
++  const bool writing_stream_1 = records_by_stream[1] != nullptr;
++  const bool writing_stream_2 =
++      !empty_file_omitted_[1] && records_by_stream[2] != nullptr;
++  if (writing_stream_1) {
++    CHECK(writing_stream_0);
++  }
++
++  // Commit file 0 (clear/resize to final size with a zeroed trailing EOF slot,
++  // then write stream 1 EOF, stream 0 data, and stream 0 trailer) before
++  // committing stream 2 (file 1).
++  if (writing_stream_0) {
++    SimpleFileTracker::FileHandle file_0 =
++        file_tracker_->Acquire(file_operations, this, SubFileForFileIndex(0));
++    const int64_t eof_0_offset = entry_stat.GetEOFOffsetInFile(key.size(), 0);
++    int64_t final_file_0_size = 0;
++    if (!file_0.IsOK() || eof_0_offset < 0 ||
++        !base::CheckAdd(eof_0_offset, kEofSize)
++             .AssignIfValid(&final_file_0_size)) {
++      return false;
++    }
++    if (has_committed_footer_[0]) {
++      if (ClearCommittedFooterAndResize(file_0.get(), 0, final_file_0_size) !=
++          SYNC_WRITE_RESULT_SUCCESS) {
++        return false;
++      }
++    } else if (!file_0->SetLength(final_file_0_size)) {
++      return false;
++    }
++
++    // 1. Stream 1 EOF (only reachable once stream 0 writes its EOF record).
++    if (writing_stream_1) {
++      const SimpleFileEOF eof_1 =
++          MakeEOFRecord(1, entry_stat, *records_by_stream[1]);
++      const int64_t eof_1_offset = entry_stat.GetEOFOffsetInFile(key.size(), 1);
++      if (!file_0->WriteAndCheck(eof_1_offset,
++                                 base::byte_span_from_ref(eof_1))) {
++        DVLOG(1) << "Could not write stream 1 eof record.";
++        return false;
++      }
++    }
++
++    // 2. Stream 0 data, followed by fused SHA-256 + SimpleFileEOF trailer.
++    CRCRecord& s0_record = *records_by_stream[0];
++    const int64_t stream_0_offset =
++        entry_stat.GetOffsetInFile(key.size(), 0, 0);
++    CHECK_LE(entry_stat.data_size(0), std::numeric_limits<int>::max());
++    const auto s0_span =
++        stream_0_data->first(static_cast<size_t>(entry_stat.data_size(0)));
++    if (!file_0->WriteAndCheck(stream_0_offset, s0_span)) {
++      DVLOG(1) << "Could not write stream 0 data.";
++      return false;
++    }
++    if (!s0_record.has_crc32) {
++      s0_record.data_crc32 = simple_util::Crc32(s0_span);
++      s0_record.has_crc32 = true;
++    }
++
++    const SimpleFileEOF eof_0 = MakeEOFRecord(0, entry_stat, s0_record);
++    const auto eof_0_bytes = base::byte_span_from_ref(eof_0);
++    const auto hash_value = crypto::hash::Sha256(key);
++    static_assert(sizeof(hash_value) == sizeof(net::SHA256HashValue));
++    out_results->estimated_trailer_prefetch_size =
++        entry_stat.data_size(0) + sizeof(hash_value) + sizeof(SimpleFileEOF);
++
++    std::array<uint8_t, sizeof(hash_value) + sizeof(SimpleFileEOF)> trailer;
++    base::span(trailer).first<sizeof(hash_value)>().copy_from(hash_value);
++    base::span(trailer).subspan<sizeof(hash_value)>().copy_from(eof_0_bytes);
++    const int64_t hash_offset = stream_0_offset + entry_stat.data_size(0);
++    CHECK_EQ(eof_0_offset,
++             hash_offset + static_cast<int64_t>(sizeof(hash_value)));
++    if (!file_0->WriteAndCheck(hash_offset, trailer)) {
++      DVLOG(1) << "Could not write stream 0 trailer.";
++      return false;
++    }
++    has_committed_footer_[0] = true;
++  }
++
++  // 3. Stream 2 EOF.
++  if (writing_stream_2) {
++    CHECK(!has_committed_footer_[1]);
++    SimpleFileTracker::FileHandle file_1 =
++        file_tracker_->Acquire(file_operations, this, SubFileForFileIndex(1));
++    if (!file_1.IsOK()) {
++      return false;
++    }
++    const SimpleFileEOF eof_2 =
++        MakeEOFRecord(2, entry_stat, *records_by_stream[2]);
++    const int64_t eof_2_offset = entry_stat.GetEOFOffsetInFile(key.size(), 2);
++    if (!file_1->WriteAndCheck(eof_2_offset, base::byte_span_from_ref(eof_2))) {
++      DVLOG(1) << "Could not write stream 2 eof record.";
++      return false;
++    }
++    has_committed_footer_[1] = true;
++  }
++
++  return true;
++}
++
+ void SimpleSynchronousEntry::Close(
+     const SimpleEntryStat& entry_stat,
+     std::unique_ptr<std::vector<CRCRecord>> crc32s_to_write,
+@@ -1134,85 +1335,11 @@
+   unbound_file_operations_ = nullptr;
+   base::ElapsedTimer close_time;
+   DCHECK(stream_0_data);
+-  const std::string& key = *key_;
+ 
+-  for (auto& crc_record : *crc32s_to_write) {
+-    const int stream_index = crc_record.index;
+-    const int file_index = GetFileIndexFromStreamIndex(stream_index);
+-    if (empty_file_omitted_[file_index])
+-      continue;
+-
+-    SimpleFileTracker::FileHandle file = file_tracker_->Acquire(
+-        file_operations.get(), this, SubFileForFileIndex(file_index));
+-    if (!file.IsOK()) {
+-      RecordCloseResult(cache_type_, CLOSE_RESULT_WRITE_FAILURE);
+-      DoomInternal(file_operations.get());
+-      break;
+-    }
+-
+-    if (stream_index == 0) {
+-      // Write stream 0 data.
+-      int64_t stream_0_offset = entry_stat.GetOffsetInFile(key.size(), 0, 0);
+-      // Stream 0 data must be within int range.
+-      CHECK_LE(entry_stat.data_size(0), std::numeric_limits<int>::max());
+-      if (!file->WriteAndCheck(stream_0_offset,
+-                               stream_0_data->first(static_cast<size_t>(
+-                                   entry_stat.data_size(0))))) {
+-        RecordCloseResult(cache_type_, CLOSE_RESULT_WRITE_FAILURE);
+-        DVLOG(1) << "Could not write stream 0 data.";
+-        DoomInternal(file_operations.get());
+-      }
+-      auto hash_value = crypto::hash::Sha256(key);
+-      if (!file->WriteAndCheck(stream_0_offset + entry_stat.data_size(0),
+-                               hash_value)) {
+-        RecordCloseResult(cache_type_, CLOSE_RESULT_WRITE_FAILURE);
+-        DVLOG(1) << "Could not write stream 0 data.";
+-        DoomInternal(file_operations.get());
+-      }
+-
+-      // Re-compute stream 0 CRC if the data got changed (we may be here even
+-      // if it didn't change if stream 0's position on disk got changed due to
+-      // stream 1 write).
+-      if (!crc_record.has_crc32) {
+-        crc_record.data_crc32 = simple_util::Crc32(
+-            stream_0_data->first(static_cast<size_t>(entry_stat.data_size(0))));
+-        crc_record.has_crc32 = true;
+-      }
+-
+-      out_results->estimated_trailer_prefetch_size =
+-          entry_stat.data_size(0) + sizeof(hash_value) + sizeof(SimpleFileEOF);
+-    }
+-
+-    SimpleFileEOF eof_record;
+-    eof_record.stream_size =
+-        stream_index == 0
+-            ? static_cast<uint32_t>(entry_stat.data_size(stream_index))
+-            : 0;
+-    eof_record.final_magic_number = kSimpleFinalMagicNumber;
+-    eof_record.flags = 0;
+-    if (crc_record.has_crc32)
+-      eof_record.flags |= SimpleFileEOF::FLAG_HAS_CRC32;
+-    if (stream_index == 0)
+-      eof_record.flags |= SimpleFileEOF::FLAG_HAS_KEY_SHA256;
+-    eof_record.data_crc32 = crc_record.data_crc32;
+-    int64_t eof_offset =
+-        entry_stat.GetEOFOffsetInFile(key.size(), stream_index);
+-    // If stream 0 changed size, the file needs to be resized, otherwise the
+-    // next open will yield wrong stream sizes. On stream 1 and stream 2 proper
+-    // resizing of the file is handled in SimpleSynchronousEntry::WriteData().
+-    if (stream_index == 0 && !file->SetLength(eof_offset)) {
+-      RecordCloseResult(cache_type_, CLOSE_RESULT_WRITE_FAILURE);
+-      DVLOG(1) << "Could not truncate stream 0 file.";
+-      DoomInternal(file_operations.get());
+-      break;
+-    }
+-    if (!file->WriteAndCheck(eof_offset,
+-                             base::byte_span_from_ref(eof_record))) {
+-      RecordCloseResult(cache_type_, CLOSE_RESULT_WRITE_FAILURE);
+-      DVLOG(1) << "Could not write eof record.";
+-      DoomInternal(file_operations.get());
+-      break;
+-    }
++  if (!CommitStreamsForClose(file_operations.get(), entry_stat,
++                             *crc32s_to_write, stream_0_data, out_results)) {
++    RecordCloseResult(cache_type_, CLOSE_RESULT_WRITE_FAILURE);
++    DoomInternal(file_operations.get());
+   }
+ 
+   // Check to see if there is a problem with file keys which suggests we should
+@@ -1433,6 +1560,7 @@
+     }
+     file_tracker_->Close(this, SubFileForFileIndex(index));
+   }
++  has_committed_footer_[index] = false;
+ }
+ 
+ void SimpleSynchronousEntry::CloseFiles() {
+@@ -1606,6 +1734,11 @@
+     DeleteFileForEntryHash(path_, entry_file_key_.entry_hash,
+                            stream2_file_index, file_operations);
+     empty_file_omitted_[stream2_file_index] = true;
++    header_and_key_check_needed_[stream2_file_index] = false;
++  }
++
++  for (int i = 0; i < kSimpleEntryNormalFileCount; ++i) {
++    has_committed_footer_[i] = !empty_file_omitted_[i];
+   }
+ 
+   RecordSyncOpenResult(cache_type_, OPEN_ENTRY_SUCCESS);
+@@ -1629,14 +1762,37 @@
+   header.key_length = key.size();
+   header.key_hash = base::PersistentHash(key);
+ 
+-  if (!file->WriteAndCheck(0, base::byte_span_from_ref(header))) {
++  int64_t initial_file_length = 0;
++  if (!base::CheckAdd<int64_t>(sizeof(header), key.size(),
++                               sizeof(SimpleFileEOF))
++           .AssignIfValid(&initial_file_length)) {
+     return false;
+   }
+ 
+-  if (!file->WriteAndCheck(sizeof(header), base::as_byte_span(key))) {
+-    return false;
++  constexpr int64_t kMaxInlineInitBytes = 512;
++  if (initial_file_length <= kMaxInlineInitBytes) {
++    // Assume this single small write either completes in full or does not
++    // occur, avoiding an extra SetLength() syscall on the common create path.
++    std::array<uint8_t, kMaxInlineInitBytes> init_buf = {};
++    const auto write_span =
++        base::span(init_buf).first(static_cast<size_t>(initial_file_length));
++    write_span.first<sizeof(header)>().copy_from(
++        base::byte_span_from_ref(header));
++    write_span.subspan(sizeof(header), key.size())
++        .copy_from(base::as_byte_span(key));
++    if (!file->WriteAndCheck(0, write_span)) {
++      return false;
++    }
++  } else {
++    if (!file->SetLength(initial_file_length) ||
++        !file->WriteAndCheck(0, base::byte_span_from_ref(header)) ||
++        !file->WriteAndCheck(sizeof(header), base::as_byte_span(key))) {
++      return false;
++    }
+   }
+ 
++  header_and_key_check_needed_[file_index] = false;
++  has_committed_footer_[file_index] = false;
+   return true;
+ }
+ 
+diff --git a/net/disk_cache/simple/simple_synchronous_entry.h b/net/disk_cache/simple/simple_synchronous_entry.h
+index 828915f..87ac2a5 100644
+--- a/net/disk_cache/simple/simple_synchronous_entry.h
++++ b/net/disk_cache/simple/simple_synchronous_entry.h
+@@ -40,6 +40,7 @@
+ namespace disk_cache {
+ 
+ class BackendFileOperations;
++class CacheFile;
+ class UnboundBackendFileOperations;
+ 
+ NET_EXPORT_PRIVATE BASE_DECLARE_FEATURE(kSimpleCachePrefetchExperiment);
+@@ -64,7 +65,6 @@
+                           int64_t offset,
+                           int stream_index) const;
+   int64_t GetEOFOffsetInFile(size_t key_length, int stream_index) const;
+-  int64_t GetLastEOFOffsetInFile(size_t key_length, int file_index) const;
+   int64_t GetFileSize(size_t key_length, int file_index) const;
+ 
+   base::Time last_used() const { return last_used_; }
+@@ -294,8 +294,12 @@
+   void GetAvailableRange(const SparseRequest& in_entry_op,
+                          RangeResult* out_result);
+ 
+-  // Close all streams, and add write EOF records to streams indicated by the
+-  // CRCRecord entries in |crc32s_to_write|.
++  // Close all streams, and write EOF records to streams indicated by the
++  // CRCRecord entries in `crc32s_to_write`. Each stream index in
++  // `crc32s_to_write` must be unique, stream 1 may only be present when
++  // stream 0 is also present, and on an opened entry with a non-empty
++  // stream 2, stream 2 may only be present after a successful WriteData()
++  // on stream 2.
+   void Close(const SimpleEntryStat& entry_stat,
+              std::unique_ptr<std::vector<CRCRecord>> crc32s_to_write,
+              net::GrowableIOBuffer* stream_0_data,
+@@ -374,9 +378,12 @@
+       SimpleEntryStat* out_entry_stat,
+       std::array<SimpleStreamPrefetchData, 2>& stream_prefetch_data);
+ 
+-  // Writes the header and key to a newly-created stream file. |index| is the
+-  // index of the stream. Returns true on success; returns false and failure.
+-  bool InitializeCreatedFile(BackendFileOperations* file_operations, int index);
++  // Writes the header, key, and trailing zeroed SimpleFileEOF slot to a
++  // newly-created normal stream file, and resets per-file header-check and
++  // committed-footer state for `file_index`. Returns true on success; returns
++  // false on failure.
++  bool InitializeCreatedFile(BackendFileOperations* file_operations,
++                             int file_index);
+ 
+   // Returns a net error, including net::OK on success and net::FILE_EXISTS
+   // when the entry already exists.
+@@ -486,6 +493,22 @@
+                                         uint64_t entry_hash,
+                                         BackendFileOperations* file_operations);
+ 
++  // Clears the committed trailing SimpleFileEOF record on `file`, zeros the
++  // new EOF slot if shrinking, resizes to `new_length`, and clears
++  // `has_committed_footer_[file_index]`. Returns `SYNC_WRITE_RESULT_SUCCESS`
++  // on success, or the specific write/truncate failure reason otherwise.
++  SyncWriteResult ClearCommittedFooterAndResize(CacheFile* file,
++                                                int file_index,
++                                                int64_t new_length);
++
++  // Commits dirty streams during Close() in explicit stream 1 -> stream 0 ->
++  // stream 2 order.
++  bool CommitStreamsForClose(BackendFileOperations* file_operations,
++                             const SimpleEntryStat& entry_stat,
++                             std::vector<CRCRecord>& crc32s_to_write,
++                             net::GrowableIOBuffer* stream_0_data,
++                             SimpleEntryCloseResults* out_results);
++
+   int DoomInternal(BackendFileOperations* file_operations,
+                    bool sparse_file_may_be_unchecked = false);
+ 
+@@ -507,6 +530,15 @@
+   std::array<bool, kSimpleEntryNormalFileCount> header_and_key_check_needed_ =
+       std::to_array({false, false});
+ 
++  // True when the corresponding open normal file may currently end with a
++  // committed SimpleFileEOF record on disk (independent of whether
++  // `header_and_key_check_needed_` has confirmed `key_` yet, or
++  // `doom_generation`). `true` is the conservative state and causes writes and
++  // Close() to clear the trailing footer before resizing; `false` guarantees
++  // the file is omitted, closed, or ends with a zeroed SimpleFileEOF slot.
++  std::array<bool, kSimpleEntryNormalFileCount> has_committed_footer_ =
++      std::to_array({false, false});
++
+   raw_ptr<SimpleFileTracker> file_tracker_;
+ 
+   // An interface to allow file operations. This is in an "unbound" state
 diff --git a/net/socket/connect_job.cc b/net/socket/connect_job.cc
 index cd070a0..43303c4 100644
 --- a/net/socket/connect_job.cc
@@ -710,6 +1777,760 @@ index e3e92b4a..72408736 100644
      ChildrenChanged(ChildrenChange::ForInsertion(
          *target_node, unchanged_previous, next, ChildrenChangeSource::kAPI));
      SoftNavigationHeuristics::InsertedNode(target_node,
+diff --git a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
+index bb195df8..0e9501fd 100644
+--- a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
++++ b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
+@@ -284,7 +284,8 @@
+     target->DispatchEvent(*evt);
+     no_default_processing = evt->defaultPrevented();
+   }
+-  if (no_default_processing && policy == DataTransferAccessPolicy::kWritable) {
++  if (no_default_processing && policy == DataTransferAccessPolicy::kWritable &&
++      frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+     frame.GetSystemClipboard()->WriteDataObject(data_transfer->GetDataObject());
+     frame.GetSystemClipboard()->CommitWrite();
+   }
+@@ -300,6 +301,9 @@
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited.  See http://crbug.com/590369 for more details.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+   if (IsInPasswordField(
+           frame.Selection().ComputeVisibleSelectionInDomTree().Start())) {
+     return true;
+@@ -366,6 +370,9 @@
+ }
+ 
+ void ClipboardCommands::WriteSelectionToClipboard(LocalFrame& frame) {
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return;
++  }
+   const KURL& url = frame.GetDocument()->Url();
+   const String html = frame.Selection().SelectedHtmlForClipboard();
+   String plain_text = frame.SelectedTextForClipboard();
+@@ -391,8 +398,14 @@
+                                     Event*,
+                                     EditorCommandSource source,
+                                     const String&) {
+-  if (!DispatchCopyOrCutEvent(frame, source, event_type_names::kCopy))
++  const bool should_continue =
++      DispatchCopyOrCutEvent(frame, source, event_type_names::kCopy);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return source == EditorCommandSource::kMenuOrKeyBinding;
++  }
++  if (!should_continue) {
+     return true;
++  }
+   if (!frame.GetEditor().CanCopy())
+     return true;
+ 
+@@ -403,6 +416,9 @@
+   // A 'copy' event handler might have dirtied the layout so we need to update
+   // before we obtain the selection.
+   document->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return source == EditorCommandSource::kMenuOrKeyBinding;
++  }
+ 
+   if (HTMLImageElement* image_element =
+           ImageElementFromImageDocument(document)) {
+@@ -474,8 +490,14 @@
+     return true;
+   }
+ 
+-  if (!DispatchCopyOrCutEvent(frame, source, event_type_names::kCut))
++  const bool should_continue =
++      DispatchCopyOrCutEvent(frame, source, event_type_names::kCut);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return source == EditorCommandSource::kMenuOrKeyBinding;
++  }
++  if (!should_continue) {
+     return true;
++  }
+   if (!frame.GetEditor().CanCut())
+     return true;
+ 
+@@ -484,6 +506,9 @@
+   // A 'cut' event handler might have dirtied the layout so we need to update
+   // before we obtain the selection.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return source == EditorCommandSource::kMenuOrKeyBinding;
++  }
+ 
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus())
+@@ -508,8 +533,12 @@
+             nullptr) != DispatchEventResult::kNotCanceled)
+       return true;
+     // 'beforeinput' event handler may destroy target frame.
+-    if (frame.GetDocument()->GetFrame() != frame)
++    if (frame.GetDocument()->GetFrame() != frame) {
+       return true;
++    }
++    if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++      return true;
++    }
+ 
+     // No DOM mutation if EditContext is active.
+     if (frame.GetInputMethodController().GetActiveEditContext())
+@@ -529,6 +558,9 @@
+                                         bool match_style,
+                                         EditorCommandSource source,
+                                         DataTransfer* data_transfer) {
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return;
++  }
+   Element* const target = FindEventTargetForClipboardEvent(frame, source);
+   if (!target) {
+     return;
+@@ -542,6 +574,9 @@
+     LocalFrame& frame,
+     EditorCommandSource source,
+     absl::uint128 paste_sequence_number) {
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return;
++  }
+   Element* const target = FindEventTargetForClipboardEvent(frame, source);
+   if (!target)
+     return;
+@@ -566,6 +601,9 @@
+         frame.GetSystemClipboard()->ReadHTML(url, fragment_start, fragment_end);
+     fragment = CreateStrictlyProcessedFragmentFromMarkupWithContext(
+         *frame.GetDocument(), markup, fragment_start, fragment_end, url);
++    if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++      return std::make_pair(nullptr, false);
++    }
+   }
+   if (fragment)
+     return std::make_pair(fragment, false);
+@@ -581,6 +619,9 @@
+     fragment = CreateFragmentFromMarkup(*frame.GetDocument(), markup,
+                                         /* base_url */ "",
+                                         kDisallowScriptingAndPluginContent);
++    if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++      return std::make_pair(nullptr, false);
++    }
+     DCHECK(fragment);
+     return std::make_pair(fragment, false);
+   }
+@@ -594,6 +635,9 @@
+   // |SelectedRange| requires clean layout for visible selection
+   // normalization.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return std::make_pair(nullptr, false);
++  }
+   fragment = CreateFragmentFromText(frame.GetEditor().SelectedRange(), text);
+   return std::make_pair(fragment, true);
+ }
+@@ -636,8 +680,9 @@
+ 
+   if (!DispatchPasteEvent(frame, PasteMode::kAllMimeTypes, source))
+     return;
+-  // A 'paste' event handler may destroy target frame.
+-  if (frame.GetDocument()->GetFrame() != frame) {
++  // A 'paste' event handler may destroy or navigate target frame.
++  if (frame.GetDocument()->GetFrame() != frame ||
++      !frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+     return;
+   }
+   if (!frame.GetEditor().CanPaste())
+@@ -648,6 +693,9 @@
+   // A 'paste' event handler might have dirtied the layout so we need to update
+   // before we obtain the selection.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return;
++  }
+ 
+   if (source == EditorCommandSource::kMenuOrKeyBinding &&
+       !frame.Selection().SelectionHasFocus())
+@@ -672,9 +720,11 @@
+         DispatchEventResult::kNotCanceled) {
+       return;
+     }
+-    // 'beforeinput' event handler may destroy target frame.
+-    if (frame.GetDocument()->GetFrame() != frame)
++    // 'beforeinput' event handler may destroy or navigate target frame.
++    if (frame.GetDocument()->GetFrame() != frame ||
++        !frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+       return;
++    }
+ 
+     // No DOM mutation if EditContext is active.
+     if (frame.GetInputMethodController().GetActiveEditContext())
+@@ -875,7 +925,8 @@
+                                      EditorCommandSource source,
+                                      const String&) {
+   Paste(frame, source);
+-  return true;
++  return source == EditorCommandSource::kMenuOrKeyBinding ||
++         frame.GetEditor().IsExecutingCommandDocumentCurrent();
+ }
+ 
+ bool ClipboardCommands::ExecutePasteGlobalSelection(LocalFrame& frame,
+@@ -908,8 +959,9 @@
+ 
+   if (!DispatchPasteEvent(frame, PasteMode::kPlainTextOnly, source))
+     return false;
+-  // A 'paste' event handler may destroy target frame.
+-  if (frame.GetDocument()->GetFrame() != frame) {
++  // A 'paste' event handler may destroy or navigate target frame.
++  if (frame.GetDocument()->GetFrame() != frame ||
++      !frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+     return false;
+   }
+   if (!frame.GetEditor().CanPaste())
+@@ -920,6 +972,9 @@
+   // A 'paste' event handler might have dirtied the layout so we need to update
+   // before we obtain the selection.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+ 
+   if (source == EditorCommandSource::kMenuOrKeyBinding) {
+     if (!frame.Selection().SelectionHasFocus())
+@@ -935,8 +990,12 @@
+       return true;
+     }
+     // 'beforeinput' event handler may destroy target frame.
+-    if (frame.GetDocument()->GetFrame() != frame)
++    if (frame.GetDocument()->GetFrame() != frame) {
+       return true;
++    }
++    if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++      return true;
++    }
+ 
+     // No DOM mutation if EditContext is active.
+     if (frame.GetInputMethodController().GetActiveEditContext())
+diff --git a/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc b/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc
+index a7567eb..470a87a3 100644
+--- a/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc
+@@ -186,7 +186,14 @@
+   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+ 
+   LocalFrame* frame = GetDocument().GetFrame();
+-  DCHECK(frame);
++  if (RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled()) {
++    if (!frame || frame->GetDocument() != &GetDocument() ||
++        !frame->GetEditor().IsExecutingCommandDocumentCurrent(GetDocument())) {
++      return false;
++    }
++  } else {
++    DCHECK(frame);
++  }
+   // directional is stored at the top level command, so that before and after
+   // executing command same directional will be there.
+   SetSelectionIsDirectional(frame->Selection().IsDirectional());
+diff --git a/third_party/blink/renderer/core/editing/commands/edit_command.cc b/third_party/blink/renderer/core/editing/commands/edit_command.cc
+index decc9f2c..224bab02b 100644
+--- a/third_party/blink/renderer/core/editing/commands/edit_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/edit_command.cc
+@@ -28,6 +28,7 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/node_traversal.h"
+ #include "third_party/blink/renderer/core/editing/commands/composite_edit_command.h"
++#include "third_party/blink/renderer/core/editing/editor.h"
+ #include "third_party/blink/renderer/core/editing/frame_selection.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/layout/inline/offset_mapping.h"
+@@ -39,6 +40,9 @@
+     : document_(&document), parent_(nullptr) {
+   DCHECK(document_);
+   DCHECK(document_->GetFrame());
++  if (LocalFrame* frame = document_->GetFrame()) {
++    frame->GetEditor().VerifyExecutingCommandDocument(*document_);
++  }
+ }
+ 
+ EditCommand::~EditCommand() = default;
+diff --git a/third_party/blink/renderer/core/editing/commands/editor_command.cc b/third_party/blink/renderer/core/editing/commands/editor_command.cc
+index dd39fdc3..dd427c67 100644
+--- a/third_party/blink/renderer/core/editing/commands/editor_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/editor_command.cc
+@@ -1007,6 +1007,9 @@
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited.  See http://crbug.com/590369 for more details.
+   document->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+ 
+   // 'beforeinput' event handler may change selection, we need to re-calculate
+   // range.
+@@ -1075,14 +1078,18 @@
+     return true;
+   }
+ 
+-  // 'beforeinput' event handler may destroy document.
+-  if (frame.GetDocument()->GetFrame() != &frame) {
++  // 'beforeinput' event handler may destroy or navigate document.
++  if (frame.GetDocument()->GetFrame() != &frame ||
++      !frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+     return false;
+   }
+ 
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited. see http://crbug.com/590369 for more details.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+ 
+   frame.GetEditor().InsertTextWithoutSendingTextEvent(
+       yank_string, false, nullptr, InputEvent::InputType::kInsertFromYank);
+@@ -1102,14 +1109,18 @@
+     return true;
+   }
+ 
+-  // 'beforeinput' event handler may destroy document.
+-  if (frame.GetDocument()->GetFrame() != &frame) {
++  // 'beforeinput' event handler may destroy or navigate document.
++  if (frame.GetDocument()->GetFrame() != &frame ||
++      !frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
+     return false;
+   }
+ 
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited. see http://crbug.com/590369 for more details.
+   frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+ 
+   frame.GetEditor().InsertTextWithoutSendingTextEvent(
+       frame.GetEditor().GetKillRing().Yank(), true, nullptr,
+@@ -2243,6 +2254,8 @@
+   if (!IsCurrentDocument()) {
+     return false;
+   }
++  Editor::ScopedExecutingCommandDocument executing_document(frame_->GetEditor(),
++                                                            document_);
+   return command_->execute(*frame_, triggering_event, source_, parameter);
+ }
+ 
+@@ -2275,6 +2288,8 @@
+   if (!IsSupported() || !IsCurrentDocument()) {
+     return false;
+   }
++  Editor::ScopedExecutingCommandDocument executing_document(frame_->GetEditor(),
++                                                            document_);
+   return command_->is_enabled(*frame_, triggering_event, source_) &&
+          IsCurrentDocument();
+ }
+diff --git a/third_party/blink/renderer/core/editing/commands/insert_commands.cc b/third_party/blink/renderer/core/editing/commands/insert_commands.cc
+index 395cfe6..2b6a783 100644
+--- a/third_party/blink/renderer/core/editing/commands/insert_commands.cc
++++ b/third_party/blink/renderer/core/editing/commands/insert_commands.cc
+@@ -112,6 +112,9 @@
+   DCHECK(frame.GetDocument());
+   DocumentFragment* fragment =
+       CreateFragmentFromMarkup(*frame.GetDocument(), value, "");
++  if (!frame.GetEditor().IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+   if (const auto* text_control = EnclosingTextControl(
+           frame.Selection().RootEditableElementOrDocumentElement())) {
+     if (IsA<HTMLInputElement>(text_control)) {
+diff --git a/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc b/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
+index b8427a2e..03e4b77 100644
+--- a/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
+@@ -181,6 +181,10 @@
+     : document_(document), fragment_(fragment) {
+   if (!document_)
+     return;
++  if (RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled() &&
++      fragment_) {
++    CHECK_EQ(&fragment_->GetDocument(), document_);
++  }
+   if (!fragment_ || !fragment_->HasChildren())
+     return;
+ 
+@@ -537,7 +541,12 @@
+       moving_paragraph_(options & kMovingParagraph),
+       password_echo_behavior_(password_echo_behavior),
+       input_type_(input_type),
+-      sanitize_fragment_(options & kSanitizeFragment) {}
++      sanitize_fragment_(options & kSanitizeFragment) {
++  if (RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled() &&
++      fragment) {
++    CHECK_EQ(&fragment->GetDocument(), &document);
++  }
++}
+ 
+ String ReplaceSelectionCommand::TextDataForInputEvent() const {
+   // As per spec https://www.w3.org/TR/input-events-1/#overview
+diff --git a/third_party/blink/renderer/core/editing/editor.cc b/third_party/blink/renderer/core/editing/editor.cc
+index 79706b4..00661c9 100644
+--- a/third_party/blink/renderer/core/editing/editor.cc
++++ b/third_party/blink/renderer/core/editing/editor.cc
+@@ -156,9 +156,17 @@
+   // TODO(editing-dev): The use of UpdateStyleAndLayout
+   // needs to be audited.  See http://crbug.com/590369 for more details.
+   frame_->GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++  if (!IsExecutingCommandDocumentCurrent()) {
++    return false;
++  }
+ 
+   if (event->IsPaste()) {
+     if (event->PastingFragment()) {
++      if (RuntimeEnabledFeatures::
++              EditingCommandAbortOnDocumentChangeEnabled() &&
++          &event->PastingFragment()->GetDocument() != frame_->GetDocument()) {
++        return false;
++      }
+       ReplaceSelectionWithFragment(
+           event->PastingFragment(), false, event->ShouldSmartReplace(),
+           event->ShouldMatchStyle(), InputEvent::InputType::kInsertFromPaste,
+@@ -980,8 +988,46 @@
+   }
+ }
+ 
++bool Editor::IsExecutingCommandDocumentCurrent() const {
++  if (!RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled()) {
++    return true;
++  }
++  return !executing_command_document_ ||
++         (executing_command_document_.Get() == frame_->GetDocument() &&
++          executing_command_document_->GetFrame() == frame_.Get());
++}
++
++bool Editor::IsExecutingCommandDocumentCurrent(const Document& document) const {
++  if (!RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled()) {
++    return true;
++  }
++  return IsExecutingCommandDocumentCurrent() &&
++         (!executing_command_document_ ||
++          executing_command_document_.Get() == &document);
++}
++
++void Editor::VerifyExecutingCommandDocument() const {
++  if (!RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled()) {
++    return;
++  }
++  if (executing_command_document_) {
++    CHECK_EQ(executing_command_document_.Get(), frame_->GetDocument());
++  }
++}
++
++void Editor::VerifyExecutingCommandDocument(const Document& document) const {
++  if (!RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled()) {
++    return;
++  }
++  if (executing_command_document_) {
++    CHECK_EQ(executing_command_document_.Get(), &document);
++    CHECK_EQ(executing_command_document_.Get(), frame_->GetDocument());
++  }
++}
++
+ void Editor::Trace(Visitor* visitor) const {
+   visitor->Trace(frame_);
++  visitor->Trace(executing_command_document_);
+   visitor->Trace(last_edit_command_);
+   visitor->Trace(undo_stack_);
+   visitor->Trace(mark_);
+diff --git a/third_party/blink/renderer/core/editing/editor.h b/third_party/blink/renderer/core/editing/editor.h
+index 1f176e96..811bbac 100644
+--- a/third_party/blink/renderer/core/editing/editor.h
++++ b/third_party/blink/renderer/core/editing/editor.h
+@@ -40,11 +40,13 @@
+ #include "third_party/blink/renderer/core/loader/resource/image_resource_observer.h"
+ #include "third_party/blink/renderer/core/scroll/scroll_alignment.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ 
+ namespace blink {
+ 
+ class CompositeEditCommand;
+ class DataTransfer;
++class Document;
+ class DragData;
+ class EditingBehavior;
+ class EditorCommand;
+@@ -69,6 +71,31 @@
+ 
+ class CORE_EXPORT Editor final : public GarbageCollected<Editor> {
+  public:
++  // Tracks the originating Document for the currently executing EditorCommand
++  // so that downstream editing and clipboard operations can verify the frame
++  // has not navigated to a different Document mid-command.
++  class ScopedExecutingCommandDocument {
++    STACK_ALLOCATED();
++
++   public:
++    ScopedExecutingCommandDocument(Editor& editor, const Document* document)
++        : editor_(&editor),
++          previous_document_(editor.executing_command_document_.Get()) {
++      editor_->executing_command_document_ = document;
++    }
++    ScopedExecutingCommandDocument(const ScopedExecutingCommandDocument&) =
++        delete;
++    ScopedExecutingCommandDocument& operator=(
++        const ScopedExecutingCommandDocument&) = delete;
++    ~ScopedExecutingCommandDocument() {
++      editor_->executing_command_document_ = previous_document_;
++    }
++
++   private:
++    Editor* editor_;
++    const Document* previous_document_;
++  };
++
+   explicit Editor(LocalFrame&);
+   Editor(const Editor&) = delete;
+   Editor& operator=(const Editor&) = delete;
+@@ -249,8 +276,14 @@
+   void AddImageResourceObserver(ImageResourceObserver*);
+   void RemoveImageResourceObserver(ImageResourceObserver*);
+ 
++  bool IsExecutingCommandDocumentCurrent() const;
++  bool IsExecutingCommandDocumentCurrent(const Document& document) const;
++  void VerifyExecutingCommandDocument() const;
++  void VerifyExecutingCommandDocument(const Document& document) const;
++
+  private:
+   Member<LocalFrame> frame_;
++  Member<const Document> executing_command_document_;
+   Member<CompositeEditCommand> last_edit_command_;
+   const Member<UndoStack> undo_stack_;
+   int prevent_reveal_selection_ = 0;
+diff --git a/third_party/blink/renderer/core/editing/editor_key_bindings.cc b/third_party/blink/renderer/core/editing/editor_key_bindings.cc
+index 7980a6f4..6df681b 100644
+--- a/third_party/blink/renderer/core/editing/editor_key_bindings.cc
++++ b/third_party/blink/renderer/core/editing/editor_key_bindings.cc
+@@ -45,8 +45,9 @@
+ 
+ bool Editor::HandleEditingKeyboardEvent(KeyboardEvent* evt) {
+   const WebKeyboardEvent* key_event = evt->KeyEvent();
+-  if (!key_event)
++  if (!key_event || !frame_->Selection().IsAvailable()) {
+     return false;
++  }
+ 
+   WritingMode writing_mode = WritingMode::kHorizontalTb;
+   const Node* node =
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 49ee6cb..b0aaf22 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -803,16 +803,23 @@
+ 
+   base::AutoReset<bool> change_scheduling_enabled(&layout_scheduling_enabled_,
+                                                   false);
++  Document* document = GetFrame().GetDocument();
+   // If the layout view was marked as needing layout after we added items in
+   // the subtree roots we need to clear the roots and do the layout from the
+-  // layoutView.
+-  if (GetLayoutView()->NeedsLayout())
++  // LayoutView. Also clear when style recalc was skipped for a size container
++  // and there are multiple subtree roots, because a root may have been added
++  // inside a skipped container subtree (e.g. by UpdateCounters(), quote
++  // updates, or SVG resource invalidation) and deepest-first layout would lay
++  // it out before its ancestor container resumes style recalc.
++  if (GetLayoutView()->NeedsLayout() ||
++      (layout_subtree_root_list_.size() > 1 &&
++       document->GetStyleEngine().SkippedContainerRecalc())) {
+     ClearLayoutSubtreeRootsAndMarkContainingBlocks();
++  }
+   GetLayoutView()->ClearHitTestCache();
+ 
+   const bool has_subtree_layout_roots = HasSubtreeLayoutRoots();
+ 
+-  Document* document = GetFrame().GetDocument();
+   SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*document);
+   if (!has_subtree_layout_roots) {
+     Node* body = document->body();
+diff --git a/third_party/blink/renderer/core/inspector/devtools_session.cc b/third_party/blink/renderer/core/inspector/devtools_session.cc
+index c74851d..ab4d7b5 100644
+--- a/third_party/blink/renderer/core/inspector/devtools_session.cc
++++ b/third_party/blink/renderer/core/inspector/devtools_session.cc
+@@ -265,8 +265,7 @@
+ void DevToolsSession::Append(InspectorAgent* agent) {
+   agents_.push_back(agent);
+   agent->Init(agent_->probe_sink_.Get(), inspector_backend_dispatcher_.get(),
+-              &session_state_, v8_session_,
+-              ClientIsTrusted(client_is_trusted_));
++              &session_state_, v8_session_);
+ }
+ 
+ void DevToolsSession::Detach() {
+diff --git a/third_party/blink/renderer/core/inspector/inspector_base_agent.h b/third_party/blink/renderer/core/inspector/inspector_base_agent.h
+index 93eed22..519c1a79 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_base_agent.h
++++ b/third_party/blink/renderer/core/inspector/inspector_base_agent.h
+@@ -31,7 +31,6 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_INSPECTOR_INSPECTOR_BASE_AGENT_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_INSPECTOR_INSPECTOR_BASE_AGENT_H_
+ 
+-#include "base/types/strong_alias.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/core_probe_sink.h"
+ #include "third_party/blink/renderer/core/inspector/inspector_session_state.h"
+@@ -43,8 +42,6 @@
+ 
+ namespace blink {
+ 
+-using ClientIsTrusted = base::StrongAlias<class ClientIsTrustedTag, bool>;
+-
+ class LocalFrame;
+ 
+ class CORE_EXPORT InspectorAgent : public GarbageCollected<InspectorAgent> {
+@@ -60,8 +57,7 @@
+   virtual void Init(CoreProbeSink*,
+                     protocol::UberDispatcher*,
+                     InspectorSessionState*,
+-                    V8SessionHolder,
+-                    ClientIsTrusted) = 0;
++                    V8SessionHolder) = 0;
+   virtual void Dispose() = 0;
+ };
+ 
+@@ -72,8 +68,7 @@
+   void Init(CoreProbeSink* instrumenting_agents,
+             protocol::UberDispatcher* dispatcher,
+             InspectorSessionState* session_state,
+-            V8SessionHolder v8_session,
+-            ClientIsTrusted client_is_trusted) override {
++            V8SessionHolder v8_session) override {
+     instrumenting_agents_ = instrumenting_agents;
+     frontend_.reset(
+         new typename DomainMetainfo::FrontendClass(dispatcher->channel()));
+@@ -81,7 +76,6 @@
+ 
+     agent_state_.InitFrom(session_state);
+     v8_session_ = std::move(v8_session);
+-    client_is_trusted_ = client_is_trusted.value();
+   }
+ 
+   protocol::Response disable() override {
+@@ -101,7 +95,6 @@
+   }
+ 
+   V8SessionHolder V8Session() const { return v8_session_; }
+-  bool IsTrustedClient() const { return client_is_trusted_; }
+ 
+  protected:
+   InspectorBaseAgent() : agent_state_(DomainMetainfo::domainName) {}
+@@ -114,7 +107,6 @@
+ 
+   Member<CoreProbeSink> instrumenting_agents_;
+   InspectorAgentState agent_state_;
+-  bool client_is_trusted_ = false;
+ 
+  private:
+   std::unique_ptr<typename DomainMetainfo::FrontendClass> frontend_;
+diff --git a/third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc b/third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc
+index 1d3875a7..26715f05 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc
+@@ -1049,10 +1049,6 @@
+ 
+ protocol::Response InspectorEmulationAgent::setLocaleOverride(
+     std::optional<String> maybe_locale) {
+-  if (!IsTrustedClient()) {
+-    return protocol::Response::ServerError(
+-        "Locale override is only available to trusted clients");
+-  }
+   String locale = maybe_locale.value_or(String());
+   String error = LocaleController::instance().SetLocaleOverride(
+       locale, locale_override_.Get().empty());
+@@ -1064,10 +1060,6 @@
+ 
+ protocol::Response InspectorEmulationAgent::setTimezoneOverride(
+     const String& timezone_id) {
+-  if (!IsTrustedClient()) {
+-    return protocol::Response::ServerError(
+-        "Timezone override is only available to trusted clients");
+-  }
+   if (timezone_id.empty()) {
+     timezone_override_.reset();
+   } else {
+diff --git a/third_party/blink/renderer/core/inspector/inspector_network_agent.cc b/third_party/blink/renderer/core/inspector/inspector_network_agent.cc
+index f3b1cb3..faba3fca 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_network_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_network_agent.cc
+@@ -828,10 +828,9 @@
+ void InspectorNetworkAgent::Init(CoreProbeSink* instrumenting_agents,
+                                  protocol::UberDispatcher* dispatcher,
+                                  InspectorSessionState* session_state,
+-                                 V8SessionHolder v8_session,
+-                                 ClientIsTrusted client_is_trusted) {
++                                 V8SessionHolder v8_session) {
+   InspectorBaseAgent::Init(instrumenting_agents, dispatcher, session_state,
+-                           v8_session, client_is_trusted);
++                           v8_session);
+   extra_request_headers_.clear();
+   const auto* reattach_state = session_state->ReattachState();
+   if (reattach_state && reattach_state->browser_originating_session_state) {
+diff --git a/third_party/blink/renderer/core/inspector/inspector_network_agent.h b/third_party/blink/renderer/core/inspector/inspector_network_agent.h
+index 2ecd5a3..7ec0a30 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_network_agent.h
++++ b/third_party/blink/renderer/core/inspector/inspector_network_agent.h
+@@ -100,8 +100,7 @@
+   void Init(CoreProbeSink*,
+             protocol::UberDispatcher*,
+             InspectorSessionState*,
+-            V8SessionHolder,
+-            ClientIsTrusted) override;
++            V8SessionHolder) override;
+ 
+   void Restore() override;
+ 
+diff --git a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
+index bb2e9d1..eb5d06a 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
+@@ -556,10 +556,8 @@
+ void InspectorOverlayAgent::Init(CoreProbeSink* instrumenting_agents,
+                                  protocol::UberDispatcher* dispatcher,
+                                  InspectorSessionState* state,
+-                                 V8SessionHolder v8_session,
+-                                 ClientIsTrusted client_is_trusted) {
+-  InspectorBaseAgent::Init(instrumenting_agents, dispatcher, state, v8_session,
+-                           client_is_trusted);
++                                 V8SessionHolder v8_session) {
++  InspectorBaseAgent::Init(instrumenting_agents, dispatcher, state, v8_session);
+   const auto* reattach_state = state->ReattachState();
+   if (reattach_state && reattach_state->browser_originating_session_state) {
+     const auto& browser_state =
+diff --git a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.h b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.h
+index ba6b32c..7d699c32 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.h
++++ b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.h
+@@ -307,8 +307,7 @@
+   void Init(CoreProbeSink*,
+             protocol::UberDispatcher*,
+             InspectorSessionState*,
+-            V8SessionHolder,
+-            ClientIsTrusted) override;
++            V8SessionHolder) override;
+   void Restore() override;
+   void Dispose() override;
+ 
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index ed0e3ca..786e4f95 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -2861,6 +2861,11 @@
+       status: "stable",
+     },
+     {
++      // https://crbug.com/589891966
++      name: "EditingCommandAbortOnDocumentChange",
++      status: "stable",
++    },
++    {
+       name: "EditingUseDomPositionApi",
+       status: "test",
+     },
 diff --git a/third_party/dawn/src/dawn/native/Toggles.cpp b/third_party/dawn/src/dawn/native/Toggles.cpp
 index 2cbf266..b1459bb 100644
 --- a/third_party/dawn/src/dawn/native/Toggles.cpp

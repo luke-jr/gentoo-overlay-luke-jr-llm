@@ -1,0 +1,50 @@
+Carried fix for restricted crbug 592817720 "Fix RenderFrameHost
+use-after-free in PermissionContextBase": NotifyPermissionSet() looked up
+the requesting RenderFrameHost before UpdateTabContext(), which can
+synchronously trigger UI or navigation updates that destroy or swap that
+frame; the stale pointer was then used for permission usage metrics and to
+find the WebContents of an embedded permission element (browser process).
+The frame is now looked up after the tab update at both places, so a
+destroyed frame resolves to null.
+
+From main 67c2eaba33d3b19c61ee4c43ce75c254cf2d6491 (refs/heads/main@{#1765530},
+after 159's branch point), merged to 160 as b8d1471ee8bf
+(refs/branch-heads/8195@{#1023}); nothing proposed for 159 yet. 160's
+change without its unit test; applies to 159's file at 8154@{#2807}
+cleanly (159's NotifyPermissionSet() is the same as 160's). Drop this patch
+once 159's branch has the fix.
+
+diff --git a/components/permissions/permission_context_base.cc b/components/permissions/permission_context_base.cc
+index 1d66869..0f9da61 100644
+--- a/components/permissions/permission_context_base.cc
++++ b/components/permissions/permission_context_base.cc
+@@ -810,13 +810,14 @@
+                       PermissionDecision::kAllowThisTime);
+   }
+ 
+-  // Note that rfh may be null, see crbug.com/426909787.
+-  auto* rfh = content::RenderFrameHost::FromID(
+-      request_data.id.global_render_frame_host_id());
+-
+   if (decision.is_final) {
+     UpdateTabContext(request_data, new_permission_result.status ==
+                                        blink::mojom::PermissionStatus::GRANTED);
++    // Fetch `rfh` after `UpdateSetting()` and `UpdateTabContext()` because UI
++    // updates can synchronously destroy or swap the requesting RenderFrameHost.
++    // Note that `rfh` may also be null initially; see crbug.com/426909787.
++    auto* rfh = content::RenderFrameHost::FromID(
++        request_data.id.global_render_frame_host_id());
+     if (rfh && decision.overall_decision == PermissionDecision::kAllow) {
+       PermissionUmaUtil::RecordPermissionsUsageSourceAndPolicyConfiguration(
+           content_settings_type_, rfh);
+@@ -827,7 +828,9 @@
+   if (request != pending_requests_.end() &&
+       request_data.IsEmbeddedPermissionElementInitiated()) {
+     content::WebContents* web_contents =
+-        content::WebContents::FromRenderFrameHost(rfh);
++        content::WebContents::FromRenderFrameHost(
++            content::RenderFrameHost::FromID(
++                request_data.id.global_render_frame_host_id()));
+     request->second.first->set_request_finished_callback(base::BindOnce(
+         &PermissionContextBase::CleanUpRequestEmbeddedPermissionElement,
+         weak_factory_.GetWeakPtr(), web_contents, request_data.id,
