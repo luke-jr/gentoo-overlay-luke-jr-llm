@@ -1,10 +1,10 @@
 Chromium 160.0.8195.36 + the later changes of its release branch, up to
-709331c19043a6a8977a7c5a5b469ded76975b14 (refs/branch-heads/8195@{#1026}), for the
+08dae8e05a946f52bebb7e79f5798167281adbfe (refs/branch-heads/8195@{#1031}), for the
 160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
-8195@{#1024}.
+8195@{#1028}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..709331c19043 (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..08dae8e05a94 (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.36
 tree's files): left out are files not in the release tarball,
@@ -24,9 +24,10 @@ Commits contributing to it (oldest first):
   4a8f6f4821ed [M160] SpeculationRules: Skip post-force-update walk if style stays dirty (8195@{#1021})
   b8d1471ee8bf [M160] Fix RenderFrameHost use-after-free in PermissionContextBase (8195@{#1023})
   58a5d6221ba3 [M160] Fix use-after-free in PermissionServiceImpl::RevokePermission (8195@{#1024})
+  b409b62619a4 [M160] [gpu] DwC on missing GLES2_WRITE and disallow SharedImage in PLS (8195@{#1028})
 
 Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
-version at 709331c19043.
+version at 08dae8e05a94.
 
 Apply with git apply.
 
@@ -518,6 +519,273 @@ index 1be1581..a23f02b 100644
  
    std::move(callback).Run(PermissionUtil::ToPermissionStatusWithDetails(
        permission->name, GetPermissionResultForCurrentContext(permission)));
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index cf844a4..1cfe72c15 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -862,6 +862,12 @@
+     return;
+   }
+ 
++  if (!representation_->usage().Has(SHARED_IMAGE_USAGE_GLES2_WRITE)) {
++    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++    // trigger this violation before permanently restricting it.
++    base::debug::DumpWithoutCrashing();
++  }
++
+   bool all_layers_cleared = true;
+   {
+     // Allow uncleared access as we're going to clear the image.
+@@ -3321,23 +3327,58 @@
+     GLenum attachment,
+     GLuint texture_client_id,
+     const char* function_name) {
+-  // Invalid attachment points are left for GL to reject.
+-  const bool is_depth_or_stencil = attachment == GL_DEPTH_ATTACHMENT ||
+-                                   attachment == GL_STENCIL_ATTACHMENT ||
+-                                   attachment == GL_DEPTH_STENCIL_ATTACHMENT;
+-  if (!is_depth_or_stencil || texture_client_id == 0 ||
+-      !base::FeatureList::IsEnabled(
+-          kRestrictSharedImageAttachmentsToColorAttachments)) {
++  if (texture_client_id == 0) {
+     return true;
+   }
+   // Every import of a shared image has its own entry, so checking the client
+   // id also covers aliased imports.
+-  if (resources_->texture_shared_image_map.contains(texture_client_id)) {
+-    InsertError(GL_INVALID_OPERATION,
+-                base::StrCat({function_name,
+-                              ": shared image textures can only be attached to "
+-                              "color attachments"}));
+-    return false;
++  auto it = resources_->texture_shared_image_map.find(texture_client_id);
++  if (it == resources_->texture_shared_image_map.end()) {
++    return true;
++  }
++
++  // Invalid attachment points are left for GL to reject.
++  const bool is_depth_or_stencil = attachment == GL_DEPTH_ATTACHMENT ||
++                                   attachment == GL_STENCIL_ATTACHMENT ||
++                                   attachment == GL_DEPTH_STENCIL_ATTACHMENT;
++  if (is_depth_or_stencil) {
++    if (base::FeatureList::IsEnabled(
++            kRestrictSharedImageAttachmentsToColorAttachments)) {
++      InsertError(GL_INVALID_OPERATION,
++                  base::StrCat({function_name,
++                                ": shared image textures can only be attached "
++                                "to color attachments"}));
++      return false;
++    }
++    return true;
++  }
++
++  const bool is_color =
++      attachment >= GL_COLOR_ATTACHMENT0 && attachment <= GL_COLOR_ATTACHMENT31;
++  if (is_color && !it->second.representation()->usage().Has(
++                      SHARED_IMAGE_USAGE_GLES2_WRITE)) {
++    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++    // trigger this violation before permanently restricting it.
++    base::debug::DumpWithoutCrashing();
++  }
++  return true;
++}
++
++bool GLES2DecoderPassthroughImpl::CheckSharedImageTextureWriteUsage(
++    GLuint texture_client_id,
++    const char* function_name) {
++  if (texture_client_id == 0) {
++    return true;
++  }
++  auto it = resources_->texture_shared_image_map.find(texture_client_id);
++  if (it == resources_->texture_shared_image_map.end()) {
++    return true;
++  }
++  if (!it->second.representation()->usage().Has(
++          SHARED_IMAGE_USAGE_GLES2_WRITE)) {
++    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++    // trigger this violation before permanently restricting it.
++    base::debug::DumpWithoutCrashing();
+   }
+   return true;
+ }
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+index 795ed32..1919db3 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+@@ -561,6 +561,11 @@
+                                   GLuint texture_client_id,
+                                   const char* function_name);
+ 
++  // Checks whether the texture with client id `texture_client_id` is a shared
++  // image with SHARED_IMAGE_USAGE_GLES2_WRITE.
++  bool CheckSharedImageTextureWriteUsage(GLuint texture_client_id,
++                                         const char* function_name);
++
+   PassthroughProgramCache* get_passthrough_program_cache() const;
+ 
+   int commands_to_process_;
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index d1dd2b2d..48ad6c7e 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -4527,7 +4527,8 @@
+     GLboolean unpack_flip_y,
+     GLboolean unpack_premultiply_alpha,
+     GLboolean unpack_unmultiply_alpha) {
+-  if (!CheckSharedImageTextureReadAccess(source_id, "glCopyTextureCHROMIUM")) {
++  if (!CheckSharedImageTextureReadAccess(source_id, "glCopyTextureCHROMIUM") ||
++      !CheckSharedImageTextureWriteUsage(dest_id, "glCopyTextureCHROMIUM")) {
+     return error::kNoError;
+   }
+   gl::ScopedEnableTextureRectangleInShaderCompiler enable(
+@@ -4559,7 +4560,8 @@
+     GLboolean unpack_premultiply_alpha,
+     GLboolean unpack_unmultiply_alpha) {
+   if (!CheckSharedImageTextureReadAccess(source_id,
+-                                         "glCopySubTextureCHROMIUM")) {
++                                         "glCopySubTextureCHROMIUM") ||
++      !CheckSharedImageTextureWriteUsage(dest_id, "glCopySubTextureCHROMIUM")) {
+     return error::kNoError;
+   }
+   gl::ScopedEnableTextureRectangleInShaderCompiler enable(
+@@ -5076,6 +5078,13 @@
+     InsertError(GL_INVALID_OPERATION, kPLSDefaultFramebufferBound);
+     return error::kNoError;
+   }
++  if (backingtexture != 0 &&
++      resources_->texture_shared_image_map.contains(backingtexture)) {
++    InsertError(GL_INVALID_OPERATION,
++                "glFramebufferTexturePixelLocalStorageANGLE: shared image "
++                "textures cannot be bound to pixel local storage");
++    return error::kNoError;
++  }
+   api()->glFramebufferTexturePixelLocalStorageANGLEFn(
+       plane, GetTextureServiceID(api(), backingtexture, resources_), level,
+       layer, usage);
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
+index 81f77616..eda5816 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_unittest_textures.cc
+@@ -9,7 +9,9 @@
+ 
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/debug/dump_without_crashing.h"
+ #include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/test/bind.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "gpu/command_buffer/common/shared_image_info.h"
+@@ -1757,5 +1759,109 @@
+   EXPECT_EQ(GL_NO_ERROR, GetGLError());
+ }
+ 
++TEST_P(GLES2DecoderPassthroughSharedImageReadAccessTest,
++       ReadOnlySharedImageFBOAndCopyDestTriggersDwC) {
++  static int dump_count = 0;
++  dump_count = 0;
++  base::debug::ResetDumpWithoutCrashingThrottlingForTesting();
++  base::debug::SetDumpWithoutCrashingFunction([] { ++dump_count; });
++  base::ScopedClosureRunner reset_dwc(base::BindOnce(
++      [] { base::debug::SetDumpWithoutCrashingFunction(nullptr); }));
++
++  constexpr GLuint kReadOnlyClientId = kNewClientId + 2;
++  Mailbox read_only_mailbox = Mailbox::Generate();
++  auto backing = AllocateTextureAndCreateSharedImage(
++      read_only_mailbox, viz::SinglePlaneFormat::kRGBA_8888,
++      gfx::Size(kWidth, kHeight), gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin,
++      kPremul_SkAlphaType, {SHARED_IMAGE_USAGE_GLES2_READ});
++  backing->SetCleared();
++  auto read_only_si =
++      GetSharedImageManager()->Register(std::move(backing), &memory_tracker_);
++
++  auto& import_cmd = *GetImmediateAs<
++      cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++  import_cmd.Init(kReadOnlyClientId, read_only_mailbox.name);
++  EXPECT_EQ(error::kNoError,
++            ExecuteImmediateCmd(import_cmd, sizeof(read_only_mailbox.name)));
++  EXPECT_EQ(GL_NO_ERROR, GetGLError());
++
++  // Attaching a read-only shared image to a color attachment triggers DwC.
++  GenHelper<cmds::GenFramebuffersImmediate>(kClientFramebufferId);
++  DoBindFramebuffer(GL_FRAMEBUFFER, kClientFramebufferId);
++  cmds::FramebufferTexture2D fb_cmd;
++  fb_cmd.Init(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
++              kReadOnlyClientId, 0);
++  EXPECT_EQ(error::kNoError, ExecuteCmd(fb_cmd));
++  // TODO(crbug.com/586662561): Add a failure check here once we restrict the
++  // usage permanently.
++  EXPECT_EQ(1, dump_count);
++
++  // Binding any shared image (read-only or writable) to a PLS plane is
++  // rejected.
++  if (IsES3() &&
++      feature_info()->feature_flags().angle_shader_pixel_local_storage) {
++    cmds::FramebufferTexturePixelLocalStorageANGLE pls_cmd;
++    pls_cmd.Init(0, kReadOnlyClientId, 0, 0, 0);
++    EXPECT_EQ(error::kNoError, ExecuteCmd(pls_cmd));
++    EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
++
++    pls_cmd.Init(0, kSharedImageClientId, 0, 0, 0);
++    EXPECT_EQ(error::kNoError, ExecuteCmd(pls_cmd));
++    EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
++  }
++
++  // Copying into a read-only shared image triggers DwC.
++  base::debug::ResetDumpWithoutCrashingThrottlingForTesting();
++  cmds::CopySubTextureCHROMIUM copy_sub_cmd;
++  copy_sub_cmd.Init(kClientTextureId, 0, GL_TEXTURE_2D, kReadOnlyClientId, 0, 0,
++                    0, 0, 0, kWidth, kHeight, GL_FALSE, GL_FALSE, GL_FALSE);
++  EXPECT_EQ(error::kNoError, ExecuteCmd(copy_sub_cmd));
++  // TODO(crbug.com/586662561): Add a failure check here once we restrict the
++  // usage permanently.
++  EXPECT_EQ(2, dump_count);
++
++  base::debug::ResetDumpWithoutCrashingThrottlingForTesting();
++  cmds::CopyTextureCHROMIUM copy_cmd;
++  copy_cmd.Init(kClientTextureId, 0, GL_TEXTURE_2D, kReadOnlyClientId, 0,
++                GL_RGBA, GL_UNSIGNED_BYTE, GL_FALSE, GL_FALSE, GL_FALSE);
++  EXPECT_EQ(error::kNoError, ExecuteCmd(copy_cmd));
++  // TODO(crbug.com/586662561): Add a failure check here once we restrict the
++  // usage permanently.
++  EXPECT_EQ(3, dump_count);
++
++  DoDeleteTexture(kReadOnlyClientId);
++}
++
++TEST_P(GLES2DecoderPassthroughSharedImageReadAccessTest,
++       UnclearedReadOnlySharedImageTriggersDwCOnImport) {
++  static int dump_count = 0;
++  dump_count = 0;
++  base::debug::ResetDumpWithoutCrashingThrottlingForTesting();
++  base::debug::SetDumpWithoutCrashingFunction([] { ++dump_count; });
++  base::ScopedClosureRunner reset_dwc(base::BindOnce(
++      [] { base::debug::SetDumpWithoutCrashingFunction(nullptr); }));
++
++  constexpr GLuint kReadOnlyClientId = kNewClientId + 2;
++  Mailbox read_only_mailbox = Mailbox::Generate();
++  auto backing = AllocateTextureAndCreateSharedImage(
++      read_only_mailbox, viz::SinglePlaneFormat::kRGBA_8888,
++      gfx::Size(kWidth, kHeight), gfx::ColorSpace(), kTopLeft_GrSurfaceOrigin,
++      kPremul_SkAlphaType, {SHARED_IMAGE_USAGE_GLES2_READ});
++  ASSERT_FALSE(backing->IsCleared());
++  auto read_only_si =
++      GetSharedImageManager()->Register(std::move(backing), &memory_tracker_);
++
++  auto& import_cmd = *GetImmediateAs<
++      cmds::CreateAndTexStorage2DSharedImageINTERNALImmediate>();
++  import_cmd.Init(kReadOnlyClientId, read_only_mailbox.name);
++  EXPECT_EQ(error::kNoError,
++            ExecuteImmediateCmd(import_cmd, sizeof(read_only_mailbox.name)));
++  // TODO(crbug.com/586662561): Add a failure check here once we restrict the
++  // usage permanently.
++  EXPECT_GE(dump_count, 1);
++
++  DoDeleteTexture(kReadOnlyClientId);
++}
++
+ }  // namespace gles2
+ }  // namespace gpu
 diff --git a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
 index 1b47aae..0f055ee 100644
 --- a/gpu/command_buffer/service/shared_image/d3d_image_backing_factory.cc
@@ -575,6 +843,134 @@ index 7e25f873..337346b1 100644
    // Allow D3D factory for WebNN even if support is disabled.
    const bool enable_webnn_only_d3d_factory_ = false;
  };
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
+index 16800e7..07ee26f0 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
+@@ -8,6 +8,7 @@
+ #include <vector>
+ 
+ #include "base/containers/span.h"
++#include "base/debug/dump_without_crashing.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/notimplemented.h"
+ #include "build/build_config.h"
+@@ -228,7 +229,14 @@
+     auto vk_tiling_usage = it->second;
+ 
+     // Requested usage flags must be supported.
+-    DCHECK_EQ(vk_usage & vk_tiling_usage, vk_usage);
++    if ((vk_usage & vk_tiling_usage) != vk_usage) {
++      DLOG(ERROR) << "Vulkan image usage flags " << vk_usage
++                  << " are not supported for format " << format.ToString()
++                  << " (supported: " << vk_tiling_usage << ").";
++      // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++      // trigger this violation before permanently restricting it.
++      base::debug::DumpWithoutCrashing();
++    }
+ 
+     VkImageUsageFlags vk_plane_usage = vk_usage;
+     if (request_all_flags) {
+@@ -329,6 +337,18 @@
+     return nullptr;
+   }
+ 
++  constexpr SharedImageUsageSet kUsagesNeedingColorAttachment =
++      SHARED_IMAGE_USAGE_GLES2_WRITE | SHARED_IMAGE_USAGE_RASTER_WRITE |
++      SHARED_IMAGE_USAGE_DISPLAY_WRITE | SHARED_IMAGE_USAGE_WEBGPU_WRITE;
++  if (si_info.usage.HasAny(kUsagesNeedingColorAttachment) &&
++      !(image->usage() & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
++    DLOG(ERROR) << "VkImage from GpuMemoryHandle does not support color "
++                   "attachment usage.";
++    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++    // trigger this violation before permanently restricting it.
++    base::debug::DumpWithoutCrashing();
++  }
++
+   size_t estimated_size = image->device_size();
+ 
+   std::vector<TextureHolderVk> textures;
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.cc
+index d7514da..69c80a7 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.cc
+@@ -5,6 +5,7 @@
+ #include "gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.h"
+ 
+ #include "base/check.h"
++#include "base/debug/dump_without_crashing.h"
+ #include "base/feature_list.h"
+ #include "base/logging.h"
+ #include "base/notreached.h"
+@@ -286,6 +287,32 @@
+     return false;
+   }
+ 
++  if (!format.PrefersExternalSampler()) {
++    constexpr SharedImageUsageSet kUsagesNeedingColorAttachment =
++        SHARED_IMAGE_USAGE_GLES2_WRITE | SHARED_IMAGE_USAGE_RASTER_WRITE |
++        SHARED_IMAGE_USAGE_DISPLAY_WRITE | SHARED_IMAGE_USAGE_WEBGPU_WRITE;
++    if (usage.HasAny(kUsagesNeedingColorAttachment)) {
++      if (format.is_single_plane() && !HasVkFormat(format)) {
++        // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++        // trigger this violation before permanently restricting it.
++        base::debug::DumpWithoutCrashing();
++      } else {
++        for (int plane = 0; plane < format.NumberOfPlanes(); ++plane) {
++          VkFormat vk_format = ToVkFormat(format, plane);
++          auto it = image_usage_cache_.find(vk_format);
++          if (it == image_usage_cache_.end() ||
++              !(it->second & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
++            // TODO(crbug.com/586662561): Use DwC to see if any real world
++            // usecases trigger this violation before permanently restricting
++            // it.
++            base::debug::DumpWithoutCrashing();
++            break;
++          }
++        }
++      }
++    }
++  }
++
+   if (gmb_type == gfx::EMPTY_BUFFER &&
+       usage.Has(SHARED_IMAGE_USAGE_CPU_WRITE_ONLY)) {
+     // Only CPU writable when the client provides a NativePixmap.
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc b/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc
+index 87fa8bc..e480542 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc
+@@ -6,9 +6,11 @@
+ 
+ #include <vector>
+ 
++#include "base/debug/dump_without_crashing.h"
+ #include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
+ #include "gpu/command_buffer/service/texture_manager.h"
++#include "gpu/vulkan/vulkan_image.h"
+ #include "gpu/vulkan/vulkan_util.h"
+ #include "ui/gl/gl_bindings.h"
+ 
+@@ -105,6 +107,19 @@
+   const bool readonly =
+       (mode != GL_SHARED_IMAGE_ACCESS_MODE_READWRITE_CHROMIUM);
+ 
++  if (!readonly) {
++    if (!backing_impl()->usage().Has(SHARED_IMAGE_USAGE_GLES2_WRITE) ||
++        !(backing_impl()->image()->usage() &
++          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
++      DLOG(ERROR) << "BeginAccess called with READWRITE mode on an "
++                     "ExternalVkImageBacking without GLES2_WRITE or color "
++                     "attachment usage.";
++      // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
++      // trigger this violation before permanently restricting it.
++      base::debug::DumpWithoutCrashing();
++    }
++  }
++
+   DCHECK(begin_access_semaphores_.empty());
+   if (!backing_impl()->BeginAccess(readonly, &begin_access_semaphores_,
+                                    /*is_gl=*/true)) {
 diff --git a/gpu/config/gpu_driver_bug_list.json b/gpu/config/gpu_driver_bug_list.json
 index 18c96246..bdab3dc 100644
 --- a/gpu/config/gpu_driver_bug_list.json
