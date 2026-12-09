@@ -62,6 +62,7 @@ PATCHES=(
 	"${FILESDIR}"/${PN}-1.1.45-llm-07-chromium-0010-Check-element-node-type-in-xsltLoadStylesheetPI.patch
 	"${FILESDIR}"/${PN}-1.1.45-llm-08-chromium-0011-Check-allocation-failure-in-xsltAddTextString.patch
 	"${FILESDIR}"/${PN}-1.1.45-llm-09-chromium-0012-Traverse-xslt-data-structures-better-when-normalizin.patch
+	"${FILESDIR}"/${PN}-1.1.45-llm-10-chromium-0013-Convert-CDATA-nodes-to-text-on-implicit-HTML-output.patch
 )
 
 src_prepare() {
