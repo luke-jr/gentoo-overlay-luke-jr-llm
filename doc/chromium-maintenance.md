@@ -26,7 +26,11 @@ was added with (and 156 updated from .12 to .47).
     for Windows and Mac), the Linux one is added with `amd64` and the Early Stable's stays,
     `~amd64`, so that its users aren't pushed to downgrade, until a newer Linux Stable or the
     next Early Stable replaces it (159.0.8154.14 replaced 158.0.8127.37-r2: its users upgrade
-    instead). Same slot, so installed copies keep their profile;
+    instead). Same slot, so installed copies keep their profile. Google names its Early Stable
+    (and Stable) as a pair, e.g. 160.0.8195.19/.20: the second is the first plus only its VERSION
+    commit, both go to Windows and Mac alike, and Linux Stable gets the first. The ebuild is the
+    first (since 160.0.8195.19; 158's and 159's were the second, which left them one revision off
+    the Linux release when Google promoted them);
   - Beta for Linux: `SLOT="beta"`, no `KEYWORDS` (it is accepted only explicitly, with `**`):
     the newest Linux Beta, as a bleeding-edge build of its branch (since 2026-11-04), so that the
     next major is ported before it reaches Early Stable. It replaces the previous Beta, and gets
@@ -53,14 +57,15 @@ was added with (and 156 updated from .12 to .47).
     Stable) have no `KEYWORDS` either, and get `~amd64 ~arm64` with their Chromium: otherwise a user accepting `~amd64` for
     the Early Stable is upgraded to them for a Chromium they don't build.
   - The line-up (2026-12-09): Stable 159.0.8154.58 (`amd64`), which replaced 158.0.8127.107;
-    Google's Early Stable is 160.0.8195.19/.20 (Windows and Mac) since 2026-12-09, whose official
-    build follows (until then 159.0.8154.59, `159.0.8154.59_pre-r1`, official, `~amd64`, stays);
+    Early Stable 160.0.8195.19 (official, `~amd64`, Windows and Mac with .20, since 2026-12-09, and
+    the Linux Beta), which replaced 159.0.8154.59 (`159.0.8154.59_pre-r1`);
     the bleeding edge 160.0.8195.36_p1109_pre (`stable/fixes`; `beta/fixes` from 2026-12-02, before
     that `unstable/fixes`, and 160.0.8191.0, `canary`, until the branch point); no Beta until 161.
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
     `chromium-<version>-linux.tar.xz` on GitHub, with a `.hashes` file) is the same content;
     an ebuild sets `CHROMIUM_TARBALL_SOURCE="linux-tarballs"` for it (159.0.8154.14_pre was
-    built so, from .13's; 159.0.8154.34_pre had Google's lite tarball of .33, the current 159.0.8154.59_pre-r1 has .58's).
+    built so, from .13's; 159.0.8154.34_pre had Google's lite tarball of .33, 159.0.8154.59_pre-r1
+    .58's; 160.0.8195.19 is a plain ebuild from its own linux-tarballs tarball).
   - The bleeding edge (`<tag>_p<N>[_pre]`, sub-slot `fixes`): one only, of the Early Stable's
     major, `SLOT="stable/fixes"`, `~amd64 ~arm64`. The old major's bleeding edge is dropped
     when the next major becomes Early Stable (the newer branch gets every fix first; the old
