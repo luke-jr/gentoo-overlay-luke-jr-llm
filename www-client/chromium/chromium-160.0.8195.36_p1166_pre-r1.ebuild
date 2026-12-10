@@ -201,14 +201,18 @@ KEYWORDS="~amd64 ~arm64"
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), HintsManager callbacks re-entering its callback map (crbug 590513447; merged to 159), tab
 # restore reading a closed window's tab groups after removing the window entry (crbugs 585798277,
-# 579214222; merged to 159), and on-device model Dawn/Vulkan setup run before the sandbox in
-# PassageEmbeddingsService processes too (crbug 499278708; merged to 159).
+# 579214222; merged to 159), on-device model Dawn/Vulkan setup run before the sandbox in
+# PassageEmbeddingsService processes too (crbug 499278708; merged to 159), EventTarget.when()
+# listeners invoked while script is forbidden (crbug 579285865; merged to 159), and the reading
+# list's WebUI handler used after OpenURL() destroyed it (crbug 589815792; merged to 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.36-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-hints-manager-gather-closures.patch
 	chromium-160-tab-restore-focused-group-whole-window.patch
 	chromium-160-on-device-model-pre-sandbox-init-only-for-service.patch
+	chromium-160-observable-listener-script-forbidden.patch
+	chromium-160-reading-list-open-url-uaf.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
