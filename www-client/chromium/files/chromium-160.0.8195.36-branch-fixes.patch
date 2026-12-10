@@ -1,10 +1,10 @@
 Chromium 160.0.8195.36 + the later changes of its release branch, up to
-e6e87bf30eef64fa0b54b2873f0831612346c6aa (refs/branch-heads/8195@{#1176}), for the
+13fd45d97567b75014286cfb0e2bd3e3e6e8a09b (refs/branch-heads/8195@{#1179}), for the
 160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
-8195@{#1176}.
+8195@{#1179}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..e6e87bf30eef and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..13fd45d97567 and the
 dependencies whose DEPS revision changed: Dawn 81d24661c3a8..2f177e2438d8 (under
 third_party/dawn/), V8 f5349d9e6131..32da251c3c5a (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.36
@@ -75,6 +75,8 @@ Commits contributing to it (oldest first):
   5b5310bf88e6 [M160] Fix UAF in ReadingListPageHandler::OpenURL (8195@{#1171})
   146e399a4966 [M160] [GPU Security] Always MakeCurrent in SkiaOutputSurfaceImpl::SwapBuffers (8195@{#1173})
   e6e87bf30eef Roll commits from side projects in M160 (Dawn e3e118940329..2f177e2438d8, 8195@{#1176})
+  043476a4b4cd [M160] Gather closures before invoking HintsManager callbacks (8195@{#1178})
+  13fd45d97567 [M160] [Download 2/7] Preserve request identity in ParallelDownloadJob (8195@{#1179})
 Dependency commits of those rolls that touch kept files:
   fbfa0ddcaf80 [M160] [glsl] Add option to limit serialized member key length (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer.cc, src/tint/lang/glsl/writer/writer_fuzz.cc)
   e3e118940329 [M160] [spirv] Add workaround to fork structs containing matrices (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.cc, src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
@@ -97,7 +99,7 @@ Dependency commits of those rolls that touch kept files:
   32da251c3c5a Version 16.0.141.21 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
-version at e6e87bf30eef (or Dawn's 2f177e2438d8) (or V8's 32da251c3c5a).
+version at 13fd45d97567 (or Dawn's 2f177e2438d8) (or V8's 32da251c3c5a).
 
 Apply with git apply.
 
@@ -1131,6 +1133,166 @@ index 936c40a..62b1d12d 100644
  BASE_DECLARE_FEATURE(kAutofillPopupUseDeleteSoon);
  COMPONENT_EXPORT(AUTOFILL)
  BASE_DECLARE_FEATURE(kAutofillPostTaskAfterFillOrPreviewForm);
+diff --git a/components/download/internal/common/download_task_runner.cc b/components/download/internal/common/download_task_runner.cc
+index 20a43c9..5f7ae65 100644
+--- a/components/download/internal/common/download_task_runner.cc
++++ b/components/download/internal/common/download_task_runner.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "components/download/public/common/download_task_runner.h"
+ 
++#include <utility>
++
+ #include "base/lazy_instance.h"
+ #include "base/no_destructor.h"
+ #include "base/synchronization/lock.h"
+@@ -63,6 +65,18 @@
+   return g_io_task_runner.Get();
+ }
+ 
++ScopedIOTaskRunnerForTesting::ScopedIOTaskRunnerForTesting(
++    scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
++  base::AutoLock auto_lock(GetIOTaskRunnerLock());
++  previous_task_runner_ =
++      std::exchange(g_io_task_runner.Get(), std::move(task_runner));
++}
++
++ScopedIOTaskRunnerForTesting::~ScopedIOTaskRunnerForTesting() {
++  base::AutoLock auto_lock(GetIOTaskRunnerLock());
++  g_io_task_runner.Get() = std::move(previous_task_runner_);
++}
++
+ void SetDownloadDBTaskRunnerForTesting(
+     const scoped_refptr<base::SequencedTaskRunner>& task_runner) {
+   DCHECK(task_runner);
+diff --git a/components/download/internal/common/parallel_download_job.cc b/components/download/internal/common/parallel_download_job.cc
+index a33177c..41cc99c9 100644
+--- a/components/download/internal/common/parallel_download_job.cc
++++ b/components/download/internal/common/parallel_download_job.cc
+@@ -5,6 +5,7 @@
+ #include "components/download/internal/common/parallel_download_job.h"
+ 
+ #include <algorithm>
++#include <optional>
+ 
+ #include "base/functional/bind.h"
+ #include "base/time/time.h"
+@@ -12,6 +13,7 @@
+ #include "components/download/public/common/download_create_info.h"
+ #include "components/download/public/common/download_stats.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
++#include "net/base/isolation_info.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "net/url_request/referrer_policy.h"
+ 
+@@ -266,6 +268,15 @@
+   download_params->set_last_modified(download_item_->GetLastModifiedTime());
+   download_params->set_etag(download_item_->GetETag());
+   download_params->set_offset(offset);
++  download_params->set_fetch_request_mode(
++      download_item_->GetFetchRequestMode());
++  download_params->set_credentials_mode(download_item_->GetCredentialsMode());
++  download_params->set_initiator(download_item_->GetRequestInitiator());
++  if (const std::optional<net::IsolationInfo>& isolation_info =
++          download_item_->GetIsolationInfo();
++      isolation_info.has_value()) {
++    download_params->set_isolation_info(*isolation_info);
++  }
+ 
+   // Subsequent range requests don't need the "If-Range" header.
+   download_params->set_use_if_range(false);
+diff --git a/components/download/public/common/download_task_runner.h b/components/download/public/common/download_task_runner.h
+index e144ff19..255c2cd 100644
+--- a/components/download/public/common/download_task_runner.h
++++ b/components/download/public/common/download_task_runner.h
+@@ -5,6 +5,7 @@
+ #ifndef COMPONENTS_DOWNLOAD_PUBLIC_COMMON_DOWNLOAD_TASK_RUNNER_H_
+ #define COMPONENTS_DOWNLOAD_PUBLIC_COMMON_DOWNLOAD_TASK_RUNNER_H_
+ 
++#include "base/memory/scoped_refptr.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "components/download/public/common/download_export.h"
+@@ -19,10 +20,25 @@
+ COMPONENTS_DOWNLOAD_EXPORT void SetIOTaskRunner(
+     const scoped_refptr<base::SingleThreadTaskRunner>& task_runner);
+ 
+-// Returns the task runner used to save files and do other blocking operations.
++// Returns the task runner used to perform network IO.
+ COMPONENTS_DOWNLOAD_EXPORT scoped_refptr<base::SingleThreadTaskRunner>
+ GetIOTaskRunner();
+ 
++// Temporarily replaces the process-wide network IO task runner for testing and
++// restores the previous value (including null) on destruction.
++class COMPONENTS_DOWNLOAD_EXPORT ScopedIOTaskRunnerForTesting {
++ public:
++  explicit ScopedIOTaskRunnerForTesting(
++      scoped_refptr<base::SingleThreadTaskRunner> task_runner);
++  ScopedIOTaskRunnerForTesting(const ScopedIOTaskRunnerForTesting&) = delete;
++  ScopedIOTaskRunnerForTesting& operator=(const ScopedIOTaskRunnerForTesting&) =
++      delete;
++  ~ScopedIOTaskRunnerForTesting();
++
++ private:
++  scoped_refptr<base::SingleThreadTaskRunner> previous_task_runner_;
++};
++
+ // Sets the task runner for download DB, must be called on UI thread.
+ COMPONENTS_DOWNLOAD_EXPORT void SetDownloadDBTaskRunnerForTesting(
+     const scoped_refptr<base::SequencedTaskRunner>& task_runner);
+diff --git a/components/optimization_guide/core/hints/hints_manager.cc b/components/optimization_guide/core/hints/hints_manager.cc
+index 07687e80..10a92f3 100644
+--- a/components/optimization_guide/core/hints/hints_manager.cc
++++ b/components/optimization_guide/core/hints/hints_manager.cc
+@@ -1741,24 +1741,33 @@
+     return;
+   }
+ 
+-  for (auto& opt_type_and_callbacks : callbacks_it->second) {
+-    proto::OptimizationType opt_type = opt_type_and_callbacks.first;
+-
+-    for (auto& callback : opt_type_and_callbacks.second) {
+-      OptimizationMetadata metadata;
+-      OptimizationTypeDecision type_decision =
+-          CanApplyOptimization(navigation_url, opt_type, &metadata);
+-      OptimizationGuideDecision decision =
+-          GetOptimizationGuideDecisionFromOptimizationTypeDecision(
+-              type_decision);
+-      base::UmaHistogramEnumeration(
+-          base::StrCat({"OptimizationGuide.ApplyDecision.",
+-                        GetStringNameForOptimizationType(opt_type)}),
+-          type_decision);
+-      std::move(callback).Run(decision, metadata);
++  // Evaluate decisions and gather bound callbacks before erasing the entry and
++  // invoking them, so callbacks see a consistent decision snapshot and cannot
++  // invalidate `registered_callbacks_` iterators.
++  std::vector<base::OnceClosure> closures;
++  for (auto& [opt_type, callbacks] : callbacks_it->second) {
++    if (callbacks.empty()) {
++      continue;
++    }
++    OptimizationMetadata metadata;
++    OptimizationTypeDecision type_decision =
++        CanApplyOptimization(navigation_url, opt_type, &metadata);
++    OptimizationGuideDecision decision =
++        GetOptimizationGuideDecisionFromOptimizationTypeDecision(type_decision);
++    const std::string histogram_name =
++        base::StrCat({"OptimizationGuide.ApplyDecision.",
++                      GetStringNameForOptimizationType(opt_type)});
++    for (auto& callback : callbacks) {
++      base::UmaHistogramEnumeration(histogram_name, type_decision);
++      closures.push_back(
++          base::BindOnce(std::move(callback), decision, metadata));
+     }
+   }
+   registered_callbacks_.erase(callbacks_it);
++
++  for (auto& closure : closures) {
++    std::move(closure).Run();
++  }
+ }
+ 
+ bool HintsManager::HasOptimizationTypeToFetchFor() {
 diff --git a/components/optimization_guide/core/model_execution/remote_model_execution_common.cc b/components/optimization_guide/core/model_execution/remote_model_execution_common.cc
 index b63ed11..44b3acd8 100644
 --- a/components/optimization_guide/core/model_execution/remote_model_execution_common.cc
