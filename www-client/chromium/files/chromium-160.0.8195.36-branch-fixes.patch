@@ -1,10 +1,10 @@
 Chromium 160.0.8195.36 + the later changes of its release branch, up to
-23715e4a8f4b8e588a1ece2a9d4249afedefc3a4 (refs/branch-heads/8195@{#1166}), for the
+146e399a49662406a83ab9b66c4e6de871f616ba (refs/branch-heads/8195@{#1173}), for the
 160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
-8195@{#1166}.
+8195@{#1173}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..23715e4a8f4b and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..146e399a4966 and the
 dependencies whose DEPS revision changed: Dawn 81d24661c3a8..e3e118940329 (under
 third_party/dawn/), V8 f5349d9e6131..32da251c3c5a (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.36
@@ -71,6 +71,9 @@ Commits contributing to it (oldest first):
   478d2a5dea89 Roll commits from side projects in M160 (V8 3d585f1d2c56..32da251c3c5a, 8195@{#1163})
   2b1e69c097b6 [M160] [DBSC] Migrate the sessions database with other network data (8195@{#1164})
   23715e4a8f4b [M160] [base] Start POSIX threads with the default floating-point environment (8195@{#1166})
+  60b0457a84ed [M160] Block ObservableEventListener::Invoke() under ScriptForbiddenScope (8195@{#1168})
+  5b5310bf88e6 [M160] Fix UAF in ReadingListPageHandler::OpenURL (8195@{#1171})
+  146e399a4966 [M160] [GPU Security] Always MakeCurrent in SkiaOutputSurfaceImpl::SwapBuffers (8195@{#1173})
 Dependency commits of those rolls that touch kept files:
   fbfa0ddcaf80 [M160] [glsl] Add option to limit serialized member key length (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer.cc, src/tint/lang/glsl/writer/writer_fuzz.cc)
   e3e118940329 [M160] [spirv] Add workaround to fork structs containing matrices (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.cc, src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
@@ -92,7 +95,7 @@ Dependency commits of those rolls that touch kept files:
   32da251c3c5a Version 16.0.141.21 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
-version at 23715e4a8f4b (or Dawn's e3e118940329) (or V8's 32da251c3c5a).
+version at 146e399a4966 (or Dawn's e3e118940329) (or V8's 32da251c3c5a).
 
 Apply with git apply.
 
@@ -1055,6 +1058,45 @@ index 12c6d09..e53db07 100644
  #if !BUILDFLAG(IS_MAC)
    // On Mac platforms, FullscreenStateChanged() is invoked from
    // BrowserNativeWidgetMac::OnWindowFullscreenTransitionComplete when the
+diff --git a/chrome/browser/ui/webui/side_panel/reading_list/reading_list_page_handler.cc b/chrome/browser/ui/webui/side_panel/reading_list/reading_list_page_handler.cc
+index 3e1f255..4ef9744 100644
+--- a/chrome/browser/ui/webui/side_panel/reading_list/reading_list_page_handler.cc
++++ b/chrome/browser/ui/webui/side_panel/reading_list/reading_list_page_handler.cc
+@@ -205,17 +205,24 @@
+   if (!browser_window_interface) {
+     return;
+   }
+-  browser_window_interface->OpenURL(params,
+-                                    /*navigation_handle_callback=*/{});
+ 
+-  base::RecordAction(base::UserMetricsAction(
+-      entry->IsRead() ? "DesktopReadingList.Navigation.FromReadList"
+-                      : "DesktopReadingList.Navigation.FromUnreadList"));
+-  base::RecordAction(
+-      base::UserMetricsAction("SidePanel.ReadingList.Navigation"));
+-  RecordBookmarkLaunch(
+-      BookmarkLaunchLocation::kSidePanelPendingList,
+-      profile_metrics::GetBrowserProfileType(Profile::FromWebUI(web_ui_)));
++  // Opening a URL may synchronously close the side panel and destroy `this`.
++  // Capture the metric parameters before calling `OpenURL()` so `this`,
++  // `web_ui_`, and `entry` are not accessed afterward.
++  const bool is_read = entry->IsRead();
++  const profile_metrics::BrowserProfileType profile_type =
++      profile_metrics::GetBrowserProfileType(Profile::FromWebUI(web_ui_));
++
++  if (browser_window_interface->OpenURL(params,
++                                        /*navigation_handle_callback=*/{})) {
++    base::RecordAction(base::UserMetricsAction(
++        is_read ? "DesktopReadingList.Navigation.FromReadList"
++                : "DesktopReadingList.Navigation.FromUnreadList"));
++    base::RecordAction(
++        base::UserMetricsAction("SidePanel.ReadingList.Navigation"));
++    RecordBookmarkLaunch(BookmarkLaunchLocation::kSidePanelPendingList,
++                         profile_type);
++  }
+ }
+ 
+ void ReadingListPageHandler::UpdateReadStatus(const GURL& url, bool read) {
 diff --git a/components/autofill/core/common/autofill_features.cc b/components/autofill/core/common/autofill_features.cc
 index a30de79..dee6760 100644
 --- a/components/autofill/core/common/autofill_features.cc
@@ -1221,6 +1263,95 @@ index 28ba1f1..3b3e943d 100644
  
  BASE_FEATURE(kGaiaAndAvatarCustomization, base::FEATURE_DISABLED_BY_DEFAULT);
  
+diff --git a/components/viz/service/display/output_surface.h b/components/viz/service/display/output_surface.h
+index fb2e564..6f26992 100644
+--- a/components/viz/service/display/output_surface.h
++++ b/components/viz/service/display/output_surface.h
+@@ -166,8 +166,6 @@
+     // mapping it.
+     bool compositor_tone_maps_using_clli = false;
+     bool compositor_tone_maps_using_mdcv = false;
+-    // Whether make current needs to be called for swap buffers.
+-    bool present_requires_make_current = true;
+ 
+     // Map from SharedImageFormat to its associated SkColorType.
+     base::flat_map<SharedImageFormat, SkColorType> sk_color_type_map;
+diff --git a/components/viz/service/display_embedder/output_presenter_gl.cc b/components/viz/service/display_embedder/output_presenter_gl.cc
+index b3a2373b..44650d9 100644
+--- a/components/viz/service/display_embedder/output_presenter_gl.cc
++++ b/components/viz/service/display_embedder/output_presenter_gl.cc
+@@ -50,11 +50,6 @@
+ #if BUILDFLAG(IS_ANDROID)
+   capabilities->supports_dynamic_frame_buffer_allocation = true;
+ #endif
+-  // MakeCurrent needs to be called if the platform can not rely on kernel (GPU
+-  // fences) to sync. In configurations like this, the Presenter commonly waits
+-  // on CPU for GPU to finish with a (EGL) fence + a worker thread.
+-  capabilities->present_requires_make_current =
+-      !presenter_->SupportsPlaneGpuFences();
+ 
+   // TODO(crbug.com/40141277): only add supported formats base on
+   // platform, driver, etc.
+diff --git a/components/viz/service/display_embedder/skia_output_surface_impl.cc b/components/viz/service/display_embedder/skia_output_surface_impl.cc
+index 48d1e3b..dc3e9d56 100644
+--- a/components/viz/service/display_embedder/skia_output_surface_impl.cc
++++ b/components/viz/service/display_embedder/skia_output_surface_impl.cc
+@@ -37,7 +37,6 @@
+ #include "components/viz/common/resources/release_callback.h"
+ #include "components/viz/common/resources/shared_image_format_utils.h"
+ #include "components/viz/common/resources/transferable_resource.h"
+-#include "components/viz/service/debugger/viz_debugger.h"
+ #include "components/viz/service/display/external_use_client.h"
+ #include "components/viz/service/display/output_surface_client.h"
+ #include "components/viz/service/display/output_surface_frame.h"
+@@ -752,9 +751,6 @@
+                                             client_id);
+ }
+ 
+-DBG_FLAG_FBOOL("skia_gpu.swap_buffers.force_disable_makecurrent",
+-               force_disable_makecurrent)
+-
+ void SkiaOutputSurfaceImpl::SwapBuffers(OutputSurfaceFrame frame) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   DCHECK(!current_paint_);
+@@ -764,16 +760,16 @@
+       base::BindOnce(&SkiaOutputSurfaceImplOnGpu::SwapBuffers,
+                      base::Unretained(impl_on_gpu_.get()), std::move(frame));
+ 
+-  // Normally MakeCurrent isn't needed for SwapBuffers, but it used to be called
+-  // unconditionally, both for historical reasons and edge cases too.
+-  // Now, we call MakeCurrent here only appropriated, and delay it in some other
+-  // circumstances.
+-  bool make_current =
+-      capabilities_.present_requires_make_current &&
+-      !force_disable_makecurrent();  // Defaults to false.
+-
++  // SwapBuffers() must always make the context current even when root pass
++  // painting is skipped (e.g. partial swap with empty root damage or overlay
++  // only frames). SkiaOutputSurfaceImplOnGpu::SwapBuffers() submits pending
++  // GrDirectContext work (which may complete pending async readbacks) and runs
++  // PostSubmit() to end image accesses and schedule overlays, which require
++  // SharedContextState's GL context to be current under Ganesh GL. On non-GL
++  // backends, SharedContextState::MakeCurrent(nullptr, /*needs_gl=*/false) does
++  // not call GLContext::MakeCurrent.
+   EnqueueGpuTask(std::move(callback), std::move(resource_sync_tokens_),
+-                 make_current,
++                 /*make_current=*/true,
+                  /*need_framebuffer=*/!dependency_->IsOffscreen());
+ 
+   // Recreate |root_ddl_recorder_| after SwapBuffers has been scheduled on GPU
+diff --git a/components/viz/service/display_embedder/skia_output_surface_impl_on_gpu.cc b/components/viz/service/display_embedder/skia_output_surface_impl_on_gpu.cc
+index c9535415..a88c25f 100644
+--- a/components/viz/service/display_embedder/skia_output_surface_impl_on_gpu.cc
++++ b/components/viz/service/display_embedder/skia_output_surface_impl_on_gpu.cc
+@@ -2352,6 +2352,7 @@
+   if (context_is_lost_) {
+     return;
+   }
++  CHECK(context_state_->IsCurrent(nullptr));
+ 
+   // If drawing to any render pass failed then skip presenting incorrect
+   // content.
 diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
 index 55b08d0..9853818 100644
 --- a/content/browser/devtools/devtools_http_handler.cc
@@ -3517,6 +3648,27 @@ index 41ad8bff..70565a4 100644
      if (PointerEventContext* pointer_event_context =
              event_->GetEventPath()
                  .GetWindowEventContext()
+diff --git a/third_party/blink/renderer/core/dom/events/event_target.cc b/third_party/blink/renderer/core/dom/events/event_target.cc
+index 56aeef9..5ab3e1de 100644
+--- a/third_party/blink/renderer/core/dom/events/event_target.cc
++++ b/third_party/blink/renderer/core/dom/events/event_target.cc
+@@ -286,6 +286,16 @@
+   // is detached.
+   DCHECK(script_state_->ContextIsValid());
+ 
++  // TODO(crbug.com/579285865): Share these script-listener guards and event
++  // wrapping with `JSBasedEventListener::Invoke()` via a common helper.
++  // Don't re-enter V8 if script is forbidden or execution is being terminated
++  // in this isolate (e.g., worker termination or DevTools TerminateExecution,
++  // matching `JSBasedEventListener::Invoke()`).
++  if (ScriptForbiddenScope::IsScriptForbidden() ||
++      script_state_->GetIsolate()->IsExecutionTerminating()) {
++    return;
++  }
++
+   // Some events are bound to the `DOMWrapperWorld` they were created in (see
+   // `Event::CanBeDispatchedInWorld()`), and must not be surfaced to script in
+   // any other world. Ordinary event listeners enforce this in
 diff --git a/third_party/blink/renderer/core/dom/events/window_event_context.h b/third_party/blink/renderer/core/dom/events/window_event_context.h
 index c44396d..e408330 100644
 --- a/third_party/blink/renderer/core/dom/events/window_event_context.h
