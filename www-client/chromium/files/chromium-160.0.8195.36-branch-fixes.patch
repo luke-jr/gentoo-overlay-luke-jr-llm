@@ -1,10 +1,10 @@
 Chromium 160.0.8195.36 + the later changes of its release branch, up to
-78ad0c1cf9eec1ca94926ec4382bffd49631e37f (refs/branch-heads/8195@{#1187}), for the
+1518134bd3598466e3812e2280b2ae268dfa4a98 (refs/branch-heads/8195@{#1189}), for the
 160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
-8195@{#1187}.
+8195@{#1189}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..78ad0c1cf9ee and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..1518134bd359 and the
 dependencies whose DEPS revision changed: Dawn 81d24661c3a8..2f177e2438d8 (under
 third_party/dawn/), V8 f5349d9e6131..32da251c3c5a (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.36
@@ -81,6 +81,7 @@ Commits contributing to it (oldest first):
   d1ba92068a08 [M160] [on_device_model] Only run PreSandboxInit() for OnDeviceModelService (8195@{#1184})
   095494cb9815 [M160] [Download 3/9] Background Fetch Hardening: Restrict parallel downloads (8195@{#1185})
   78ad0c1cf9ee [M160] Retain SVGImage in SVGImage::ServiceAnimations() (8195@{#1187})
+  1518134bd359 [M160] [Bindings] Reject non-runnable promise callbacks (8195@{#1189})
 Dependency commits of those rolls that touch kept files:
   fbfa0ddcaf80 [M160] [glsl] Add option to limit serialized member key length (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer.cc, src/tint/lang/glsl/writer/writer_fuzz.cc)
   e3e118940329 [M160] [spirv] Add workaround to fork structs containing matrices (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.cc, src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
@@ -103,7 +104,7 @@ Dependency commits of those rolls that touch kept files:
   32da251c3c5a Version 16.0.141.21 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
-version at 78ad0c1cf9ee (or Dawn's 2f177e2438d8) (or V8's 32da251c3c5a).
+version at 1518134bd359 (or Dawn's 2f177e2438d8) (or V8's 32da251c3c5a).
 
 Apply with git apply.
 
@@ -4892,6 +4893,138 @@ index 9e9255b..ae7f211 100644
    }
  
    const bool blocks_are_flipped = Style().IsFlippedBlocksWritingMode();
+diff --git a/third_party/blink/renderer/core/navigation_api/navigate_event.cc b/third_party/blink/renderer/core/navigation_api/navigate_event.cc
+index 35cff320..8b12d95 100644
+--- a/third_party/blink/renderer/core/navigation_api/navigate_event.cc
++++ b/third_party/blink/renderer/core/navigation_api/navigate_event.cc
+@@ -12,6 +12,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
+ #include "third_party/blink/renderer/bindings/core/v8/promise_all.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_function.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_navigate_event_init.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_navigation_defer_page_swap_handler.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_navigation_defer_page_swap_options.h"
+@@ -51,12 +52,15 @@
+ #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
+ #include "third_party/blink/renderer/core/timing/responsiveness_metrics.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
++#include "third_party/blink/renderer/platform/bindings/v8_throw_exception.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/post_cancellable_task.h"
+-#include "v8-function.h"
++#include "v8/include/v8-exception.h"
++#include "v8/include/v8-function.h"
++#include "v8/include/v8-local-handle.h"
+ 
+ namespace blink {
+ 
+@@ -70,6 +74,33 @@
+              ? TaskAttributionTopLevelOverrideScope::Type::kDoNotOverride
+              : TaskAttributionTopLevelOverrideScope::Type::kOverride;
+ }
++
++// Invokes a NavigateEvent callback and catches any pre-call V8 exception
++// (e.g., when a callback from a detached frame is no longer runnable) so it
++// does not leak as a pending exception on the isolate across a synchronous
++// navigation. Rejects with a fresh Error in `script_state`'s realm to avoid
++// exposing cross-realm exception objects to navigateerror listeners.
++template <typename PromiseType, typename InvokeFn>
++ScriptPromise<PromiseType> InvokeHandlerWithTryCatch(ScriptState* script_state,
++                                                     InvokeFn invoke_fn) {
++  v8::Isolate* isolate = script_state->GetIsolate();
++  v8::HandleScope handle_scope(isolate);
++  v8::TryCatch try_catch(isolate);
++  ScriptPromise<PromiseType> result;
++  if (invoke_fn().To(&result)) {
++    return result;
++  }
++  if (try_catch.HasCaught() && try_catch.CanContinue() &&
++      script_state->ContextIsValid()) {
++    ScriptState::Scope scope(script_state);
++    return ScriptPromise<PromiseType>::Reject(
++        script_state,
++        V8ThrowException::CreateError(
++            isolate, "The provided callback is no longer runnable."));
++  }
++  return ScriptPromise<PromiseType>();
++}
++
+ }  // namespace
+ 
+ NavigateEvent::NavigateEvent(ExecutionContext* context,
+@@ -259,9 +290,10 @@
+   auto* controller =
+       MakeGarbageCollected<NavigationDeferPageSwapController>(this);
+   for (auto& handler : handler_list) {
+-    ScriptPromise<IDLAny> result;
+-    if (handler->Invoke(this, controller).To(&result)) {
+-      defer_promise_list.push_back(result);
++    if (auto promise = InvokeHandlerWithTryCatch<IDLAny>(
++            script_state, [&]() { return handler->Invoke(this, controller); });
++        !promise.IsEmpty()) {
++      defer_promise_list.push_back(promise);
+     }
+   }
+ 
+@@ -416,9 +448,10 @@
+     TaskAttributionTopLevelOverrideScope override_scope(
+         DomWindow(), GetTaskAttributionScopeType(dispatch_params_),
+         TaskAttributionTopLevelOverrideScope::PassKeyType{});
+-    ScriptPromise<IDLUndefined> result;
+-    if (function->Invoke(this, controller).To(&result)) {
+-      precommit_promises_list.push_back(result);
++    if (auto promise = InvokeHandlerWithTryCatch<IDLUndefined>(
++            script_state, [&]() { return function->Invoke(this, controller); });
++        !promise.IsEmpty()) {
++      precommit_promises_list.push_back(promise);
+     }
+   }
+ 
+@@ -609,13 +642,24 @@
+   HeapVector<Member<V8NavigationInterceptHandler>> handlers_list;
+   handlers_list.swap(navigation_action_handlers_list_);
+ 
++  if (handlers_list.empty() || !DomWindow()) {
++    return;
++  }
++
++  ScriptState* script_state =
++      ToScriptStateForMainWorld(DomWindow()->GetFrame());
++  if (!script_state || !script_state->ContextIsValid()) {
++    return;
++  }
++
+   for (auto& function : handlers_list) {
+-    ScriptPromise<IDLUndefined> result;
+     TaskAttributionTopLevelOverrideScope override_scope(
+         DomWindow(), GetTaskAttributionScopeType(dispatch_params_),
+         TaskAttributionTopLevelOverrideScope::PassKeyType{});
+-    if (function->Invoke(this).To(&result)) {
+-      navigation_action_promises_list_.push_back(result);
++    if (auto promise = InvokeHandlerWithTryCatch<IDLUndefined>(
++            script_state, [&]() { return function->Invoke(this); });
++        !promise.IsEmpty()) {
++      navigation_action_promises_list_.push_back(promise);
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/navigation_api/navigation_api.cc b/third_party/blink/renderer/core/navigation_api/navigation_api.cc
+index d90dc855..0b9a7662 100644
+--- a/third_party/blink/renderer/core/navigation_api/navigation_api.cc
++++ b/third_party/blink/renderer/core/navigation_api/navigation_api.cc
+@@ -1085,7 +1085,7 @@
+         RuntimeEnabledFeatures::NavigateEventDeferCrossDocumentCommitEnabled());
+ 
+   for (auto& callback : restore_callback_list) {
+-    (void)callback->Invoke(this);
++    callback->InvokeAndReportException(this);
+   }
+ }
+ 
 diff --git a/third_party/blink/renderer/core/paint/box_reflection_utils.cc b/third_party/blink/renderer/core/paint/box_reflection_utils.cc
 index 0a4c051..0fb7edfb 100644
 --- a/third_party/blink/renderer/core/paint/box_reflection_utils.cc

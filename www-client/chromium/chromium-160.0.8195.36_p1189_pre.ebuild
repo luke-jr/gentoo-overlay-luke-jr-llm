@@ -197,7 +197,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.36 tag, up to #1187 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.36 tag, up to #1189 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on main)
 # and tab restore reading a closed window's tab groups after removing the window entry (crbugs
 # 585798277, 579214222; merged to 159).
