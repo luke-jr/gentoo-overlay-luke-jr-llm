@@ -1,0 +1,67 @@
+Carried fix for restricted crbug 585383377 "Only give MHTML documents a data:
+scheme-specific URLLoaderFactory": documents in an MHTML frame tree load
+their subresources from the archive (Blink allows only data: URLs besides),
+but RenderFrameHostImpl::CommitNavigation() still handed them the other
+scheme-specific URLLoaderFactories, some (file:, WebUI) picked by the scheme
+of the committed origin or its precursor (browser process). Documents in
+MHTML frame trees now get only the data: one (with a kill switch,
+kMhtmlDataOnlySchemeSpecificFactories).
+
+From main e83c16ff7784586c6bc3ad1269493cc9e386fcb8 (refs/heads/main@{#1765056},
+after 160's branch point), merged to 159 as eb14ea068ffd
+(refs/branch-heads/8154@{#2958}); 160's cherry-pick (Gerrit change 8944144) is
+pending: this is its change, without its tests; applies to 160's files at
+8195@{#1189} cleanly. Drop this patch once 160's branch has the fix.
+
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 509e1d12..d3b89b6 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -395,6 +395,12 @@
+ 
+ BASE_FEATURE(kEnforceUserActivationForBeforeUnload,
+              base::FEATURE_ENABLED_BY_DEFAULT);
++
++// When enabled, documents in MHTML frame trees only get a data: factory in the
++// scheme-specific URLLoaderFactories sent with CommitNavigation. This is a kill
++// switch. TODO(crbug.com/585383377): Remove after M163.
++BASE_FEATURE(kMhtmlDataOnlySchemeSpecificFactories,
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ }  // namespace features
+ 
+ namespace content {
+@@ -13483,6 +13489,21 @@
+           scheme, std::move(pending_factory_proxy));
+     }
+ 
++    // Documents in MHTML frame trees load their subresources only from the
++    // MHTML archive, except for data: URLs (see
++    // blink::ResourceFetcher::RequestResource()), so they don't need any other
++    // scheme-specific factories. Some of the factories above (e.g., the file:
++    // and WebUI ones) are picked based on the scheme of the origin being
++    // committed (or its precursor), and commit-time origin checks are relaxed
++    // for MHTML subframes, so don't hand them out to MHTML documents at all.
++    if (navigation_request->IsMhtmlOrSubframe() &&
++        base::FeatureList::IsEnabled(
++            features::kMhtmlDataOnlySchemeSpecificFactories)) {
++      std::erase_if(
++          subresource_loader_factories->pending_scheme_specific_factories(),
++          [](const auto& entry) { return entry.first != url::kDataScheme; });
++    }
++
+     subresource_loader_factories->pending_isolated_world_factories() =
+         CreateURLLoaderFactoriesForIsolatedWorlds(
+             subresource_loader_factories_config,
+diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
+index f105bdaf80..a502c28 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.h
++++ b/content/browser/renderer_host/render_frame_host_impl.h
+@@ -282,6 +282,8 @@
+     kDefaultToMainFrameFocusWhenNoSubframeFocused);
+ 
+ CONTENT_EXPORT BASE_DECLARE_FEATURE(kEnforceUserActivationForBeforeUnload);
++
++CONTENT_EXPORT BASE_DECLARE_FEATURE(kMhtmlDataOnlySchemeSpecificFactories);
+ }  // namespace features
+ 
+ namespace webauthn {

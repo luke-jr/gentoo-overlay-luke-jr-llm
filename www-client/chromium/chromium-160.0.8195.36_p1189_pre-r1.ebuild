@@ -198,13 +198,15 @@ SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
 # The 160 branch's changes after the 160.0.8195.36 tag, up to #1189 (see its header), and the
-# carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on main)
-# and tab restore reading a closed window's tab groups after removing the window entry (crbugs
-# 585798277, 579214222; merged to 159).
+# carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
+# main), tab restore reading a closed window's tab groups after removing the window entry (crbugs
+# 585798277, 579214222; merged to 159), and MHTML documents given scheme-specific
+# URLLoaderFactories other than data: (crbug 585383377; merged to 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.36-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-tab-restore-focused-group-whole-window.patch
+	chromium-160-mhtml-data-only-scheme-factories.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
