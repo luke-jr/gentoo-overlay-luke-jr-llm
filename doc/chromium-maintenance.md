@@ -55,7 +55,7 @@ was added with (and 156 updated from .12 to .47).
   - The line-up (2026-12-09): Stable 159.0.8154.58 (`amd64`), which replaced 158.0.8127.107;
     Google's Early Stable is 160.0.8195.19/.20 (Windows and Mac) since 2026-12-09, whose official
     build follows (until then 159.0.8154.59, `159.0.8154.59_pre-r1`, official, `~amd64`, stays);
-    the bleeding edge 160.0.8195.36_p1105_pre (`stable/fixes`; `beta/fixes` from 2026-12-02, before
+    the bleeding edge 160.0.8195.36_p1109_pre (`stable/fixes`; `beta/fixes` from 2026-12-02, before
     that `unstable/fixes`, and 160.0.8191.0, `canary`, until the branch point); no Beta until 161.
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
     `chromium-<version>-linux.tar.xz` on GitHub, with a `.hashes` file) is the same content;

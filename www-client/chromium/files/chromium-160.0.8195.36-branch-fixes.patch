@@ -1,10 +1,10 @@
 Chromium 160.0.8195.36 + the later changes of its release branch, up to
-dcbaeb4dc032642315c3673b4b36adf1b13b98c8 (refs/branch-heads/8195@{#1105}), for the
+e386e1a9877f26eb898daed64792f15623df89cd (refs/branch-heads/8195@{#1111}), for the
 160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
-8195@{#1105}.
+8195@{#1109}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..dcbaeb4dc032 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..e386e1a9877f and the
 dependencies whose DEPS revision changed: Dawn 81d24661c3a8..fbfa0ddcaf80 (under
 third_party/dawn/), V8 f5349d9e6131..3d585f1d2c56 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.36
@@ -57,6 +57,8 @@ Commits contributing to it (oldest first):
   f25283af2d06 [M160] mac ui: Fix FocusManager listener UAF in ImmersiveModeControllerMac (8195@{#1101})
   abf8114e6a62 [M160] [glic] Don't fail invocations on the provider switch notice (8195@{#1104})
   dcbaeb4dc032 [M160] Post the reload in NavigationControllerImpl::SetActive() (8195@{#1105})
+  956dbeff0e67 [M160] [DomStorage] Reset all state in CachedStorageArea::ResetConnection() (8195@{#1106})
+  b8e850b28778 [M160] Omit blur events on removal while script is forbidden (8195@{#1109})
 Dependency commits of those rolls that touch kept files:
   fbfa0ddcaf80 [M160] [glsl] Add option to limit serialized member key length (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer.cc, src/tint/lang/glsl/writer/writer_fuzz.cc)
   efeeb95d9a93 [M160] [wasm][turbofan] Bake in WasmInternalFunction target and implicit_arg (V8: src/compiler/js-call-reducer.cc, src/compiler/js-inlining.cc, src/compiler/js-operator.cc, src/compiler/js-operator.h, src/compiler/pipeline.cc, src/compiler/wasm-compiler.cc, src/compiler/wasm-compiler.h)
@@ -69,7 +71,7 @@ Dependency commits of those rolls that touch kept files:
   3d585f1d2c56 Version 16.0.141.17 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
-version at dcbaeb4dc032 (or Dawn's fbfa0ddcaf80) (or V8's 3d585f1d2c56).
+version at e386e1a9877f (or Dawn's fbfa0ddcaf80) (or V8's 3d585f1d2c56).
 
 Apply with git apply.
 
@@ -2586,6 +2588,46 @@ index 99ffde71..6171d99 100644
                          "ServiceWorkerSyntheticResponse",
                          "URLLoaderUseProvidedResponseBodyStream"
                      ]
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 0b14d4f..ff31205 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -3325,6 +3325,15 @@
+ 
+ void Document::UpdateUseShadowTreesIfNeeded() {
+   ScriptForbiddenScope forbid_script;
++  std::optional<EventDispatchForbiddenScope> forbid_event_dispatch;
++  // Prevent synchronous event dispatch (which can still invoke
++  // `NativeEventListener` such as `Observable` under `ScriptForbiddenScope`)
++  // while rebuilding `<use>` shadow trees. Removable once
++  // `ScriptForbiddenScope` blocks all script execution or
++  // `OmitBlurEventOnElementRemoval` ships.
++  if (RuntimeEnabledFeatures::OmitBlurEventWhenScriptForbiddenEnabled()) {
++    forbid_event_dispatch.emplace();
++  }
+ 
+   // Breadth-first search since nested use elements add to the queue.
+   while (!use_elements_needing_update_.empty()) {
+@@ -5900,10 +5909,16 @@
+       // computed before clearing the focused element.
+       const bool set_pending_focus_reset =
+           RuntimeEnabledFeatures::FocusResetEventEnabled() && hasFocus();
++      // Synchronous blur/change dispatch while script is forbidden can still
++      // invoke `NativeEventListener` (e.g. `Observable`) and re-enter callers
++      // that rely on `ScriptForbiddenScope`.
++      const bool should_omit_blur =
++          RuntimeEnabledFeatures::OmitBlurEventOnElementRemovalEnabled() ||
++          (RuntimeEnabledFeatures::OmitBlurEventWhenScriptForbiddenEnabled() &&
++           ScriptForbiddenScope::IsScriptForbidden());
+       BlurEventBehavior blur_event_behavior =
+-          RuntimeEnabledFeatures::OmitBlurEventOnElementRemovalEnabled()
+-              ? BlurEventBehavior::kDropWhenRemoving
+-              : BlurEventBehavior::kFire;
++          should_omit_blur ? BlurEventBehavior::kDropWhenRemoving
++                           : BlurEventBehavior::kFire;
+       ClearFocusedElement(blur_event_behavior);
+       // SetFocusedElement() clears the flag, so set it afterwards. If a
+       // (legacy) blur handler moved focus elsewhere, the focused area is no
 diff --git a/third_party/blink/renderer/core/dom/events/event.cc b/third_party/blink/renderer/core/dom/events/event.cc
 index 4996ee1..fbbe9cd1 100644
 --- a/third_party/blink/renderer/core/dom/events/event.cc
@@ -4080,6 +4122,146 @@ index 4eb3f568..d1fa4479 100644
    }
    return MediaStream::Create(context, tracks);
  }
+diff --git a/third_party/blink/renderer/modules/storage/cached_storage_area.cc b/third_party/blink/renderer/modules/storage/cached_storage_area.cc
+index 00b18adc3..12f9c276 100644
+--- a/third_party/blink/renderer/modules/storage/cached_storage_area.cc
++++ b/third_party/blink/renderer/modules/storage/cached_storage_area.cc
+@@ -8,7 +8,10 @@
+ 
+ #include <algorithm>
+ 
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "base/compiler_specific.h"
++#include "base/feature_list.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -38,6 +41,9 @@
+ // mutations like clearing browsing data).
+ constexpr base::Token kNoSourceId;
+ 
++// A killswitch for crbug.com/588924710.
++BASE_FEATURE(kRefreshStorageAreaSourceTokens, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // Makes a callback which holds onto a paused WebScopedVirtualTimePauser until
+ // invoked, ensuring virtual time remains paused for the duration of the async
+ // operation.
+@@ -220,9 +226,7 @@
+   if (!local_dom_window) {
+     // If there isn't a local_dom_window to bind to, clear out storage areas and
+     // mutations. When EnsureLoaded is called it will attempt to re-bind.
+-    map_ = nullptr;
+-    pending_mutations_by_key_.clear();
+-    pending_mutations_by_source_.clear();
++    ResetMap();
+     return;
+   }
+ 
+@@ -250,18 +254,23 @@
+ void CachedStorageArea::ResetConnection(
+     mojo::PendingRemote<mojom::blink::StorageArea> new_area) {
+   DCHECK(!is_session_storage_for_prerendering_);
++
+   remote_area_.reset();
++  receiver_.reset();
++  should_send_old_value_on_mutations_ = true;
++
+   BindStorageArea(std::move(new_area));
+ 
+   // If we had not yet initialized a local cache, there's no synchronization to
+   // be done.
+-  if (!map_)
++  if (!map_) {
++    CHECK(pending_mutations_by_key_.empty());
++    CHECK(pending_mutations_by_source_.empty());
+     return;
++  }
+ 
+-  std::unique_ptr<StorageAreaMap> old_map;
+-  std::swap(map_, old_map);
+-  pending_mutations_by_key_.clear();
+-  pending_mutations_by_source_.clear();
++  std::unique_ptr<StorageAreaMap> old_map = std::move(map_);
++  ResetMap();
+ 
+   // Fully repopulate the cache from the loaded backend state.
+   EnsureLoaded();
+@@ -545,7 +554,7 @@
+   }
+ 
+   OwnedPendingMutationQueue& mutations_for_source = source_queue_iter->second;
+-  DCHECK(!mutations_for_source.empty());
++  CHECK(!mutations_for_source.empty());
+   std::unique_ptr<PendingMutation> mutation =
+       std::move(mutations_for_source.front());
+   mutations_for_source.pop_front();
+@@ -560,7 +569,8 @@
+   if (!key.IsNull()) {
+     auto key_queue_iter = pending_mutations_by_key_.find(key);
+     CHECK(key_queue_iter != pending_mutations_by_key_.end());
+-    DCHECK_EQ(key_queue_iter->value.front(), mutation.get());
++    CHECK(!key_queue_iter->value.empty());
++    CHECK_EQ(key_queue_iter->value.front(), mutation.get());
+     key_queue_iter->value.pop_front();
+     if (key_queue_iter->value.empty())
+       pending_mutations_by_key_.erase(key_queue_iter);
+@@ -651,6 +661,18 @@
+   }
+ }
+ 
++void CachedStorageArea::ResetMap() {
++  map_.reset();
++  pending_mutations_by_key_.clear();
++  pending_mutations_by_source_.clear();
++
++  if (base::FeatureList::IsEnabled(kRefreshStorageAreaSourceTokens)) {
++    for (auto& area : *areas_) {
++      area.value = base::Token::CreateRandom();
++    }
++  }
++}
++
+ CachedStorageArea::FormatOption CachedStorageArea::GetKeyFormat() const {
+   return IsSessionStorage() ? FormatOption::kSessionStorageForceUTF8
+                             : FormatOption::kLocalStorageDetectFormat;
+@@ -821,7 +843,7 @@
+ }
+ 
+ void CachedStorageArea::EvictCachedData() {
+-  map_.reset();
++  ResetMap();
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/storage/cached_storage_area.h b/third_party/blink/renderer/modules/storage/cached_storage_area.h
+index 2a87f7b1..2249f6f 100644
+--- a/third_party/blink/renderer/modules/storage/cached_storage_area.h
++++ b/third_party/blink/renderer/modules/storage/cached_storage_area.h
+@@ -86,7 +86,8 @@
+ 
+   // Allow this object to keep track of the Source instances corresponding to
+   // it, which is needed for mutation event notifications.
+-  // Returns the (unique) id allocated for this source for testing purposes.
++  // Returns the (unique) id initially allocated for this source for testing
++  // purposes. `ResetMap()` refreshes all source IDs.
+   base::Token RegisterSource(Source* source);
+ 
+   size_t quota_used() const { return map_ ? map_->quota_used() : 0; }
+@@ -181,6 +182,13 @@
+   // Synchronously fetches the areas data if it hasn't been fetched already.
+   void EnsureLoaded();
+ 
++  // Clears all cached map entries by resetting `map_`,
++  // `pending_mutations_by_source_` and `pending_mutations_by_key_`. Also
++  // rotates source ID tokens in `areas_` so late `StorageAreaObserver`
++  // notifications for cleared mutations cannot match newly queued local
++  // mutations.
++  void ResetMap();
++
+   bool IsSessionStorage() const;
+   FormatOption GetKeyFormat() const;
+   FormatOption GetValueFormat() const;
 diff --git a/third_party/blink/renderer/platform/graphics/box_reflection.cc b/third_party/blink/renderer/platform/graphics/box_reflection.cc
 index cd366a7..6b272ef0 100644
 --- a/third_party/blink/renderer/platform/graphics/box_reflection.cc
@@ -4150,10 +4332,26 @@ index 68e30c16..2f9c731 100644
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 78e3643..5d3b43a 100644
+index 78e3643..30cf774f 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5469,6 +5469,11 @@
+@@ -5075,6 +5075,15 @@
+       status: "test"
+     },
+     {
++      // Killswitch M161 for https://crbug.com/593057701. Omits synchronous
++      // blur/change events on element removal while script is forbidden and
++      // forbids event dispatch while updating SVG <use> shadow trees.
++      // Removable once `ScriptForbiddenScope` blocks all script execution or
++      // `OmitBlurEventOnElementRemoval` ships.
++      name: "OmitBlurEventWhenScriptForbidden",
++      status: "stable",
++    },
++    {
+       // iframes send pagehide/unload/visibilitychange when removed.
+       // This not spec-compliant, but might have web-compat consequences.
+       // This flag omits firing those events on element removal when the
+@@ -5469,6 +5478,11 @@
        status: "stable",
      },
      {
@@ -4165,7 +4363,7 @@ index 78e3643..5d3b43a 100644
        name: "PositionOutsideTabSpanCheckSiblingNode",
        status: "stable",
      },
-@@ -5950,6 +5955,13 @@
+@@ -5950,6 +5964,13 @@
        status: "stable",
      },
      {
