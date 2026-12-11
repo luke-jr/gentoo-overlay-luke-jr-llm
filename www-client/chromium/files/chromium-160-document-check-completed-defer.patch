@@ -1,0 +1,64 @@
+Carried fix for restricted crbug 591409498 "Defer
+Document::CheckCompletedInternal() when script is forbidden": called while
+script was forbidden or during style recalc or layout (e.g. a font load
+started in PerformLayout() and cancelled synchronously by a URLLoaderThrottle
+in a NoStatePrefetch document), CheckCompletedInternal() could enter
+DispatchLoadEventAndFinalize(), run load events or a nested style and layout
+update of an ancestor document, and so let author script mutate DOM and
+layout state while another frame was in PerformLayout() (renderer). Completion
+is now deferred with CheckLoadEventSoon() in those states (behind a runtime
+feature, on by default).
+
+From main fae17f7a71fe04c59317b6ebf9808733e60cac79 (refs/heads/main@{#1764051},
+after 160's branch point), merged to 159 as 0add0a0a31c3
+(refs/branch-heads/8154@{#2972}); 160's cherry-pick (Gerrit change 8958028) is
+pending: this is its change, without its tests; applies to 160's files at
+8195@{#1211} cleanly. Drop this patch once 160's branch has the fix.
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index ff31205..16e58652 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -365,6 +365,7 @@
+ #include "third_party/blink/renderer/core/scroll/scrollbar_theme.h"
+ #include "third_party/blink/renderer/core/scroll/snap_event.h"
+ #include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
++#include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
+ #include "third_party/blink/renderer/core/svg/svg_document_extensions.h"
+ #include "third_party/blink/renderer/core/svg/svg_foreign_object_element.h"
+ #include "third_party/blink/renderer/core/svg/svg_script_element.h"
+@@ -4535,6 +4536,17 @@
+   if (!ShouldComplete())
+     return false;
+ 
++  // Defer completion when script is forbidden (except for isolated SVG images,
++  // which disable script execution and expect synchronous data: URL loads
++  // during style recalc) or during style recalc / layout.
++  if (RuntimeEnabledFeatures::DeferCheckCompletedWhenScriptForbiddenEnabled() &&
++      ((ScriptForbiddenScope::IsScriptForbidden() &&
++        !SVGImage::IsInSVGImage(this)) ||
++       InStyleRecalc() || (View() && View()->IsInPerformLayout()))) {
++    CheckLoadEventSoon();
++    return false;
++  }
++
+   if (GetFrame() && !UnloadStarted()) {
+     GetFrame()->Client()->RunScriptsAtDocumentIdle();
+ 
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 30cf774f..276e207 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -2595,6 +2595,12 @@
+       status: "experimental",
+     },
+     {
++      // Killswitch for deferring Document::CheckCompletedInternal() when script
++      // is forbidden or during style/layout. See https://crbug.com/591409498.
++      name: "DeferCheckCompletedWhenScriptForbidden",
++      status: "stable",
++    },
++    {
+       name: "DeferLineBoxHitTestToBackground",
+       status: "stable",
+     },
