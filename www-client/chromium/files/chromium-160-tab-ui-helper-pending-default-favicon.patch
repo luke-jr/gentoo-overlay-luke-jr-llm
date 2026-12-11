@@ -1,0 +1,79 @@
+Carried fix for restricted crbug 594773771 "[TabUIHelper] Fall back to default
+favicon for pending navigation state": TabUIHelper::SetPendingNavigationState()
+set an empty favicon and notified the UI before FaviconService answered, so
+without a cached favicon, GetFavicon() kept returning an empty image (tabs
+restored from saved tab groups had no favicon at all). GetFavicon() now falls
+back to the default globe favicon while the pending state's favicon is empty.
+
+From main e44ed077169318614b3cc49ef508d42a42d21c0c (refs/heads/main@{#1766536},
+after 160's branch point), merged to 159 as 962c7a167b5c
+(refs/branch-heads/8154@{#2969}); 160 has no cherry-pick of it. Without its
+browser test; applies to 160's files at 8195@{#1200} cleanly. Drop this patch
+once 160's branch has the fix.
+
+diff --git a/chrome/browser/ui/tab_ui_helper.cc b/chrome/browser/ui/tab_ui_helper.cc
+index 8ade9d8..8f057772 100644
+--- a/chrome/browser/ui/tab_ui_helper.cc
++++ b/chrome/browser/ui/tab_ui_helper.cc
+@@ -215,7 +215,9 @@
+ 
+ ui::ImageModel TabUIHelper::GetFavicon() {
+   if (pending_navigation_state_.has_value()) {
+-    return pending_navigation_state_->favicon;
++    return pending_navigation_state_->favicon.IsEmpty()
++               ? GetDefaultFavicon()
++               : pending_navigation_state_->favicon;
+   }
+ 
+   web_app::WebAppBrowserController* const web_app_browser_controller =
+@@ -243,16 +245,7 @@
+   const favicon::FaviconDriver* const favicon_driver =
+       favicon::ContentFaviconDriver::FromWebContents(web_contents());
+   if (!favicon_driver || !favicon_driver->FaviconIsValid()) {
+-    // Cache the model so repeated calls return an equal ImageModel; TabData
+-    // compares favicons by value, and a fresh BindRepeating each call would
+-    // never compare equal. The bound resolver still re-runs at raster time, so
+-    // the variant continues to track the tab's and window's active state.
+-    if (default_favicon_model_.IsEmpty()) {
+-      default_favicon_model_ =
+-          favicon::GetDefaultFaviconModel(base::BindRepeating(
+-              &GetDefaultFaviconBackgroundColorId, tab().GetWeakPtr()));
+-    }
+-    return default_favicon_model_;
++    return GetDefaultFavicon();
+   }
+ 
+   return ui::ImageModel::FromImage(
+@@ -484,6 +477,19 @@
+   return tabs::TabNetworkStateForWebContents(tab().GetContents());
+ }
+ 
++ui::ImageModel TabUIHelper::GetDefaultFavicon() {
++  // Cache the model so repeated calls return an equal ImageModel; TabData
++  // compares favicons by value, and a fresh BindRepeating each call would
++  // never compare equal. The bound resolver still re-runs at raster time, so
++  // the variant continues to track the tab's and window's active state.
++  if (default_favicon_model_.IsEmpty()) {
++    default_favicon_model_ =
++        favicon::GetDefaultFaviconModel(base::BindRepeating(
++            &GetDefaultFaviconBackgroundColorId, tab().GetWeakPtr()));
++  }
++  return default_favicon_model_;
++}
++
+ void TabUIHelper::OnGetPendingNavigationFaviconImageResult(
+     const favicon_base::FaviconImageResult& result) {
+   if (!pending_navigation_state_.has_value() || result.image.IsEmpty()) {
+diff --git a/chrome/browser/ui/tab_ui_helper.h b/chrome/browser/ui/tab_ui_helper.h
+index af632c4..c7288cc4 100644
+--- a/chrome/browser/ui/tab_ui_helper.h
++++ b/chrome/browser/ui/tab_ui_helper.h
+@@ -151,6 +151,8 @@
+     std::unique_ptr<base::CancelableTaskTracker> favicon_tracker;
+   };
+ 
++  ui::ImageModel GetDefaultFavicon();
++
+   void OnGetPendingNavigationFaviconImageResult(
+       const favicon_base::FaviconImageResult& result);
+ 
