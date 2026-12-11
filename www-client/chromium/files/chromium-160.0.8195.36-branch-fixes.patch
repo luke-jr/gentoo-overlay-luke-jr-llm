@@ -1,10 +1,10 @@
 Chromium 160.0.8195.36 + the later changes of its release branch, up to
-dfb8214017088612ff67ffe57479c2ebe2eac083 (refs/branch-heads/8195@{#1217}), for the
+840eecebfbb056d91b51b85c91e80b9f13b1afea (refs/branch-heads/8195@{#1222}), for the
 160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
-8195@{#1216}.
+8195@{#1222}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..dfb821401708 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..840eecebfbb0 and the
 dependencies whose DEPS revision changed: Dawn 81d24661c3a8..d195fcfa0b52 (under
 third_party/dawn/), third_party/pdfium d58b0bd23f85..2fa2c9379bbb (under
 third_party/pdfium/), V8 f5349d9e6131..32da251c3c5a (under v8/), as served by Gitiles, with
@@ -92,6 +92,7 @@ Commits contributing to it (oldest first):
   a232f4edacc6 [M160] [WebUI Omnibox] Rerun autocomplete when typed input is cleared (8195@{#1209})
   0dbfcf467166 [M160] [ContextualTasks] Expose side panel viewport size (8195@{#1211})
   f3d2137f63a7 [M160] Defer Document::CheckCompletedInternal() when script is forbidden (8195@{#1216})
+  840eecebfbb0 [M160] Omit service worker metadata when read size mismatches expected length (8195@{#1222})
 Dependency commits of those rolls that touch kept files:
   fbfa0ddcaf80 [M160] [glsl] Add option to limit serialized member key length (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer.cc, src/tint/lang/glsl/writer/writer_fuzz.cc)
   e3e118940329 [M160] [spirv] Add workaround to fork structs containing matrices (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.cc, src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
@@ -116,7 +117,7 @@ Dependency commits of those rolls that touch kept files:
   32da251c3c5a Version 16.0.141.21 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
-version at dfb821401708 (or Dawn's d195fcfa0b52) (or third_party/pdfium's 2fa2c9379bbb) (or
+version at 840eecebfbb0 (or Dawn's d195fcfa0b52) (or third_party/pdfium's 2fa2c9379bbb) (or
 V8's 32da251c3c5a).
 
 Apply with git apply.
@@ -2210,6 +2211,164 @@ index 1d66869..0f9da61 100644
      request->second.first->set_request_finished_callback(base::BindOnce(
          &PermissionContextBase::CleanUpRequestEmbeddedPermissionElement,
          weak_factory_.GetWeakPtr(), web_contents, request_data.id,
+diff --git a/components/services/storage/service_worker/service_worker_resource_ops.cc b/components/services/storage/service_worker/service_worker_resource_ops.cc
+index ed7c46c..afdc413c 100644
+--- a/components/services/storage/service_worker/service_worker_resource_ops.cc
++++ b/components/services/storage/service_worker/service_worker_resource_ops.cc
+@@ -6,7 +6,7 @@
+ 
+ #include "base/containers/span.h"
+ #include "base/metrics/histogram_functions.h"
+-#include "base/numerics/checked_math.h"
++#include "base/numerics/safe_conversions.h"
+ #include "base/pickle.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/string_view_util.h"
+@@ -445,7 +445,6 @@
+ #endif
+   DCHECK(!read_response_head_callback_) << __func__ << " already called";
+   DCHECK(!response_head_) << " another ReadResponseHead() in progress";
+-  DCHECK(!metadata_buffer_);
+   DCHECK(!data_reader_);
+ 
+   read_response_head_callback_ = std::move(callback);
+@@ -463,7 +462,6 @@
+ #endif
+   DCHECK(!read_response_head_callback_) << "ReadResponseHead() being operating";
+   DCHECK(!response_head_);
+-  DCHECK(!metadata_buffer_);
+   DCHECK(!data_reader_);
+ 
+   MojoCreateDataPipeOptions options;
+@@ -553,25 +551,27 @@
+   int64_t metadata_size =
+       entry_opener_.entry()->GetSize(kResponseMetadataIndex);
+   DCHECK_GE(metadata_size, 0);
+-  if (metadata_size <= 0) {
++  if (metadata_size <= 0 ||
++      !base::IsValueInRangeForNumericType<int>(metadata_size)) {
+     CompleteReadResponseHead(status);
+     return;
+   }
+ 
+   // Read metadata.
+-  metadata_buffer_ = base::MakeRefCounted<BigIOBuffer>(
++  auto metadata_buffer = base::MakeRefCounted<BigIOBuffer>(
+       mojo_base::BigBuffer(base::checked_cast<size_t>(metadata_size)));
+   int rv = entry_opener_.entry()->Read(
+-      kResponseMetadataIndex, /*offset=*/0, metadata_buffer_.get(),
+-      metadata_size,
++      kResponseMetadataIndex, /*offset=*/0, metadata_buffer.get(),
++      metadata_buffer->size(),
+       base::BindOnce(&ServiceWorkerResourceReaderImpl::DidReadMetadata,
+-                     weak_factory_.GetWeakPtr(), metadata_buffer_));
++                     weak_factory_.GetWeakPtr(), status, metadata_buffer));
+   if (rv != net::ERR_IO_PENDING) {
+-    DidReadMetadata(metadata_buffer_, rv);
++    DidReadMetadata(status, std::move(metadata_buffer), rv);
+   }
+ }
+ 
+ void ServiceWorkerResourceReaderImpl::DidReadMetadata(
++    int response_info_status,
+     scoped_refptr<BigIOBuffer> metadata_buffer,
+     int status) {
+ #if DCHECK_IS_ON()
+@@ -579,37 +579,37 @@
+   state_ = State::kMetadataRead;
+ #endif
+   DCHECK(read_response_head_callback_);
+-  DCHECK(metadata_buffer_);
++  DCHECK(metadata_buffer);
+ 
+   if (status < 0) {
+     FailReadResponseHead(status);
+     return;
+   }
+ 
+-  CompleteReadResponseHead(status);
++  // Omit metadata if the read did not return the expected number of bytes.
++  if (status != metadata_buffer->size()) {
++    CompleteReadResponseHead(response_info_status);
++    return;
++  }
++
++  CompleteReadResponseHead(status, metadata_buffer->TakeBuffer());
+ }
+ 
+ void ServiceWorkerResourceReaderImpl::FailReadResponseHead(int status) {
+   DCHECK_NE(net::OK, status);
+   response_head_ = nullptr;
+-  metadata_buffer_ = nullptr;
+   CompleteReadResponseHead(status);
+ }
+ 
+-void ServiceWorkerResourceReaderImpl::CompleteReadResponseHead(int status) {
++void ServiceWorkerResourceReaderImpl::CompleteReadResponseHead(
++    int status,
++    std::optional<mojo_base::BigBuffer> metadata) {
+ #if DCHECK_IS_ON()
+   DCHECK_NE(state_, State::kIdle);
+   state_ = State::kIdle;
+ #endif
+   DCHECK(read_response_head_callback_);
+ 
+-  std::optional<mojo_base::BigBuffer> metadata =
+-      metadata_buffer_
+-          ? std::optional<mojo_base::BigBuffer>(metadata_buffer_->TakeBuffer())
+-          : std::nullopt;
+-
+-  metadata_buffer_ = nullptr;
+-
+   std::move(read_response_head_callback_)
+       .Run(status, std::move(response_head_), std::move(metadata));
+ }
+diff --git a/components/services/storage/service_worker/service_worker_resource_ops.h b/components/services/storage/service_worker/service_worker_resource_ops.h
+index 4ecc884..0a73658 100644
+--- a/components/services/storage/service_worker/service_worker_resource_ops.h
++++ b/components/services/storage/service_worker/service_worker_resource_ops.h
+@@ -6,6 +6,7 @@
+ #define COMPONENTS_SERVICES_STORAGE_SERVICE_WORKER_SERVICE_WORKER_RESOURCE_OPS_H_
+ 
+ #include <memory>
++#include <optional>
+ 
+ #include "base/containers/span.h"
+ #include "base/memory/weak_ptr.h"
+@@ -14,6 +15,7 @@
+ #include "components/services/storage/public/mojom/service_worker_storage_control.mojom.h"
+ #include "components/services/storage/service_worker/service_worker_disk_cache.h"
+ #include "crypto/hash.h"
++#include "mojo/public/cpp/base/big_buffer.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "net/base/hash_value.h"
+ 
+@@ -159,10 +161,14 @@
+   // Called while executing ReadResponseHead() in the order they are declared.
+   void ContinueReadResponseHead();
+   void DidReadHttpResponseInfo(scoped_refptr<net::IOBuffer> buffer, int status);
+-  void DidReadMetadata(scoped_refptr<BigIOBuffer> metadata_buffer, int status);
++  void DidReadMetadata(int response_info_status,
++                       scoped_refptr<BigIOBuffer> metadata_buffer,
++                       int status);
+   // Complete the operation started by ReadResponseHead().
+   void FailReadResponseHead(int status);
+-  void CompleteReadResponseHead(int status);
++  void CompleteReadResponseHead(
++      int status,
++      std::optional<mojo_base::BigBuffer> metadata = std::nullopt);
+ 
+   // Completes ReadData(). Called when `data_reader_` finished reading response
+   // data.
+@@ -170,8 +176,6 @@
+ 
+   DiskEntryOpener entry_opener_;
+ 
+-  // Used to read metadata from disk cache.
+-  scoped_refptr<BigIOBuffer> metadata_buffer_;
+   // Holds the return value of ReadResponseHead(). Stored as a member field
+   // to handle //net-style maybe-async methods.
+   network::mojom::URLResponseHeadPtr response_head_;
 diff --git a/components/signin/public/base/signin_switches.cc b/components/signin/public/base/signin_switches.cc
 index 28ba1f1..3b3e943d 100644
 --- a/components/signin/public/base/signin_switches.cc
