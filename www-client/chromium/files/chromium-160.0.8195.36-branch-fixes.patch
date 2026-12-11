@@ -1,10 +1,10 @@
 Chromium 160.0.8195.36 + the later changes of its release branch, up to
-12da22aad336f8c0742da91fe43f7119d4f12129 (refs/branch-heads/8195@{#1213}), for the
+dfb8214017088612ff67ffe57479c2ebe2eac083 (refs/branch-heads/8195@{#1217}), for the
 160.0.8195.36 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.36.patch). The newest change it carries is
-8195@{#1211}.
+8195@{#1216}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..12da22aad336 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.36..dfb821401708 and the
 dependencies whose DEPS revision changed: Dawn 81d24661c3a8..d195fcfa0b52 (under
 third_party/dawn/), third_party/pdfium d58b0bd23f85..2fa2c9379bbb (under
 third_party/pdfium/), V8 f5349d9e6131..32da251c3c5a (under v8/), as served by Gitiles, with
@@ -91,6 +91,7 @@ Commits contributing to it (oldest first):
   237e7aaa664b [M160] [omnibox] Use top-level activation for deferred WebUI context menu (8195@{#1208})
   a232f4edacc6 [M160] [WebUI Omnibox] Rerun autocomplete when typed input is cleared (8195@{#1209})
   0dbfcf467166 [M160] [ContextualTasks] Expose side panel viewport size (8195@{#1211})
+  f3d2137f63a7 [M160] Defer Document::CheckCompletedInternal() when script is forbidden (8195@{#1216})
 Dependency commits of those rolls that touch kept files:
   fbfa0ddcaf80 [M160] [glsl] Add option to limit serialized member key length (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/opengl/PhysicalDeviceGL.cpp, src/dawn/native/opengl/ShaderModuleGL.cpp, src/tint/lang/glsl/writer/common/options.h, src/tint/lang/glsl/writer/writer.cc, src/tint/lang/glsl/writer/writer_fuzz.cc)
   e3e118940329 [M160] [spirv] Add workaround to fork structs containing matrices (Dawn: src/dawn/native/Toggles.cpp, src/dawn/native/Toggles.h, src/dawn/native/vulkan/PhysicalDeviceVk.cpp, src/dawn/native/vulkan/ShaderModuleVk.cpp, src/tint/lang/spirv/writer/common/options.h, src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.cc, src/tint/lang/spirv/writer/raise/fork_explicit_layout_types.h, src/tint/lang/spirv/writer/raise/raise.cc, src/tint/lang/spirv/writer/writer_fuzz.cc)
@@ -115,7 +116,7 @@ Dependency commits of those rolls that touch kept files:
   32da251c3c5a Version 16.0.141.21 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.36 tree; every patched file is byte-identical to its
-version at 12da22aad336 (or Dawn's d195fcfa0b52) (or third_party/pdfium's 2fa2c9379bbb) (or
+version at dfb821401708 (or Dawn's d195fcfa0b52) (or third_party/pdfium's 2fa2c9379bbb) (or
 V8's 32da251c3c5a).
 
 Apply with git apply.
@@ -4656,10 +4657,18 @@ index 3d01bef..4a8fb47 100644
    // blink::BlobDataHandle). Since Blob construction is generally a synchronous
    // process even in window environments, this IPC is expected to be called
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
-index 0b14d4f..ff31205 100644
+index 0b14d4f..16e58652 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
-@@ -3325,6 +3325,15 @@
+@@ -365,6 +365,7 @@
+ #include "third_party/blink/renderer/core/scroll/scrollbar_theme.h"
+ #include "third_party/blink/renderer/core/scroll/snap_event.h"
+ #include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
++#include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
+ #include "third_party/blink/renderer/core/svg/svg_document_extensions.h"
+ #include "third_party/blink/renderer/core/svg/svg_foreign_object_element.h"
+ #include "third_party/blink/renderer/core/svg/svg_script_element.h"
+@@ -3325,6 +3326,15 @@
  
  void Document::UpdateUseShadowTreesIfNeeded() {
    ScriptForbiddenScope forbid_script;
@@ -4675,7 +4684,25 @@ index 0b14d4f..ff31205 100644
  
    // Breadth-first search since nested use elements add to the queue.
    while (!use_elements_needing_update_.empty()) {
-@@ -5900,10 +5909,16 @@
+@@ -4526,6 +4536,17 @@
+   if (!ShouldComplete())
+     return false;
+ 
++  // Defer completion when script is forbidden (except for isolated SVG images,
++  // which disable script execution and expect synchronous data: URL loads
++  // during style recalc) or during style recalc / layout.
++  if (RuntimeEnabledFeatures::DeferCheckCompletedWhenScriptForbiddenEnabled() &&
++      ((ScriptForbiddenScope::IsScriptForbidden() &&
++        !SVGImage::IsInSVGImage(this)) ||
++       InStyleRecalc() || (View() && View()->IsInPerformLayout()))) {
++    CheckLoadEventSoon();
++    return false;
++  }
++
+   if (GetFrame() && !UnloadStarted()) {
+     GetFrame()->Client()->RunScriptsAtDocumentIdle();
+ 
+@@ -5900,10 +5921,16 @@
        // computed before clearing the focused element.
        const bool set_pending_focus_reset =
            RuntimeEnabledFeatures::FocusResetEventEnabled() && hasFocus();
@@ -6639,10 +6666,23 @@ index 891f6b5..d37e2118 100644
      // ImageBitmap that is being transferred to a worker.
      cached_snapshot_.reset();
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 78e3643..30cf774f 100644
+index 78e3643..276e207 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5075,6 +5075,15 @@
+@@ -2595,6 +2595,12 @@
+       status: "experimental",
+     },
+     {
++      // Killswitch for deferring Document::CheckCompletedInternal() when script
++      // is forbidden or during style/layout. See https://crbug.com/591409498.
++      name: "DeferCheckCompletedWhenScriptForbidden",
++      status: "stable",
++    },
++    {
+       name: "DeferLineBoxHitTestToBackground",
+       status: "stable",
+     },
+@@ -5075,6 +5081,15 @@
        status: "test"
      },
      {
@@ -6658,7 +6698,7 @@ index 78e3643..30cf774f 100644
        // iframes send pagehide/unload/visibilitychange when removed.
        // This not spec-compliant, but might have web-compat consequences.
        // This flag omits firing those events on element removal when the
-@@ -5469,6 +5478,11 @@
+@@ -5469,6 +5484,11 @@
        status: "stable",
      },
      {
@@ -6670,7 +6710,7 @@ index 78e3643..30cf774f 100644
        name: "PositionOutsideTabSpanCheckSiblingNode",
        status: "stable",
      },
-@@ -5950,6 +5964,13 @@
+@@ -5950,6 +5970,13 @@
        status: "stable",
      },
      {
