@@ -64,6 +64,7 @@ PATCHES=(
 	"${FILESDIR}"/${PN}-1.1.45-llm-09-chromium-0012-Traverse-xslt-data-structures-better-when-normalizin.patch
 	"${FILESDIR}"/${PN}-1.1.45-llm-10-chromium-0013-Convert-CDATA-nodes-to-text-on-implicit-HTML-output.patch
 	"${FILESDIR}"/${PN}-1.1.45-llm-11-chromium-0014-Avoid-mutating-template-content-across-includes.patch
+	"${FILESDIR}"/${PN}-1.1.45-llm-12-chromium-0015-Fix-pattern-extra-slot-allocation-and-error-handling.patch
 )
 
 src_prepare() {
