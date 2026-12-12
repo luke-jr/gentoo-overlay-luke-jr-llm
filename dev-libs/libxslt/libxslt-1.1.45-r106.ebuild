@@ -63,6 +63,7 @@ PATCHES=(
 	"${FILESDIR}"/${PN}-1.1.45-llm-08-chromium-0011-Check-allocation-failure-in-xsltAddTextString.patch
 	"${FILESDIR}"/${PN}-1.1.45-llm-09-chromium-0012-Traverse-xslt-data-structures-better-when-normalizin.patch
 	"${FILESDIR}"/${PN}-1.1.45-llm-10-chromium-0013-Convert-CDATA-nodes-to-text-on-implicit-HTML-output.patch
+	"${FILESDIR}"/${PN}-1.1.45-llm-11-chromium-0014-Avoid-mutating-template-content-across-includes.patch
 )
 
 src_prepare() {
