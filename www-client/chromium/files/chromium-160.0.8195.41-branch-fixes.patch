@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-aa62a2f2c83755b542854fb59f56248746b9475e (refs/branch-heads/8195@{#1569}), for the
+6bb591f3057c5c2096b795ae5bd882e5697905ee (refs/branch-heads/8195@{#1573}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1569}.
+8195@{#1570}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..aa62a2f2c837 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..6bb591f3057c and the
 dependencies whose DEPS revision changed: ANGLE 13067911ee6f..a5be525baf04 (under
 third_party/angle/), Dawn d195fcfa0b52..9cab66dc6244 (under third_party/dawn/), Skia
 02ef1ed07282..d1e1378ac330 (under third_party/skia/), V8 32da251c3c5a..9f2142d6a7e2 (under
@@ -41,6 +41,7 @@ Commits contributing to it (oldest first):
   43463a19caa0 [M160] [Commerce] Guard OnGetOnDemandProductInfo against re-entrant modification (8195@{#1567})
   27286e17a677 [M160] [iOS][Gemini] Add core contextual cue shown and interaction metrics (8195@{#1568})
   aa62a2f2c837 [M160] [Actor] Block file choosers opened while the actor controls a tab (8195@{#1569})
+  72c3da11c04d [M160] XR: Make more GL entry points opaque FB aware (8195@{#1570})
 Dependency commits of those rolls that touch kept files:
   82f1601b42a5 [M160] Metal: Cap MTLBuffer allocations to 2 GiB (ANGLE: src/libANGLE/renderer/metal/mtl_common.h)
   a5be525baf04 [M160] Vulkan: Deduce RGBX8/BGRX8 in VkImageImageSiblingVk for GL_RGB imports (ANGLE: scripts/code_generation_hashes/ANGLE_load_functions_table.json, scripts/code_generation_hashes/GL_format_map.json, src/libANGLE/es3_format_type_combinations.json, src/libANGLE/format_map_autogen.cpp, src/libANGLE/formatutils.cpp, src/libANGLE/renderer/load_functions_data.json, src/libANGLE/renderer/load_functions_table_autogen.cpp, src/libANGLE/renderer/vulkan/VkImageImageSiblingVk.cpp, src/libANGLE/validationES2.cpp)
@@ -59,7 +60,7 @@ Dependency commits of those rolls that touch kept files:
   9f2142d6a7e2 Version 16.0.141.25 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at aa62a2f2c837 (or ANGLE's a5be525baf04) (or Dawn's 9cab66dc6244) (or Skia's
+version at 6bb591f3057c (or ANGLE's a5be525baf04) (or Dawn's 9cab66dc6244) (or Skia's
 d1e1378ac330) (or V8's 9f2142d6a7e2).
 
 Apply with git apply.
@@ -2983,6 +2984,287 @@ index 561452c..53ced215 100644
  
    webrtc::Environment webrtc_environment_;
  
+diff --git a/third_party/blink/renderer/modules/webgl/ovr_multiview_2.cc b/third_party/blink/renderer/modules/webgl/ovr_multiview_2.cc
+index 2633c7b..235772a 100644
+--- a/third_party/blink/renderer/modules/webgl/ovr_multiview_2.cc
++++ b/third_party/blink/renderer/modules/webgl/ovr_multiview_2.cc
+@@ -80,6 +80,13 @@
+                                         "no framebuffer bound");
+     return;
+   }
++  // Don't allow modifications to opaque framebuffer attachments.
++  if (framebuffer_binding->Opaque()) {
++    scoped.Context()->SynthesizeGLError(GL_INVALID_OPERATION,
++                                        "framebufferTextureMultiviewOVR",
++                                        "opaque framebuffer bound");
++    return;
++  }
+ 
+   framebuffer_binding->SetAttachmentForBoundFramebuffer(
+       target, attachment, textarget, texture, level, base_view_index,
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index 9eb36fe2..e1a2649 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -467,6 +467,12 @@
+     return;
+   MaybeEndPixelLocalStorageImplicit();
+ 
++  if (!ValidateFramebufferStatus("blitFramebuffer", framebuffer_binding_) ||
++      !ValidateFramebufferStatus("blitFramebuffer",
++                                 read_framebuffer_binding_)) {
++    return;
++  }
++
+   if (base::FeatureList::IsEnabled(features::kWebGLDiscardBackBuffer)) {
+     // If the canvas has been created with preserveDrawingBuffer set to false,
+     // then it should be cleared. See the comment in
+@@ -699,6 +705,8 @@
+           return false;
+       }
+     }
++  } else {
++    return ValidateFramebufferStatus(function_name, framebuffer_binding);
+   }
+   return true;
+ }
+@@ -896,11 +904,8 @@
+     return;
+   }
+ 
+-  const char* reason = "framebuffer incomplete";
+   WebGLFramebuffer* framebuffer = GetReadFramebufferBinding();
+-  if (framebuffer && framebuffer->CheckDepthStencilStatus(&reason) !=
+-                         GL_FRAMEBUFFER_COMPLETE) {
+-    SynthesizeGLError(GL_INVALID_FRAMEBUFFER_OPERATION, "readPixels", reason);
++  if (!ValidateFramebufferStatus("readPixels", framebuffer)) {
+     return;
+   }
+ 
+@@ -3413,7 +3418,7 @@
+       SynthesizeGLError(GL_INVALID_ENUM, function_name, "invalid buffer");
+       return false;
+   }
+-  return true;
++  return ValidateFramebufferStatus(function_name, framebuffer_binding_);
+ }
+ 
+ void WebGL2RenderingContextBase::GetCurrentUnpackState(TexImageParams& params) {
+@@ -3513,6 +3518,10 @@
+   if (isContextLost())
+     return;
+ 
++  if (!ValidateFramebufferStatus("clearBufferfi", framebuffer_binding_)) {
++    return;
++  }
++
+   // Flush any pending implicit clears. This cannot be done after the
+   // user-requested clearBuffer call because of scissor test side effects.
+   ClearIfComposited(kClearCallerDrawOrClear);
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_framebuffer.cc b/third_party/blink/renderer/modules/webgl/webgl_framebuffer.cc
+index f4470b2..80e7069 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_framebuffer.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_framebuffer.cc
+@@ -384,7 +384,7 @@
+     CommitWebGL1DepthStencilIfConsistent(target);
+ }
+ 
+-GLenum WebGLFramebuffer::CheckDepthStencilStatus(const char** reason) const {
++GLenum WebGLFramebuffer::CheckStatus(const char** reason) const {
+   // This function is called any time framebuffer completeness is checked, which
+   // makes it the most convenient place to add this check.
+   if (opaque_) {
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_framebuffer.h b/third_party/blink/renderer/modules/webgl/webgl_framebuffer.h
+index c72e77d..2327086 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_framebuffer.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_framebuffer.h
+@@ -88,11 +88,14 @@
+   void RemoveAttachmentFromBoundFramebuffer(GLenum target, WebGLObject*);
+   WebGLObject* GetAttachmentObject(GLenum) const;
+ 
+-  // WebGL 1 specific:
++  // Checks to ensure that the framebuffer is complete and usable.
++  // For WebGL 1 checks:
+   //   1) can't allow depth_stencil for depth/stencil attachments, and vice
+   //      versa.
+   //   2) no conflicting DEPTH/STENCIL/DEPTH_STENCIL attachments.
+-  GLenum CheckDepthStencilStatus(const char** reason) const;
++  // For Opaque framebuffers produced by WebXR, checks that the framebuffer is
++  // being used in an valid XRFrame (indicated by opaque completeness).
++  GLenum CheckStatus(const char** reason) const;
+ 
+   bool HasEverBeenBound() const { return Object() && has_ever_been_bound_; }
+ 
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 2e4f7f70..77543ff 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -3023,7 +3023,7 @@
+   WebGLFramebuffer* framebuffer_binding = GetFramebufferBinding(target);
+   if (framebuffer_binding) {
+     const char* reason = "framebuffer incomplete";
+-    GLenum status = framebuffer_binding->CheckDepthStencilStatus(&reason);
++    GLenum status = framebuffer_binding->CheckStatus(&reason);
+     if (status != GL_FRAMEBUFFER_COMPLETE) {
+       EmitGLWarning("checkFramebufferStatus", reason);
+       return status;
+@@ -3040,10 +3040,7 @@
+     SynthesizeGLError(GL_INVALID_VALUE, "clear", "invalid mask");
+     return;
+   }
+-  const char* reason = "framebuffer incomplete";
+-  if (framebuffer_binding_ && framebuffer_binding_->CheckDepthStencilStatus(
+-                                  &reason) != GL_FRAMEBUFFER_COMPLETE) {
+-    SynthesizeGLError(GL_INVALID_FRAMEBUFFER_OPERATION, "clear", reason);
++  if (!ValidateFramebufferStatus("clear", framebuffer_binding_)) {
+     return;
+   }
+ 
+@@ -5280,20 +5277,14 @@
+     WebGLFramebuffer*& read_framebuffer_binding) {
+   read_framebuffer_binding = GetReadFramebufferBinding();
+   if (read_framebuffer_binding) {
+-    const char* reason = "framebuffer incomplete";
+-    if (read_framebuffer_binding->CheckDepthStencilStatus(&reason) !=
+-        GL_FRAMEBUFFER_COMPLETE) {
+-      SynthesizeGLError(GL_INVALID_FRAMEBUFFER_OPERATION, function_name,
+-                        reason);
+-      return false;
+-    }
+-  } else {
+-    if (read_buffer_of_default_framebuffer_ == GL_NONE) {
+-      DCHECK(IsWebGL2());
+-      SynthesizeGLError(GL_INVALID_OPERATION, function_name,
+-                        "no image to read from");
+-      return false;
+-    }
++    return ValidateFramebufferStatus(function_name, read_framebuffer_binding);
++  }
++
++  if (read_buffer_of_default_framebuffer_ == GL_NONE) {
++    DCHECK(IsWebGL2());
++    SynthesizeGLError(GL_INVALID_OPERATION, function_name,
++                      "no image to read from");
++    return false;
+   }
+   return true;
+ }
+@@ -5455,11 +5446,8 @@
+                       "destination offset out of range");
+     return;
+   }
+-  const char* reason = "framebuffer incomplete";
+   WebGLFramebuffer* framebuffer = GetReadFramebufferBinding();
+-  if (framebuffer && framebuffer->CheckDepthStencilStatus(&reason) !=
+-                         GL_FRAMEBUFFER_COMPLETE) {
+-    SynthesizeGLError(GL_INVALID_FRAMEBUFFER_OPERATION, "readPixels", reason);
++  if (!ValidateFramebufferStatus("readPixels", framebuffer)) {
+     return;
+   }
+   base::CheckedNumeric<GLuint> buffer_size =
+@@ -9121,13 +9109,6 @@
+     return false;
+   }
+ 
+-  const char* reason = "framebuffer incomplete";
+-  if (framebuffer_binding_ && framebuffer_binding_->CheckDepthStencilStatus(
+-                                  &reason) != GL_FRAMEBUFFER_COMPLETE) {
+-    SynthesizeGLError(GL_INVALID_FRAMEBUFFER_OPERATION, function_name, reason);
+-    return false;
+-  }
+-
+   return true;
+ }
+ 
+@@ -9150,13 +9131,18 @@
+     return false;
+   }
+ 
++  return true;
++}
++
++bool WebGLRenderingContextBase::ValidateFramebufferStatus(
++    const char* function_name,
++    WebGLFramebuffer* framebuffer_binding) {
+   const char* reason = "framebuffer incomplete";
+-  if (framebuffer_binding_ && framebuffer_binding_->CheckDepthStencilStatus(
+-                                  &reason) != GL_FRAMEBUFFER_COMPLETE) {
++  if (framebuffer_binding &&
++      framebuffer_binding->CheckStatus(&reason) != GL_FRAMEBUFFER_COMPLETE) {
+     SynthesizeGLError(GL_INVALID_FRAMEBUFFER_OPERATION, function_name, reason);
+     return false;
+   }
+-
+   return true;
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+index 755e2e52..8b2344f6 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+@@ -770,6 +770,10 @@
+   void DrawWrapper(const char* func_name,
+                    CanvasPerformanceMonitor::DrawType draw_type,
+                    Func draw_func) {
++    if (!ValidateFramebufferStatus(func_name, framebuffer_binding_)) {
++      return;
++    }
++
+     if (!bound_vertex_array_object_->IsAllEnabledAttribBufferBound()) {
+       SynthesizeGLError(GL_INVALID_OPERATION, func_name,
+                         "no buffer is bound to enabled attribute");
+@@ -1805,6 +1809,11 @@
+                             GLenum type,
+                             int64_t offset);
+ 
++  // Helper function to validate that the passed framebuffer, which may be null,
++  // is complete and, if it's an opaque framebuffer, that it's within a valid
++  // XRFrame. Produces a synthetic INVALID_FRAMEBUFFER_OPERATION on failure.
++  bool ValidateFramebufferStatus(const char* function_name, WebGLFramebuffer*);
++
+   // Helper function to check if the byte length of {data} fits into an integer
+   // of type {T.} If so, the byte length is stored in {data_length}.
+   template <typename T>
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index dca3b9b2..ff3389c 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -156,6 +156,35 @@
+       weak_factory_(this) {}
+ 
+ void XRWebGLDrawingBuffer::BeginDestruction() {
++  if ((back_color_buffer_ || shared_buffer_scoped_access_) && !ContextLost()) {
++    gpu::gles2::GLES2Interface* gl = drawing_buffer_->ContextGL();
++
++    // Detach the color buffer from the framebuffer before ending access to
++    // prevent access to an orphaned attachment.
++    const GLuint target_framebuffer =
++        WantExplicitResolve() ? resolved_framebuffer_ : framebuffer_;
++    if (target_framebuffer && gl->IsFramebuffer(target_framebuffer)) {
++      DrawingBuffer::Client* client = drawing_buffer_->client();
++      ScopedPixelLocalStorageInterrupt scoped_pls_interrupt(client);
++      gl->BindFramebuffer(GL_FRAMEBUFFER, target_framebuffer);
++      gl->FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                               GL_TEXTURE_2D, 0, 0);
++      gl->BindFramebuffer(GL_FRAMEBUFFER, 0);
++      if (client) {
++        client->DrawingBufferClientRestoreFramebufferBinding();
++      }
++    }
++  }
++
++  if (shared_buffer_scoped_access_) {
++    gpu::SyncToken sync_token =
++        gpu::SharedImageTexture::ScopedAccess::EndAccess(
++            std::move(shared_buffer_scoped_access_));
++    buffer_shared_image_->UpdateDestructionSyncToken(sync_token);
++    shared_buffer_texture_.reset();
++    buffer_shared_image_.reset();
++  }
++
+   if (back_color_buffer_) {
+     back_color_buffer_->EndAccess();
+     back_color_buffer_ = nullptr;
 diff --git a/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc b/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc
 index ab727b2..f3c6a10 100644
 --- a/third_party/blink/renderer/platform/p2p/ipc_network_manager.cc
