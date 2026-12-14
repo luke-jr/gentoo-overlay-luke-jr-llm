@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-53017bb3a206b9fa6bc6ef82438d4453043a2064 (refs/branch-heads/8195@{#1600}), for the
+2f3022077fe8c11942087167abedc7e808a2321d (refs/branch-heads/8195@{#1604}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1600}.
+8195@{#1604}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..53017bb3a206 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..2f3022077fe8 and the
 dependencies whose DEPS revision changed: ANGLE 13067911ee6f..05f69c23a93d (under
 third_party/angle/), Dawn d195fcfa0b52..1b57879c0ea1 (under third_party/dawn/), Skia
 02ef1ed07282..2fda9ea557ef (under third_party/skia/), V8 32da251c3c5a..9f2142d6a7e2 (under
@@ -63,6 +63,9 @@ Commits contributing to it (oldest first):
   b688fc02ea2b [M160] [SidePanel] Guard active entry across view removal on tab switch (8195@{#1598})
   1ee678d7bf0e [M160] SafetyHub: Create PasswordStatusCheckService after startup when lazy (8195@{#1599})
   53017bb3a206 [M160] [Autofill] Re-enable the form extraction fallback on inadmissible URLs (8195@{#1600})
+  b51fdbd19cfb [M160] [remoting] Fix WebrtcDataStreamAdapter crash on close before Start() (8195@{#1602})
+  141f70336ac0 [M160] Detect reentry during ResizeObserver updates (8195@{#1603})
+  2f3022077fe8 [M160] HttpCacheTransaction: make sure to doom active entry on partial restart (8195@{#1604})
 Dependency commits of those rolls that touch kept files:
   82f1601b42a5 [M160] Metal: Cap MTLBuffer allocations to 2 GiB (ANGLE: src/libANGLE/renderer/metal/mtl_common.h)
   a5be525baf04 [M160] Vulkan: Deduce RGBX8/BGRX8 in VkImageImageSiblingVk for GL_RGB imports (ANGLE: scripts/code_generation_hashes/ANGLE_load_functions_table.json, scripts/code_generation_hashes/GL_format_map.json, src/libANGLE/es3_format_type_combinations.json, src/libANGLE/format_map_autogen.cpp, src/libANGLE/formatutils.cpp, src/libANGLE/renderer/load_functions_data.json, src/libANGLE/renderer/load_functions_table_autogen.cpp, src/libANGLE/renderer/vulkan/VkImageImageSiblingVk.cpp, src/libANGLE/validationES2.cpp)
@@ -84,7 +87,7 @@ Dependency commits of those rolls that touch kept files:
   9f2142d6a7e2 Version 16.0.141.25 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at 53017bb3a206 (or ANGLE's 05f69c23a93d) (or Dawn's 1b57879c0ea1) (or Skia's
+version at 2f3022077fe8 (or ANGLE's 05f69c23a93d) (or Dawn's 1b57879c0ea1) (or Skia's
 2fda9ea557ef) (or V8's 9f2142d6a7e2).
 
 Apply with git apply.
@@ -2911,6 +2914,77 @@ index 3fd6ed0a..6ec8b05 100644
      "//ios/chrome/browser/intelligence/bwg/model:browser_agent",
      "//ios/chrome/browser/intelligence/bwg/model:gemini_capabilities_manager_factory",
      "//ios/chrome/browser/intelligence/bwg/model:gemini_service_factory",
+diff --git a/net/http/http_cache_transaction.cc b/net/http/http_cache_transaction.cc
+index 1fbe3cca..96195cc4 100644
+--- a/net/http/http_cache_transaction.cc
++++ b/net/http/http_cache_transaction.cc
+@@ -3989,8 +3989,6 @@
+   // The stored data cannot be used. Get rid of it and restart this request.
+   net_log_.AddEvent(NetLogEventType::HTTP_CACHE_RESTART_PARTIAL_REQUEST);
+ 
+-  // WRITE + Doom + STATE_INIT_ENTRY == STATE_CREATE_ENTRY (without an attempt
+-  // to Doom the entry again).
+   ResetPartialState(!range_requested_);
+ 
+   CHECK(!IsUsingURLFromNoVarySearchCache());
+@@ -3998,7 +3996,10 @@
+   // Change mode to WRITE after ResetPartialState as that may have changed the
+   // mode to NONE.
+   mode_ = WRITE;
+-  TransitionToState(STATE_CREATE_ENTRY);
++
++  // ResetPartialState got rid of our entry, but it might not actually be *the*
++  // active entry if something newer is operating on our cache key.
++  TransitionToState(STATE_INIT_ENTRY);
+   return OK;
+ }
+ 
+diff --git a/remoting/protocol/webrtc_data_stream_adapter.cc b/remoting/protocol/webrtc_data_stream_adapter.cc
+index 694bd0b..04a7f8ee 100644
+--- a/remoting/protocol/webrtc_data_stream_adapter.cc
++++ b/remoting/protocol/webrtc_data_stream_adapter.cc
+@@ -65,6 +65,15 @@
+ 
+   event_handler_ = event_handler;
+ 
++  if (state_ == State::CLOSED) {
++    // If the channel closed before Start(), notify the handler so it can clean
++    // up, and skip delivering open or incoming-message events on a closed pipe.
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&WebrtcDataStreamAdapter::InvokeClosedEvent,
++                                  weak_ptr_factory_.GetWeakPtr()));
++    return;
++  }
++
+   if (pending_open_callback_) {
+     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE, std::move(pending_open_callback_));
+@@ -133,18 +142,20 @@
+       break;
+ 
+     case webrtc::DataChannelInterface::kClosing:
++    case webrtc::DataChannelInterface::kClosed:
+       if (state_ != State::CLOSED) {
+         state_ = State::CLOSED;
+         pending_open_callback_.Reset();
+-        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-            FROM_HERE,
+-            base::BindOnce(&WebrtcDataStreamAdapter::InvokeClosedEvent,
+-                           weak_ptr_factory_.GetWeakPtr()));
++        if (event_handler_) {
++          base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++              FROM_HERE,
++              base::BindOnce(&WebrtcDataStreamAdapter::InvokeClosedEvent,
++                             weak_ptr_factory_.GetWeakPtr()));
++        }
+       }
+       break;
+ 
+     case webrtc::DataChannelInterface::kConnecting:
+-    case webrtc::DataChannelInterface::kClosed:
+       break;
+   }
+ }
 diff --git a/storage/browser/blob/mojo_blob_reader.cc b/storage/browser/blob/mojo_blob_reader.cc
 index 499717c..01f5994 100644
 --- a/storage/browser/blob/mojo_blob_reader.cc
@@ -3981,6 +4055,180 @@ index 99b174e..0be971b0 100644
  
    // Get the current target for a snap event of |type| (either
    // "scrollsnapchange" or scrollsnapchanging) along axis |axis|.
+diff --git a/third_party/blink/renderer/core/resize_observer/resize_observer.cc b/third_party/blink/renderer/core/resize_observer/resize_observer.cc
+index c9c40da..0411864 100644
+--- a/third_party/blink/renderer/core/resize_observer/resize_observer.cc
++++ b/third_party/blink/renderer/core/resize_observer/resize_observer.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/resize_observer/resize_observer.h"
+ 
++#include "base/auto_reset.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_resize_observer_callback.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_resize_observer_options.h"
+ #include "third_party/blink/renderer/core/core_probes_inl.h"
+@@ -32,8 +33,7 @@
+                                LocalDOMWindow* window)
+     : ActiveScriptWrappable<ResizeObserver>({}),
+       ExecutionContextClient(window),
+-      callback_(callback),
+-      skipped_observations_(false) {
++      callback_(callback) {
+   DCHECK(callback_);
+   if (window) {
+     controller_ = ResizeObserverController::From(*window);
+@@ -44,8 +44,7 @@
+ ResizeObserver::ResizeObserver(Delegate* delegate, LocalDOMWindow* window)
+     : ActiveScriptWrappable<ResizeObserver>({}),
+       ExecutionContextClient(window),
+-      delegate_(delegate),
+-      skipped_observations_(false) {
++      delegate_(delegate) {
+   DCHECK(delegate_);
+   if (window) {
+     controller_ = ResizeObserverController::From(*window);
+@@ -68,6 +67,8 @@
+ 
+ void ResizeObserver::observeInternal(Element* target,
+                                      ResizeObserverBoxOptions box_option) {
++  CHECK(!gathering_observations_);
++  CHECK(!(controller_ && controller_->IsGatheringObservations()));
+   auto& observer_map = target->EnsureResizeObserverData();
+ 
+   if (observer_map.Contains(this)) {
+@@ -108,6 +109,8 @@
+ }
+ 
+ void ResizeObserver::unobserve(Element* target) {
++  CHECK(!gathering_observations_);
++  CHECK(!(controller_ && controller_->IsGatheringObservations()));
+   auto* observer_map = target ? target->ResizeObserverData() : nullptr;
+   if (!observer_map)
+     return;
+@@ -123,6 +126,8 @@
+ }
+ 
+ void ResizeObserver::disconnect() {
++  CHECK(!gathering_observations_);
++  CHECK(!(controller_ && controller_->IsGatheringObservations()));
+   ObservationList observations;
+   observations_.Swap(observations);
+ 
+@@ -137,6 +142,9 @@
+ size_t ResizeObserver::GatherObservations(size_t deeper_than) {
+   DCHECK(active_observations_.empty());
+ 
++  CHECK(!gathering_observations_);
++  base::AutoReset<bool> reentry_guard(&gathering_observations_, true);
++
+   size_t min_observed_depth = ResizeObserverController::kDepthBottom;
+   for (ResizeObservation* observation : observations_) {
+     if (!observation->ObservationSizeOutOfSync()) {
+@@ -154,8 +162,11 @@
+ }
+ 
+ void ResizeObserver::DeliverObservations() {
+-  if (active_observations_.empty())
++  if (active_observations_.empty()) {
+     return;
++  }
++  CHECK(!gathering_observations_);
++  CHECK(!(controller_ && controller_->IsGatheringObservations()));
+ 
+   HeapVector<Member<ResizeObserverEntry>> entries;
+ 
+@@ -195,6 +206,8 @@
+ }
+ 
+ void ResizeObserver::ClearObservations() {
++  CHECK(!gathering_observations_);
++  CHECK(!(controller_ && controller_->IsGatheringObservations()));
+   active_observations_.clear();
+   skipped_observations_ = false;
+ }
+diff --git a/third_party/blink/renderer/core/resize_observer/resize_observer.h b/third_party/blink/renderer/core/resize_observer/resize_observer.h
+index 07992c0..0ea0328b 100644
+--- a/third_party/blink/renderer/core/resize_observer/resize_observer.h
++++ b/third_party/blink/renderer/core/resize_observer/resize_observer.h
+@@ -101,7 +101,9 @@
+   // List of elements that have changes
+   HeapVector<Member<ResizeObservation>> active_observations_;
+   // True if observations were skipped gatherObservations
+-  bool skipped_observations_;
++  bool skipped_observations_ = false;
++  // True while we are gathering active observations; used to detect reentry.
++  bool gathering_observations_ = false;
+ 
+   WeakMember<ResizeObserverController> controller_;
+ };
+diff --git a/third_party/blink/renderer/core/resize_observer/resize_observer_controller.cc b/third_party/blink/renderer/core/resize_observer/resize_observer_controller.cc
+index 25d46c9..1f4f8e4 100644
+--- a/third_party/blink/renderer/core/resize_observer/resize_observer_controller.cc
++++ b/third_party/blink/renderer/core/resize_observer/resize_observer_controller.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/resize_observer/resize_observer_controller.h"
+ 
++#include "base/auto_reset.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/resize_observer/resize_observer.h"
+ 
+@@ -31,6 +32,7 @@
+     : Supplement(window) {}
+ 
+ void ResizeObserverController::AddObserver(ResizeObserver& observer) {
++  CHECK(!gathering_observations_);
+   switch (observer.Delivery()) {
+     case ResizeObserver::DeliveryTime::kInsertionOrder:
+       observers_.insert(&observer);
+@@ -44,6 +46,9 @@
+ size_t ResizeObserverController::GatherObservations() {
+   size_t shallowest = ResizeObserverController::kDepthBottom;
+ 
++  CHECK(!gathering_observations_);
++  base::AutoReset<bool> reentry_guard(&gathering_observations_, true);
++
+   for (auto& observer : observers_) {
+     size_t depth = observer->GatherObservations(min_depth_);
+     if (depth < shallowest)
+@@ -62,6 +67,7 @@
+ }
+ 
+ void ResizeObserverController::DeliverObservations() {
++  CHECK(!gathering_observations_);
+   // Copy is needed because m_observers might get modified during
+   // deliverObservations.
+   HeapVector<Member<ResizeObserver>> observers(observers_);
+@@ -74,6 +80,7 @@
+ }
+ 
+ void ResizeObserverController::ClearObservations() {
++  CHECK(!gathering_observations_);
+   for (auto& observer : observers_)
+     observer->ClearObservations();
+ }
+diff --git a/third_party/blink/renderer/core/resize_observer/resize_observer_controller.h b/third_party/blink/renderer/core/resize_observer/resize_observer_controller.h
+index ca48f8af..3e059ba24 100644
+--- a/third_party/blink/renderer/core/resize_observer/resize_observer_controller.h
++++ b/third_party/blink/renderer/core/resize_observer/resize_observer_controller.h
+@@ -54,6 +54,8 @@
+     loop_limit_error_dispatched = is_dispatched;
+   }
+ 
++  bool IsGatheringObservations() const { return gathering_observations_; }
++
+   void Trace(Visitor*) const override;
+ 
+   // For testing only.
+@@ -69,6 +71,8 @@
+   // Used to prevent loop limit errors from being dispatched twice for the
+   // same lifecycle update
+   bool loop_limit_error_dispatched = false;
++  // True while we are gathering active observations; used to detect reentry.
++  bool gathering_observations_ = false;
+ };
+ 
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/core/streams/readable_byte_stream_controller.cc b/third_party/blink/renderer/core/streams/readable_byte_stream_controller.cc
 index cda5728a..c7d75b22 100644
 --- a/third_party/blink/renderer/core/streams/readable_byte_stream_controller.cc
