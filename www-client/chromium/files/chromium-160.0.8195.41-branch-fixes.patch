@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-1195ff005897d6516788e108e7839db4f99f695b (refs/branch-heads/8195@{#1591}), for the
+008db8d46dbc00b92f4f6e6da5400c3da0aec195 (refs/branch-heads/8195@{#1597}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1591}.
+8195@{#1596}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..1195ff005897 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..008db8d46dbc and the
 dependencies whose DEPS revision changed: ANGLE 13067911ee6f..05f69c23a93d (under
 third_party/angle/), Dawn d195fcfa0b52..1b57879c0ea1 (under third_party/dawn/), Skia
 02ef1ed07282..2fda9ea557ef (under third_party/skia/), V8 32da251c3c5a..9f2142d6a7e2 (under
@@ -55,6 +55,11 @@ Commits contributing to it (oldest first):
   1aa266279e79 [M160] [iOS][Gemini] Attribute contextual cue settings sheet outcomes (8195@{#1589})
   317ca075c838 [M160] [ChroMenu Search] Register module for ChroMenu search (8195@{#1590})
   1195ff005897 Roll commits from side projects in M160 (Dawn 9cab66dc6244..1b57879c0ea1, 8195@{#1591})
+  1016ba8461a3 [M160] Route input and prevent Viz transfer for Android unbounded elements (8195@{#1592})
+  7a1c9964bf1b [M160] [OmniboxEverywhere] Split the screenshot flow into reusable steps (8195@{#1593})
+  487b451d5966 [M160] [Unbounded] Keep local viewport CB for non-anchored fixed elements (8195@{#1594})
+  d50b89a5f55b [M160] Align Android unbounded surface offsets and compositor startup (8195@{#1595})
+  8b168eeb7465 [M160] [ChroMenu] Record search focus, clear method, and refinement metrics (8195@{#1596})
 Dependency commits of those rolls that touch kept files:
   82f1601b42a5 [M160] Metal: Cap MTLBuffer allocations to 2 GiB (ANGLE: src/libANGLE/renderer/metal/mtl_common.h)
   a5be525baf04 [M160] Vulkan: Deduce RGBX8/BGRX8 in VkImageImageSiblingVk for GL_RGB imports (ANGLE: scripts/code_generation_hashes/ANGLE_load_functions_table.json, scripts/code_generation_hashes/GL_format_map.json, src/libANGLE/es3_format_type_combinations.json, src/libANGLE/format_map_autogen.cpp, src/libANGLE/formatutils.cpp, src/libANGLE/renderer/load_functions_data.json, src/libANGLE/renderer/load_functions_table_autogen.cpp, src/libANGLE/renderer/vulkan/VkImageImageSiblingVk.cpp, src/libANGLE/validationES2.cpp)
@@ -76,11 +81,23 @@ Dependency commits of those rolls that touch kept files:
   9f2142d6a7e2 Version 16.0.141.25 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at 1195ff005897 (or ANGLE's 05f69c23a93d) (or Dawn's 1b57879c0ea1) (or Skia's
+version at 008db8d46dbc (or ANGLE's 05f69c23a93d) (or Dawn's 1b57879c0ea1) (or Skia's
 2fda9ea557ef) (or V8's 9f2142d6a7e2).
 
 Apply with git apply.
 
+diff --git a/base/tracing/protos/chrome_track_event.proto b/base/tracing/protos/chrome_track_event.proto
+index d0d82dec..30334ed 100644
+--- a/base/tracing/protos/chrome_track_event.proto
++++ b/base/tracing/protos/chrome_track_event.proto
+@@ -2958,6 +2958,7 @@
+     POSITIVE_EVENT_AND_DOWN_TIME_DELTA = 17;
+     XR_IS_ACTIVE = 18;
+     HAS_ACTIVE_TOUCH_INTERCEPTORS = 19;
++    UNBOUNDED_SURFACE_ACTIVE = 20;
+   };
+   // LINT.ThenChange(//tools/metrics/histograms/metadata/android/enums.xml:TransferInputToVizResult)
+   optional TransferInputToVizResult transfer_result = 1;
 diff --git a/chrome/browser/actor/BUILD.gn b/chrome/browser/actor/BUILD.gn
 index ada0e97..71198359 100644
 --- a/chrome/browser/actor/BUILD.gn
@@ -1014,7 +1031,7 @@ index 11e6646..94064d9 100644
    // Undoes the registration of `Register()`. It is safe to call this function
    // if nothing is registered or if the frame has been destroyed.
 diff --git a/chrome/browser/ui/views/app_menu/action_app_menu.cc b/chrome/browser/ui/views/app_menu/action_app_menu.cc
-index 92cbae4..9eebdf4 100644
+index 92cbae4..3f3cf91 100644
 --- a/chrome/browser/ui/views/app_menu/action_app_menu.cc
 +++ b/chrome/browser/ui/views/app_menu/action_app_menu.cc
 @@ -482,6 +482,9 @@
@@ -1027,6 +1044,280 @@ index 92cbae4..9eebdf4 100644
        if (search_controller_) {
          search_controller_->OnSearchResultSelected(metadata->category);
        }
+@@ -534,7 +537,10 @@
+     search_controller_->OnMenuClosed(search_focused_on_close_);
+   }
+   search_focused_on_close_ = false;
+-  search_bar_ = nullptr;
++  if (search_bar_) {
++    search_bar_->RecordSessionMetrics();
++    search_bar_ = nullptr;
++  }
+   owner_widget_.reset();
+   menu_width_lock_.RunAndReset();
+   has_notification_header_ = false;
+diff --git a/chrome/browser/ui/views/app_menu/app_menu_search_bar_view.cc b/chrome/browser/ui/views/app_menu/app_menu_search_bar_view.cc
+index 85955aa..84e2877 100644
+--- a/chrome/browser/ui/views/app_menu/app_menu_search_bar_view.cc
++++ b/chrome/browser/ui/views/app_menu/app_menu_search_bar_view.cc
+@@ -6,13 +6,18 @@
+ 
+ #include <algorithm>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/check.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/metrics/histogram_functions.h"
++#include "base/strings/string_util.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/fuzzy_search/fuzzy_finder.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/vector_icons/vector_icons.h"
+@@ -45,6 +50,11 @@
+ constexpr int kCornerRadius = 8;
+ constexpr int kIconPadding = 12;
+ 
++constexpr char kFocusSourceHistogram[] = "WrenchMenu.Search.FocusSource";
++constexpr char kClearMethodHistogram[] = "WrenchMenu.Search.ClearMethod";
++constexpr char kQueryRefinementCountHistogram[] =
++    "WrenchMenu.Search.QueryRefinementCount";
++
+ }  // namespace
+ 
+ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuSearchBarView,
+@@ -97,6 +107,10 @@
+   [[nodiscard]] base::CallbackListSubscription AddQueryChangedCallback(
+       base::RepeatingClosure callback);
+ 
++  // Records end-of-session UMA metrics and resets their state so later
++  // destruction does not double-log.
++  void RecordSessionMetrics();
++
+  private:
+   enum class FocusHistory {
+     kNone,
+@@ -105,12 +119,18 @@
+   };
+ 
+   // Empties the query and keeps the search bar focused.
+-  void ClearQuery();
++  void ClearQuery(WrenchMenuSearchClearMethod method);
+ 
+   // Runs the query changed callbacks if the text differs from the one they
+   // last saw. An edit that leaves the text as it was, such as committing a
+   // composition unchanged, is not a change of the query.
+-  void NotifyIfQueryChanged();
++  void NotifyIfQueryChanged(
++      std::optional<WrenchMenuSearchClearMethod> clear_method = std::nullopt);
++
++  // Tracks clear and refinement metrics against committed text only, ignoring
++  // uncommitted IME compositions.
++  void UpdateMetricsForCommittedText(
++      std::optional<WrenchMenuSearchClearMethod> clear_method);
+ 
+   // Shows the clear button only while there is a query.
+   void UpdateClearButtonVisibility();
+@@ -121,9 +141,20 @@
+   // The text the query changed callbacks last ran for.
+   std::u16string notified_query_;
+   FocusHistory focus_history_ = FocusHistory::kNone;
++  // Last committed text seen by UMA metric tracking.
++  std::u16string committed_query_;
++  // Preserving focus across search-result rebuilds calls RequestFocus() again;
++  // log FocusSource only on the first focus.
++  bool initial_focus_logged_ = false;
+   // True while handling a mouse press or gesture so OnFocus() classifies
+   // pointer focus without leaking into later keyboard focus.
+   bool pending_pointer_focus_ = false;
++  // True after RecordSessionMetrics() ends the session; suppresses late
++  // metric updates before view teardown.
++  bool session_metrics_recorded_ = false;
++  // Initialized once a trimmed committed query meets
++  // FuzzyFinder::HasMinQueryLength(); emitted on menu close or teardown.
++  std::optional<int> query_refinement_count_;
+ };
+ 
+ AppMenuSearchBarView::SearchField::SearchField() {
+@@ -157,7 +188,8 @@
+   search_icon_ = AddChildView(std::move(search_icon));
+ 
+   auto clear_button = views::CreateVectorImageButtonWithNativeTheme(
+-      base::BindRepeating(&SearchField::ClearQuery, base::Unretained(this)),
++      base::BindRepeating(&SearchField::ClearQuery, base::Unretained(this),
++                          WrenchMenuSearchClearMethod::kClearButton),
+       features::IsRoundedIconsEnabled()
+           ? vector_icons::kCloseIcon
+           : vector_icons::kCloseChromeRefreshOldIcon,
+@@ -177,7 +209,9 @@
+                                                 kCornerRadius);
+ }
+ 
+-AppMenuSearchBarView::SearchField::~SearchField() = default;
++AppMenuSearchBarView::SearchField::~SearchField() {
++  RecordSessionMetrics();
++}
+ 
+ gfx::Size AppMenuSearchBarView::SearchField::CalculatePreferredSize(
+     const views::SizeBounds& available_size) const {
+@@ -228,6 +262,13 @@
+   } else if (focus_history_ == FocusHistory::kNone) {
+     focus_history_ = FocusHistory::kNonPointer;
+   }
++  if (!session_metrics_recorded_ && !initial_focus_logged_) {
++    initial_focus_logged_ = true;
++    base::UmaHistogramEnumeration(
++        kFocusSourceHistogram, pending_pointer_focus_
++                                   ? WrenchMenuSearchFocusSource::kMouseOrTouch
++                                   : WrenchMenuSearchFocusSource::kKeyboard);
++  }
+   if (auto* ink_drop = views::InkDrop::Get(this)) {
+     ink_drop->SetMode(views::InkDropHost::InkDropMode::OFF);
+   }
+@@ -268,20 +309,71 @@
+   return query_changed_callbacks_.Add(std::move(callback));
+ }
+ 
+-void AppMenuSearchBarView::SearchField::ClearQuery() {
+-  SetQuery(std::u16string_view());
++void AppMenuSearchBarView::SearchField::RecordSessionMetrics() {
++  if (session_metrics_recorded_) {
++    return;
++  }
++  session_metrics_recorded_ = true;
++  if (query_refinement_count_.has_value()) {
++    base::UmaHistogramCounts100(kQueryRefinementCountHistogram,
++                                *query_refinement_count_);
++    query_refinement_count_.reset();
++  }
++}
++
++void AppMenuSearchBarView::SearchField::ClearQuery(
++    WrenchMenuSearchClearMethod method) {
++  SetText(std::u16string_view());
++  NotifyIfQueryChanged(method);
+   RequestFocus();
+ }
+ 
+-void AppMenuSearchBarView::SearchField::NotifyIfQueryChanged() {
+-  if (GetText() == notified_query_) {
++void AppMenuSearchBarView::SearchField::NotifyIfQueryChanged(
++    std::optional<WrenchMenuSearchClearMethod> clear_method) {
++  UpdateMetricsForCommittedText(clear_method);
++
++  const std::u16string_view current_text = GetText();
++  if (current_text == notified_query_) {
+     return;
+   }
+-  notified_query_ = GetText();
++  notified_query_ = std::u16string(current_text);
+   UpdateClearButtonVisibility();
+   query_changed_callbacks_.Notify();
+ }
+ 
++void AppMenuSearchBarView::SearchField::UpdateMetricsForCommittedText(
++    std::optional<WrenchMenuSearchClearMethod> clear_method) {
++  if (session_metrics_recorded_ || HasCompositionText()) {
++    return;
++  }
++  const std::u16string_view current_text = GetText();
++  if (current_text == committed_query_) {
++    return;
++  }
++  const std::u16string previous_query = std::move(committed_query_);
++  committed_query_ = std::u16string(current_text);
++
++  if (!previous_query.empty() && committed_query_.empty()) {
++    base::UmaHistogramEnumeration(
++        kClearMethodHistogram,
++        clear_method.value_or(WrenchMenuSearchClearMethod::kBackspaceOrEdit));
++  }
++
++  const std::u16string_view prev_trimmed =
++      base::TrimWhitespace(previous_query, base::TRIM_ALL);
++  const std::u16string_view new_trimmed =
++      base::TrimWhitespace(committed_query_, base::TRIM_ALL);
++  if (FuzzyFinder::HasMinQueryLength(new_trimmed) &&
++      !query_refinement_count_.has_value()) {
++    query_refinement_count_ = 0;
++  }
++  if (FuzzyFinder::HasMinQueryLength(prev_trimmed) && !new_trimmed.empty() &&
++      new_trimmed != prev_trimmed && !new_trimmed.starts_with(prev_trimmed)) {
++    CHECK(query_refinement_count_.has_value());
++    ++(*query_refinement_count_);
++  }
++}
++
+ void AppMenuSearchBarView::SearchField::UpdateClearButtonVisibility() {
+   clear_button_->SetVisible(!GetText().empty());
+ }
+@@ -293,7 +385,7 @@
+       key_event.key_code() == ui::VKEY_ESCAPE && !key_event.IsShiftDown() &&
+       !key_event.IsControlDown() && !key_event.IsAltDown() &&
+       !key_event.IsCommandDown() && !GetText().empty()) {
+-    ClearQuery();
++    ClearQuery(WrenchMenuSearchClearMethod::kEscapeKey);
+     return true;
+   }
+   return false;
+@@ -350,5 +442,9 @@
+   return search_field_->AddQueryChangedCallback(std::move(callback));
+ }
+ 
++void AppMenuSearchBarView::RecordSessionMetrics() {
++  search_field_->RecordSessionMetrics();
++}
++
+ BEGIN_METADATA(AppMenuSearchBarView)
+ END_METADATA
+diff --git a/chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h b/chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h
+index da1c1e0..dc9abcfb 100644
+--- a/chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h
++++ b/chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h
+@@ -15,6 +15,27 @@
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/views/layout/box_layout_view.h"
+ 
++// These values are persisted to logs. Entries should not be renumbered and
++// numeric values should never be reused.
++// LINT.IfChange(WrenchMenuSearchFocusSource)
++enum class WrenchMenuSearchFocusSource {
++  kMouseOrTouch = 0,
++  kKeyboard = 1,
++  kMaxValue = kKeyboard,
++};
++// LINT.ThenChange(//tools/metrics/histograms/metadata/ui/enums.xml:WrenchMenuSearchFocusSource)
++
++// These values are persisted to logs. Entries should not be renumbered and
++// numeric values should never be reused.
++// LINT.IfChange(WrenchMenuSearchClearMethod)
++enum class WrenchMenuSearchClearMethod {
++  kClearButton = 0,
++  kEscapeKey = 1,
++  kBackspaceOrEdit = 2,
++  kMaxValue = kBackspaceOrEdit,
++};
++// LINT.ThenChange(//tools/metrics/histograms/metadata/ui/enums.xml:WrenchMenuSearchClearMethod)
++
+ // Search bar placed at the top of the Block Style ChroMenu: a search field
+ // above a full-width separator.
+ class AppMenuSearchBarView : public views::BoxLayoutView {
+@@ -41,6 +62,10 @@
+   [[nodiscard]] base::CallbackListSubscription AddQueryChangedCallback(
+       base::RepeatingClosure callback);
+ 
++  // Records end-of-session UMA metrics and clears their state so later view
++  // teardown does not double-log.
++  void RecordSessionMetrics();
++
+  private:
+   // The textfield, with the focus and key handling it needs inside the menu.
+   class SearchField;
 diff --git a/chrome/browser/ui/views/app_menu/app_menu_search_controller.cc b/chrome/browser/ui/views/app_menu/app_menu_search_controller.cc
 index 3042e8b..81395be 100644
 --- a/chrome/browser/ui/views/app_menu/app_menu_search_controller.cc
@@ -1597,6 +1888,145 @@ index b4ee549..15a10098 100644
  }
  
  void ChipController::ResetPermissionRequestChip() {
+diff --git a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
+index cce9800..ef65374 100644
+--- a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
++++ b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
+@@ -7,6 +7,7 @@
+ #include <utility>
+ 
+ #include "base/feature_list.h"
++#include "base/functional/callback.h"
+ #include "base/i18n/rtl.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/strcat.h"
+@@ -944,24 +945,9 @@
+     OnContextUploadCanceled();
+     return;
+   }
+-
+-  if (!omnibox_everywhere::prefs::IsScreenshotDisclosureAccepted(profile_)) {
+-    auto* service = OmniboxEverywhereServiceFactory::GetForProfile(profile_);
+-    if (!service) {
+-      OnContextUploadCanceled();
+-      return;
+-    }
+-    // If the user cancels the disclosure prompt, the screenshot command is
+-    // aborted.
+-    service->ShowScreenshotDisclosureDialog(
+-        base::BindOnce(&OmniboxEverywhereUI::ExecuteScreenshotCommand,
+-                       weak_factory_.GetWeakPtr(), command_id, controller),
+-        base::BindOnce(&OmniboxEverywhereUI::OnContextUploadCanceled,
+-                       weak_factory_.GetWeakPtr()));
+-    return;
+-  }
+-
+-  ExecuteScreenshotCommand(command_id, controller);
++  RunAfterScreenshotDisclosure(
++      base::BindOnce(&OmniboxEverywhereUI::ExecuteScreenshotCommand,
++                     weak_factory_.GetWeakPtr(), command_id, controller));
+ }
+ 
+ void OmniboxEverywhereUI::ExecuteScreenshotCommand(
+@@ -972,24 +958,10 @@
+     return;
+   }
+ 
+-  // Re-check AI Mode availability: this may run after the asynchronous
+-  // screenshot disclosure dialog, during which eligibility can change. Reset
+-  // the page as for a cancelled capture.
+-  if (!IsFuseboxEnabled(profile_)) {
+-    OnScreenshotCaptureDone(std::nullopt);
++  if (!OpenPendingComposebox()) {
+     return;
+   }
+ 
+-  context_upload_origin_was_searchbox_ = !is_composebox_mode_;
+-
+-  // Open Composebox immediately from the Lens entry point with a pending
+-  // screenshot state so that when the capture/picker UI dismisses, the view
+-  // transitions directly into Composebox without briefly rendering the
+-  // Loomnibox omnibox or flashing zero-prefix suggestions.
+-  auto initial_state = omnibox_everywhere::mojom::ComposeboxInitialState::New();
+-  initial_state->is_pending_context_upload = true;
+-  OpenComposebox(std::move(initial_state));
+-
+   auto on_capture_done =
+       base::BindOnce(&OmniboxEverywhereUI::OnScreenshotCaptureDone,
+                      weak_factory_.GetWeakPtr());
+@@ -1020,6 +992,46 @@
+   }
+ }
+ 
++void OmniboxEverywhereUI::RunAfterScreenshotDisclosure(base::OnceClosure task) {
++  if (!omnibox_everywhere::prefs::IsScreenshotDisclosureAccepted(profile_)) {
++    auto* service = OmniboxEverywhereServiceFactory::GetForProfile(profile_);
++    if (!service) {
++      OnContextUploadCanceled();
++      return;
++    }
++    // If the user cancels the disclosure prompt, `task` is dropped.
++    service->ShowScreenshotDisclosureDialog(
++        std::move(task),
++        base::BindOnce(&OmniboxEverywhereUI::OnContextUploadCanceled,
++                       weak_factory_.GetWeakPtr()));
++    return;
++  }
++
++  std::move(task).Run();
++}
++
++bool OmniboxEverywhereUI::OpenPendingComposebox() {
++  // Re-check AI Mode availability: this may run after the asynchronous
++  // screenshot disclosure dialog, during which eligibility can change. Reset
++  // the page as for a cancelled capture.
++  if (!IsFuseboxEnabled(profile_)) {
++    OnScreenshotCaptureDone(std::nullopt);
++    return false;
++  }
++
++  context_upload_origin_was_searchbox_ = !is_composebox_mode_;
++
++  // Open Composebox immediately from the Lens entry point with a pending
++  // screenshot state so that when the capture/picker UI dismisses, the view
++  // transitions directly into Composebox without briefly rendering the
++  // Loomnibox omnibox or flashing zero-prefix suggestions.
++  auto initial_state = omnibox_everywhere::mojom::ComposeboxInitialState::New();
++  initial_state->is_pending_context_upload = true;
++  OpenComposebox(std::move(initial_state));
++
++  return true;
++}
++
+ void OmniboxEverywhereUI::OnScreenshotCaptureDone(
+     const std::optional<base::UnguessableToken>& token) {
+   if (!token.has_value()) {
+diff --git a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h
+index f3372f7..94212540 100644
+--- a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h
++++ b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h
+@@ -7,6 +7,7 @@
+ 
+ #include <memory>
+ 
++#include "base/functional/callback_forward.h"
+ #include "chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_screenshare_controller.h"
+ #include "chrome/browser/ui/webui/omnibox_everywhere/debug/omnibox_everywhere_debug.mojom.h"
+ #include "chrome/browser/ui/webui/omnibox_everywhere/mojom/omnibox_everywhere.mojom.h"
+@@ -280,6 +281,13 @@
+   void ExecuteScreenshotCommand(
+       int command_id,
+       base::WeakPtr<ContextualSearchboxScreenshareController> controller);
++  // Runs `task` now, or once the user accepts the one-time screenshot
++  // disclosure.
++  void RunAfterScreenshotDisclosure(base::OnceClosure task);
++  // Opens the composebox in its pending upload state before a capture starts.
++  // Returns false, after resetting the page, if AI Mode is no longer
++  // available.
++  bool OpenPendingComposebox();
+   void OnScreenshotCaptureDone(
+       const std::optional<base::UnguessableToken>& token);
+   void OnContextUploadCanceled();
 diff --git a/chrome/browser/ui/webui/whats_new/whats_new_registrar.cc b/chrome/browser/ui/webui/whats_new/whats_new_registrar.cc
 index 76c74c6..352d96d6 100644
 --- a/chrome/browser/ui/webui/whats_new/whats_new_registrar.cc
@@ -1725,6 +2155,62 @@ index a467754..53c14c77 100644
  }
  
  void ShoppingService::OnHistoryDeletions(
+diff --git a/components/input/render_widget_host_input_event_router.cc b/components/input/render_widget_host_input_event_router.cc
+index babf847..0230c07 100644
+--- a/components/input/render_widget_host_input_event_router.cc
++++ b/components/input/render_widget_host_input_event_router.cc
+@@ -626,6 +626,15 @@
+     return {root_view, /*should_query_view=*/false, *transformed_point};
+   }
+ 
++  // An active unbounded surface renders above the root view (and may extend
++  // outside its owning iframe's Viz hit-test region), so check it before Viz
++  // hit-testing.
++  if (RenderWidgetHostViewInput* unbounded_target =
++          root_view->GetUnboundedSurfaceTargetAtPoint(point, transformed_point);
++      unbounded_target && IsViewInMap(unbounded_target)) {
++    return {unbounded_target, /*should_query_view=*/false, *transformed_point};
++  }
++
+   viz::FrameSinkId frame_sink_id;
+   bool query_renderer = false;
+   viz::HitTestQuery* query =
+diff --git a/components/input/render_widget_host_view_input.cc b/components/input/render_widget_host_view_input.cc
+index 2ce7cc01..49ff6d9d 100644
+--- a/components/input/render_widget_host_view_input.cc
++++ b/components/input/render_widget_host_view_input.cc
+@@ -170,6 +170,13 @@
+   return nullptr;
+ }
+ 
++input::RenderWidgetHostViewInput*
++RenderWidgetHostViewInput::GetUnboundedSurfaceTargetAtPoint(
++    const gfx::PointF& point_in_root,
++    gfx::PointF* transformed_point) {
++  return nullptr;
++}
++
+ // static
+ bool RenderWidgetHostViewInput::IsAncestorView(
+     RenderWidgetHostViewInput* starting_view,
+diff --git a/components/input/render_widget_host_view_input.h b/components/input/render_widget_host_view_input.h
+index ba29611..764510e 100644
+--- a/components/input/render_widget_host_view_input.h
++++ b/components/input/render_widget_host_view_input.h
+@@ -212,6 +212,13 @@
+   // to the frame tree or when view is the root view.
+   virtual RenderWidgetHostViewInput* GetParentViewInput();
+ 
++  // If this view hosts an active unbounded surface containing `point_in_root`
++  // (in root-view DIP coordinates), returns the view that owns that surface
++  // and populates `transformed_point` in that view's coordinate space.
++  virtual RenderWidgetHostViewInput* GetUnboundedSurfaceTargetAtPoint(
++      const gfx::PointF& point_in_root,
++      gfx::PointF* transformed_point);
++
+   // Called prior to forwarding input event messages to the renderer, giving
+   // the view a chance to perform in-process event filtering or processing.
+   // Return values of |NOT_CONSUMED| or |UNKNOWN| will result in |input_event|
 diff --git a/components/media_router/browser/media_router_dialog_controller.cc b/components/media_router/browser/media_router_dialog_controller.cc
 index a06fdde..d840f21 100644
 --- a/components/media_router/browser/media_router_dialog_controller.cc
@@ -2071,6 +2557,108 @@ index eb846fb..4449e096 100644
    std::optional<base::TimeDelta> time_to_decision_for_test_;
  
    std::optional<bool> enabled_app_level_notification_permission_for_testing_;
+diff --git a/content/browser/renderer_host/render_widget_host_view_base.cc b/content/browser/renderer_host/render_widget_host_view_base.cc
+index 914696cc..9a87a81 100644
+--- a/content/browser/renderer_host/render_widget_host_view_base.cc
++++ b/content/browser/renderer_host/render_widget_host_view_base.cc
+@@ -1097,6 +1097,26 @@
+   }
+ }
+ 
++input::RenderWidgetHostViewInput*
++RenderWidgetHostViewBase::GetUnboundedSurfaceTargetAtPoint(
++    const gfx::PointF& point_in_root,
++    gfx::PointF* transformed_point) {
++  if (!unbounded_surface_window_ ||
++      !unbounded_surface_window_->ContainsRootPoint(point_in_root)) {
++    return nullptr;
++  }
++  RenderWidgetHostViewBase* target_view =
++      unbounded_surface_window_->GetTargetView();
++  if (!target_view) {
++    return nullptr;
++  }
++  if (!TransformPointToCoordSpaceForView(point_in_root, target_view,
++                                         transformed_point)) {
++    return nullptr;
++  }
++  return target_view;
++}
++
+ bool RenderWidgetHostViewBase::TakeDismissUnboundedSurfaceCalledForTesting() {
+   return std::exchange(dismiss_unbounded_surface_called_for_testing_, false);
+ }
+diff --git a/content/browser/renderer_host/render_widget_host_view_base.h b/content/browser/renderer_host/render_widget_host_view_base.h
+index b7be6bfe3..ba0bcbe 100644
+--- a/content/browser/renderer_host/render_widget_host_view_base.h
++++ b/content/browser/renderer_host/render_widget_host_view_base.h
+@@ -175,6 +175,9 @@
+   void ProcessGestureEvent(const blink::WebGestureEvent& event,
+                            const ui::LatencyInfo& latency) override;
+   RenderWidgetHostViewBase* GetRootView() override;
++  input::RenderWidgetHostViewInput* GetUnboundedSurfaceTargetAtPoint(
++      const gfx::PointF& point_in_root,
++      gfx::PointF* transformed_point) override;
+   void OnAutoscrollStart() override;
+   void OnAutoscrollTargetResolved(bool success) override;
+   const viz::DisplayHitTestQueryMap& GetDisplayHitTestQuery() const override;
+diff --git a/content/browser/renderer_host/unbounded_surface_window.cc b/content/browser/renderer_host/unbounded_surface_window.cc
+index 6dfddb7..7d233ac 100644
+--- a/content/browser/renderer_host/unbounded_surface_window.cc
++++ b/content/browser/renderer_host/unbounded_surface_window.cc
+@@ -13,6 +13,7 @@
+ #include "content/browser/renderer_host/render_widget_host_view_base.h"
+ #include "third_party/blink/public/common/input/web_mouse_event.h"
+ #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/latency/latency_info.h"
+ 
+ namespace content {
+@@ -98,6 +99,18 @@
+   return subframe_view_ ? subframe_view_.get() : parent_view_.get();
+ }
+ 
++bool UnboundedSurfaceWindow::ContainsRootPoint(
++    const gfx::PointF& root_point) const {
++  if (!IsValid() || !parent_view_) {
++    return false;
++  }
++  gfx::RectF bounds(GetBounds());
++  gfx::PointF bounds_point =
++      root_point +
++      gfx::Vector2dF(parent_view_->GetViewBounds().OffsetFromOrigin());
++  return bounds.Contains(bounds_point);
++}
++
+ template <typename EventType>
+ RenderWidgetHostViewBase* UnboundedSurfaceWindow::PrepareEventForTargetView(
+     EventType& web_event) {
+diff --git a/content/browser/renderer_host/unbounded_surface_window.h b/content/browser/renderer_host/unbounded_surface_window.h
+index e334ff6..15dbf8e 100644
+--- a/content/browser/renderer_host/unbounded_surface_window.h
++++ b/content/browser/renderer_host/unbounded_surface_window.h
+@@ -81,6 +81,10 @@
+   void NotifyTargetViewMoved();
+ 
+   virtual void SetBounds(const gfx::Rect& bounds_in_screen) = 0;
++  // Re-applies parent view content offsets (e.g. browser controls offsets on
++  // Android) to the platform window's position without resizing the surface or
++  // allocating a new LocalSurfaceId.
++  virtual void UpdateContentOffsets() {}
+   virtual viz::FrameSinkId GetFrameSinkId() const = 0;
+   virtual viz::LocalSurfaceId GetLocalSurfaceId() const = 0;
+ 
+@@ -102,6 +106,10 @@
+   // platforms where the surface window pushes cursor updates directly.
+   virtual void DisplayCursor(const ui::Cursor& cursor) {}
+   virtual gfx::Rect GetBounds() const = 0;
++
++  // Returns true if this window is valid and its bounds contain `root_point`
++  // (given in the root view's DIP coordinate space).
++  bool ContainsRootPoint(const gfx::PointF& root_point) const;
+   virtual void CopyFromSurface(
+       const gfx::Rect& src_subrect,
+       const gfx::Size& dst_size,
 diff --git a/gpu/command_buffer/service/shared_image/egl_image_backing.cc b/gpu/command_buffer/service/shared_image/egl_image_backing.cc
 index 60737400..a6f92695 100644
 --- a/gpu/command_buffer/service/shared_image/egl_image_backing.cc
@@ -3139,6 +3727,25 @@ index 8a569c516..0fd8847 100644
    virtual bool ComputeCanCompositeBackgroundAttachmentFixed() const {
      NOT_DESTROYED();
      return false;
+diff --git a/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc b/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc
+index e87c90e..af4165b 100644
+--- a/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc
++++ b/third_party/blink/renderer/core/layout/out_of_flow_layout_part.cc
+@@ -970,7 +970,13 @@
+   }
+   const WritingModeConverter converter(
+       info.writing_direction, container_builder_.SizeForAnchorQueries());
+-  info.rect = converter.ToLogical(PhysicalRect(*constraining_bounds));
++  // Keep `info.rect` as the local frame viewport (`(0, 0)` origin in viewport
++  // space) so non-anchored insets like `left: 0; top: 0` resolve against the
++  // local viewport. Placing `constraining_bounds` in `scroll_rect` lets
++  // `TryCalculateOffset` and `AdjustedContainingBlockRect` switch to the
++  // unbounded constraining bounds only when a default anchor actually resolves
++  // (matching CSS Position 4's scrollable containing block).
++  info.scroll_rect = converter.ToLogical(PhysicalRect(*constraining_bounds));
+   info.scroll_limit_rect = std::nullopt;
+   return info;
+ }
 diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
 index 78235ea..63dae93 100644
 --- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
@@ -4357,6 +4964,67 @@ index 6ef5619..3c4d8bc 100644
    <variant name=".ContextualTasks" summary="Contextual Tasks"/>
    <variant name=".FamilyLink" summary="Family Link"/>
    <variant name=".GANslate" summary="GANslate"/>
+diff --git a/tools/metrics/histograms/metadata/ui/enums.xml b/tools/metrics/histograms/metadata/ui/enums.xml
+index 9d2ace0..c703bf1 100644
+--- a/tools/metrics/histograms/metadata/ui/enums.xml
++++ b/tools/metrics/histograms/metadata/ui/enums.xml
+@@ -1413,6 +1413,8 @@
+ 
+ <!-- LINT.ThenChange(/chrome/browser/ui/toolbar/app_menu_model.h:AppMenuAction) -->
+ 
++<!-- LINT.IfChange(WrenchMenuSearchClearMethod) -->
++
+ <enum name="WrenchMenuSearchClearMethod">
+   <summary>
+     How a non-empty query was cleared to empty in the app menu search bar.
+@@ -1422,12 +1424,18 @@
+   <int value="2" label="BackspaceOrEdit"/>
+ </enum>
+ 
++<!-- LINT.ThenChange(//chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h:WrenchMenuSearchClearMethod) -->
++
++<!-- LINT.IfChange(WrenchMenuSearchFocusSource) -->
++
+ <enum name="WrenchMenuSearchFocusSource">
+   <summary>How focus entered the app menu search bar.</summary>
+   <int value="0" label="MouseOrTouch"/>
+   <int value="1" label="Keyboard"/>
+ </enum>
+ 
++<!-- LINT.ThenChange(//chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h:WrenchMenuSearchFocusSource) -->
++
+ <enum name="WrenchMenuSearchResultCategory">
+   <summary>Category of a selected result in app menu search.</summary>
+   <int value="0" label="Action"/>
+diff --git a/tools/metrics/histograms/metadata/ui/histograms.xml b/tools/metrics/histograms/metadata/ui/histograms.xml
+index 5b3967c..7a55199 100644
+--- a/tools/metrics/histograms/metadata/ui/histograms.xml
++++ b/tools/metrics/histograms/metadata/ui/histograms.xml
+@@ -1698,8 +1698,9 @@
+   <owner>emshack@chromium.org</owner>
+   <owner>top-chrome-desktop-ui@google.com</owner>
+   <summary>
+-    Records whether focus entered the app menu search bar via mouse/touch input
+-    or keyboard navigation. Emitted each time the search bar gains focus.
++    Records whether initial focus entered the app menu search bar via
++    mouse/touch input or keyboard navigation. Emitted at most once per menu
++    session, on the first time the search bar gains focus.
+   </summary>
+ </histogram>
+ 
+@@ -1778,8 +1779,10 @@
+   <owner>emshack@chromium.org</owner>
+   <owner>top-chrome-desktop-ui@google.com</owner>
+   <summary>
+-    Number of query changes evaluated during an app menu session where the user
+-    interacted with the search bar. Emitted once when the search session ends.
++    Number of non-prefix query revisions made after a committed query reaches
++    the minimum query length during an app menu session. Emitted once when the
++    app menu closes, only if a committed query met the minimum query length
++    during the session.
+   </summary>
+ </histogram>
+ 
 diff --git a/tools/metrics/histograms/metadata/user_education/histograms.xml b/tools/metrics/histograms/metadata/user_education/histograms.xml
 index 184979d..227417a 100644
 --- a/tools/metrics/histograms/metadata/user_education/histograms.xml
