@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-2db9b92695f0706fd0a0056e101eb2ab207d4f04 (refs/branch-heads/8195@{#1534}), for the
+e9ffc8b26fdba3bd964ce7f1ef4ea5223c4df64c (refs/branch-heads/8195@{#1543}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1534}.
+8195@{#1542}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..2db9b92695f0 (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..e9ffc8b26fdb (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.41
 tree's files): left out are files not in the release tarball,
@@ -24,9 +24,10 @@ Commits contributing to it (oldest first):
   143b4a628e1b [M160] Use SHA-256 and separate hashed keyspace in StyleEngine sheet cache (8195@{#1524})
   4a6a4f19e902 [M160] [Autofill] Fix UAF in RequestOperation::ReportOperationResult() (8195@{#1533})
   2db9b92695f0 [M160] Fix IpcNetworkManager UAF on async RtcTransportDependencies teardown (8195@{#1534})
+  58fceff1290d [M160] [Autofill] Check IsRenderFrameLive and use RFH ID in Show (8195@{#1542})
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at 2db9b92695f0.
+version at e9ffc8b26fdb.
 
 Apply with git apply.
 
@@ -599,6 +600,137 @@ index b1f73c2..375ea8b 100644
   private:
    static void RelinquishKeepAliveAfterTimeout(
        const base::WeakPtr<ChromeAppDelegate>& chrome_app_delegate);
+diff --git a/chrome/browser/ui/autofill/autofill_popup_controller_impl.cc b/chrome/browser/ui/autofill/autofill_popup_controller_impl.cc
+index 5d3c6a4..c4c96ad 100644
+--- a/chrome/browser/ui/autofill/autofill_popup_controller_impl.cc
++++ b/chrome/browser/ui/autofill/autofill_popup_controller_impl.cc
+@@ -51,6 +51,7 @@
+ #include "components/input/native_web_keyboard_event.h"
+ #include "components/strings/grit/components_strings.h"
+ #include "content/public/browser/browser_accessibility_state.h"
++#include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+@@ -281,15 +282,16 @@
+ 
+   // `ChromeAutofillClient::ShowAutofillSuggestions()` posts popup creation
+   // asynchronously on the UI thread, so the originating frame may become
+-  // inactive (e.g. enter BackForwardCache) after the caller checked
+-  // `CanShowAutofillUi()`. Because `FindRenderFrameHostByToken()` searches all
+-  // frames via `ForEachRenderFrameHost()` (including BFCached ones) and
+-  // `popup_hide_helper_` is only emplaced below, enforce `rfh->IsActive()` here
+-  // as defense-in-depth so a `WebContents`-level popup never renders over a
+-  // newly active page.
++  // inactive (e.g. enter BackForwardCache) or non-live (e.g. renderer crash)
++  // after the caller checked `CanShowAutofillUi()`. Because
++  // `FindRenderFrameHostByToken()` searches all frames via
++  // `ForEachRenderFrameHost()` (including BFCached ones), enforce
++  // `rfh->IsActive()` and `rfh->IsRenderFrameLive()` here so a
++  // `WebContents`-level popup never renders over a newly active page or a dead
++  // frame.
+   content::RenderFrameHost* rfh = FindRenderFrameHostByToken(
+       *web_contents_, controller_common_.field_id.frame_token);
+-  if (!rfh || !rfh->IsActive()) {
++  if (!rfh || !rfh->IsActive() || !rfh->IsRenderFrameLive()) {
+     Hide(SuggestionHidingReason::kNoFrameHasFocus);
+     return;
+   }
+@@ -301,6 +303,7 @@
+     Hide(SuggestionHidingReason::kNoFrameHasFocus);
+     return;
+   }
++  const content::GlobalRenderFrameHostId rfh_id = rfh->GetGlobalId();
+ 
+   if (IsPointerLocked(web_contents_.get())) {
+     Hide(SuggestionHidingReason::kMouseLocked);
+@@ -320,7 +323,7 @@
+           },
+           weak_ptr_factory_.GetWeakPtr());
+   popup_hide_helper_.emplace(
+-      web_contents_.get(), rfh->GetGlobalId(), std::move(hiding_params),
++      web_contents_.get(), rfh_id, std::move(hiding_params),
+       std::move(hiding_callback), std::move(pip_detection_callback));
+ 
+   SetSuggestions(std::move(suggestions));
+@@ -368,14 +371,14 @@
+     // TODO(crbug.com/41486228): Consider not to recycle views or controllers
+     // and only permit a single call to `Show`.
+     key_press_registration_.Register(
+-        rfh, base::BindRepeating(
+-                 // Cannot bind HandleKeyPressEvent() directly because of its
+-                 // return value.
+-                 [](base::WeakPtr<AutofillPopupControllerImpl> weak_this,
+-                    const input::NativeWebKeyboardEvent& event) {
+-                   return weak_this && weak_this->HandleKeyPressEvent(event);
+-                 },
+-                 weak_ptr_factory_.GetWeakPtr()));
++        rfh_id, base::BindRepeating(
++                    // Cannot bind HandleKeyPressEvent() directly because of its
++                    // return value.
++                    [](base::WeakPtr<AutofillPopupControllerImpl> weak_this,
++                       const input::NativeWebKeyboardEvent& event) {
++                      return weak_this && weak_this->HandleKeyPressEvent(event);
++                    },
++                    weak_ptr_factory_.GetWeakPtr()));
+ 
+     if (non_filtered_suggestions_.size() == 1 &&
+         non_filtered_suggestions_[0].type ==
+diff --git a/chrome/browser/ui/autofill/key_press_handler_registration.cc b/chrome/browser/ui/autofill/key_press_handler_registration.cc
+index 2c38acd..cda68d2 100644
+--- a/chrome/browser/ui/autofill/key_press_handler_registration.cc
++++ b/chrome/browser/ui/autofill/key_press_handler_registration.cc
+@@ -16,12 +16,15 @@
+   Unregister();
+ }
+ 
+-void KeyPressHandlerRegistration::Register(content::RenderFrameHost* rfh,
+-                                           KeyPressHandler handler) {
++void KeyPressHandlerRegistration::Register(
++    content::GlobalRenderFrameHostId rfh_id,
++    KeyPressHandler handler) {
+   Unregister();
+-  rfh_ = rfh->GetGlobalId();
+-  handler_ = std::move(handler);
+-  rfh->GetRenderWidgetHost()->AddKeyPressEventCallback(handler_);
++  if (auto* rfh = content::RenderFrameHost::FromID(rfh_id)) {
++    rfh_ = rfh_id;
++    handler_ = std::move(handler);
++    rfh->GetRenderWidgetHost()->AddKeyPressEventCallback(handler_);
++  }
+ }
+ 
+ void KeyPressHandlerRegistration::Unregister() {
+diff --git a/chrome/browser/ui/autofill/key_press_handler_registration.h b/chrome/browser/ui/autofill/key_press_handler_registration.h
+index 11e6646..94064d9 100644
+--- a/chrome/browser/ui/autofill/key_press_handler_registration.h
++++ b/chrome/browser/ui/autofill/key_press_handler_registration.h
+@@ -8,10 +8,6 @@
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/render_widget_host.h"
+ 
+-namespace content {
+-class RenderFrameHost;
+-}  // namespace content
+-
+ namespace autofill {
+ 
+ // Owns the registration of a key press handler with the
+@@ -32,9 +28,11 @@
+   KeyPressHandlerRegistration();
+   ~KeyPressHandlerRegistration();
+ 
+-  // Registers `handler` to receive the key press events of `rfh`'s widget. A
+-  // prior registration, if any, is undone first.
+-  void Register(content::RenderFrameHost* rfh, KeyPressHandler handler);
++  // Registers `handler` to receive the key press events of `rfh_id`'s widget. A
++  // prior registration, if any, is undone first. No-op if the frame no longer
++  // exists.
++  void Register(content::GlobalRenderFrameHostId rfh_id,
++                KeyPressHandler handler);
+ 
+   // Undoes the registration of `Register()`. It is safe to call this function
+   // if nothing is registered or if the frame has been destroyed.
 diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.cc b/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.cc
 index 18b9744..77a463f 100644
 --- a/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.cc
