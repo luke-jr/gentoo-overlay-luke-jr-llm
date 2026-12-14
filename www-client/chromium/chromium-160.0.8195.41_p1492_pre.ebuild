@@ -43,9 +43,9 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 160.0.8195.39, the 160 branch's newest tag (8195@{#1322}), has no tarball: built from Google's
+# 160.0.8195.41, the 160 branch's newest tag (8195@{#1480}), has no tarball: built from Google's
 # lite tarball of 160.0.8195.11 plus
-# files/chromium-160.0.8195.11-to-160.0.8195.39.patch (see its header).
+# files/chromium-160.0.8195.11-to-160.0.8195.41.patch (see its header).
 CHROMIUM_TARBALL_PV="160.0.8195.11"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
@@ -197,13 +197,13 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.39 tag, up to #1403 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.41 tag, up to #1492 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), tab restore reading a closed window's tab groups after removing the window entry (crbugs
 # 585798277, 579214222; merged to 159), and tabs pending navigation shown with an empty favicon
 # (crbug 594773771; merged to 159).
 CHROMIUM_FIXES=(
-	chromium-160.0.8195.39-branch-fixes.patch
+	chromium-160.0.8195.41-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-tab-restore-focused-group-whole-window.patch
 	chromium-160-tab-ui-helper-pending-default-favicon.patch
