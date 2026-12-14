@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-99c11589f42316c82894fc2e3731459c222dc037 (refs/branch-heads/8195@{#1565}), for the
+aa62a2f2c83755b542854fb59f56248746b9475e (refs/branch-heads/8195@{#1569}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1565}.
+8195@{#1569}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..99c11589f423 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..aa62a2f2c837 and the
 dependencies whose DEPS revision changed: ANGLE 13067911ee6f..a5be525baf04 (under
 third_party/angle/), Dawn d195fcfa0b52..9cab66dc6244 (under third_party/dawn/), Skia
 02ef1ed07282..d1e1378ac330 (under third_party/skia/), V8 32da251c3c5a..9f2142d6a7e2 (under
@@ -37,6 +37,10 @@ Commits contributing to it (oldest first):
   c01757bb6ec2 Roll commits from side projects in M160 (Dawn 4daf3de329e1..9cab66dc6244, 8195@{#1562})
   b9039c47d681 [M160] [Media Router] Guard against MediaRouterDialogController destruction (8195@{#1563})
   99c11589f423 [M160] [css] Avoid cross-document TreeScope dirtying in DidMutate (8195@{#1565})
+  69cd7b6b28d7 [M160] [MIME handler] Load generic handlers under CSP sandbox (8195@{#1566})
+  43463a19caa0 [M160] [Commerce] Guard OnGetOnDemandProductInfo against re-entrant modification (8195@{#1567})
+  27286e17a677 [M160] [iOS][Gemini] Add core contextual cue shown and interaction metrics (8195@{#1568})
+  aa62a2f2c837 [M160] [Actor] Block file choosers opened while the actor controls a tab (8195@{#1569})
 Dependency commits of those rolls that touch kept files:
   82f1601b42a5 [M160] Metal: Cap MTLBuffer allocations to 2 GiB (ANGLE: src/libANGLE/renderer/metal/mtl_common.h)
   a5be525baf04 [M160] Vulkan: Deduce RGBX8/BGRX8 in VkImageImageSiblingVk for GL_RGB imports (ANGLE: scripts/code_generation_hashes/ANGLE_load_functions_table.json, scripts/code_generation_hashes/GL_format_map.json, src/libANGLE/es3_format_type_combinations.json, src/libANGLE/format_map_autogen.cpp, src/libANGLE/formatutils.cpp, src/libANGLE/renderer/load_functions_data.json, src/libANGLE/renderer/load_functions_table_autogen.cpp, src/libANGLE/renderer/vulkan/VkImageImageSiblingVk.cpp, src/libANGLE/validationES2.cpp)
@@ -55,7 +59,7 @@ Dependency commits of those rolls that touch kept files:
   9f2142d6a7e2 Version 16.0.141.25 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at 99c11589f423 (or ANGLE's a5be525baf04) (or Dawn's 9cab66dc6244) (or Skia's
+version at aa62a2f2c837 (or ANGLE's a5be525baf04) (or Dawn's 9cab66dc6244) (or Skia's
 d1e1378ac330) (or V8's 9f2142d6a7e2).
 
 Apply with git apply.
@@ -82,6 +86,178 @@ index ada0e97..71198359 100644
        "//components/translate/core/browser",
        "//components/translate/core/common",
      ]
+diff --git a/chrome/browser/actor/tools/file_picker_interceptor.cc b/chrome/browser/actor/tools/file_picker_interceptor.cc
+index e842d999..75478b1 100644
+--- a/chrome/browser/actor/tools/file_picker_interceptor.cc
++++ b/chrome/browser/actor/tools/file_picker_interceptor.cc
+@@ -12,9 +12,13 @@
+ #include "base/functional/bind.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/strings/escape.h"
++#include "chrome/browser/actor/actor_keyed_service.h"
++#include "chrome/browser/actor/actor_task.h"
++#include "chrome/browser/actor/execution_engine.h"
+ #include "components/actor/core/actor_features.h"
+ #include "components/actor/core/aggregated_journal.h"
+ #include "components/actor/core/journal_details_builder.h"
++#include "components/actor/public/mojom/actor_types.mojom.h"
+ #include "components/password_manager/core/browser/actor_login/actor_login_types.h"
+ #include "content/public/browser/document_user_data.h"
+ #include "content/public/browser/file_select_listener.h"
+@@ -90,6 +94,66 @@
+ 
+ DOCUMENT_USER_DATA_KEY_IMPL(HandedOutFiles);
+ 
++// If `kGlicActorBlockFilePicker` is enabled and an actor task controls
++// `web_contents`, cancels the file chooser request instead of letting the
++// native file picker be shown, fails the action being invoked with
++// `kFilePickerBlocked`, and returns true. The native picker cannot be operated
++// by the actor, and would otherwise block the task until the user dismisses it.
++// `listener` is only consumed when this returns true.
++bool MaybeBlockFileChooser(content::WebContents& web_contents,
++                           scoped_refptr<content::FileSelectListener>& listener,
++                           const FileChooserParams& params) {
++  if (!base::FeatureList::IsEnabled(kGlicActorBlockFilePicker)) {
++    return false;
++  }
++
++  // Resolve to the outermost WebContents so non-MPArch embedded guest views
++  // inside an actor-controlled tab are also matched against the acting task.
++  content::WebContents* outermost_web_contents =
++      web_contents.GetOutermostWebContents();
++  if (!outermost_web_contents) {
++    return false;
++  }
++
++  ActorKeyedService* actor_service =
++      ActorKeyedService::Get(outermost_web_contents->GetBrowserContext());
++  if (!actor_service) {
++    return false;
++  }
++
++  // Only choosers opened while the actor controls the tab are suppressed. Once
++  // the user has taken over, e.g. the task is paused, the page's file chooser
++  // works as usual.
++  const ActorTask* task =
++      actor_service->GetActingActorTaskForWebContents(outermost_web_contents);
++  if (!task) {
++    return false;
++  }
++
++  actor_service->GetJournal().Log(
++      outermost_web_contents->GetLastCommittedURL(), task->id(),
++      "FilePickerBlocked",
++      JournalDetailsBuilder().Add("mode", params.mode).Build());
++
++  // Settle the request as if the user dismissed the picker, so the page sees a
++  // `cancel` event rather than a chooser that never resolves.
++  listener->FileSelectionCanceled();
++  listener.reset();
++
++  // Fail the action that opened the chooser, e.g. a click on an
++  // `<input type=file>`, so the model learns that it needs the file upload tool
++  // instead. This is a no-op if no tool is being invoked, e.g. the chooser was
++  // opened by a script between actions; the chooser is suppressed regardless.
++  // Note: `FileChooser::OpenFileChooser` arrives on an unassociated Mojo pipe
++  // while tool completion uses `chrome_render_frame_`. Under deferred
++  // observation in a multi-action bundle (`kActorStabilizeOncePerBundle`), the
++  // engine may already have left `State::kToolInvoke` for the triggering click
++  // when this arrives; the chooser is still suppressed in all cases.
++  task->GetExecutionEngine().FailCurrentTool(
++      mojom::ActionResultCode::kFilePickerBlocked);
++  return true;
++}
++
+ }  // namespace
+ 
+ FilePickerInterceptor::FilePickerInterceptor(
+@@ -183,8 +247,8 @@
+     return false;
+   }
+ 
+-  // Only plain file open requests are answered. Save dialogs and directory
+-  // uploads are left to the regular path.
++  // Only plain file open requests are answered with staged files; save dialogs
++  // and directory uploads are declined here.
+   if (params.mode != FileChooserParams::Mode::kOpen &&
+       params.mode != FileChooserParams::Mode::kOpenMultiple) {
+     log_result(false, "unsupported_mode",
+@@ -192,9 +256,9 @@
+     return false;
+   }
+ 
+-  // Staged files exist only in memory and therefore have no native path. A
+-  // caller that needs one (e.g. `<input type=file webkitdirectory>`) has to go
+-  // through the regular file picker.
++  // Staged files exist only in memory and therefore have no native path, so
++  // requests that need one (e.g. `<input type=file webkitdirectory>`) cannot
++  // be answered here.
+   if (params.need_local_path) {
+     log_result(false, "need_local_path");
+     return false;
+@@ -324,23 +388,22 @@
+     content::RenderFrameHost& render_frame_host,
+     scoped_refptr<content::FileSelectListener>& listener,
+     const FileChooserParams& params) {
+-  if (!base::FeatureList::IsEnabled(kGlicActorFileUploadTool)) {
+-    return false;
+-  }
+-
+   content::WebContents* web_contents =
+       content::WebContents::FromRenderFrameHost(&render_frame_host);
+   if (!web_contents) {
+     return false;
+   }
+ 
+-  FilePickerInterceptor* interceptor =
+-      FilePickerInterceptor::FromWebContents(web_contents);
+-  if (!interceptor) {
+-    return false;
++  if (base::FeatureList::IsEnabled(kGlicActorFileUploadTool)) {
++    if (FilePickerInterceptor* interceptor =
++            FilePickerInterceptor::FromWebContents(web_contents);
++        interceptor &&
++        interceptor->HandleFileChooser(render_frame_host, listener, params)) {
++      return true;
++    }
+   }
+ 
+-  return interceptor->HandleFileChooser(render_frame_host, listener, params);
++  return MaybeBlockFileChooser(*web_contents, listener, params);
+ }
+ 
+ }  // namespace actor
+diff --git a/chrome/browser/actor/tools/file_picker_interceptor.h b/chrome/browser/actor/tools/file_picker_interceptor.h
+index 6b1725c..12a3770 100644
+--- a/chrome/browser/actor/tools/file_picker_interceptor.h
++++ b/chrome/browser/actor/tools/file_picker_interceptor.h
+@@ -92,8 +92,7 @@
+   // Fulfills a file chooser request using the staged files, then removes the
+   // interceptor, deleting `this`. Returns false if the request cannot be
+   // handled, e.g. because it does not come from the target document, in which
+-  // case the caller must fall back to the normal file picker path, `listener`
+-  // is left untouched and the staging stays in place.
++  // case `listener` is left untouched and the staging stays in place.
+   bool HandleFileChooser(content::RenderFrameHost& render_frame_host,
+                          scoped_refptr<content::FileSelectListener>& listener,
+                          const blink::mojom::FileChooserParams& params);
+@@ -132,9 +131,13 @@
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+ };
+ 
+-// Returns true if an actor task has staged files for the document in
+-// `render_frame_host` and the chooser request was answered with them.
+-// `listener` is only consumed when this returns true.
++// Returns true if the file chooser request from `render_frame_host` was
++// handled for an actor task, in which case no file picker must be shown:
++// either the task staged files for the document and the request was answered
++// with them, or `kGlicActorBlockFilePicker` is enabled and the task controls
++// the tab, in which case the request is canceled and the action being invoked
++// is failed with `kFilePickerBlocked`. `listener` is only consumed when this
++// returns true.
+ bool MaybeInterceptFileChooser(
+     content::RenderFrameHost& render_frame_host,
+     scoped_refptr<content::FileSelectListener>& listener,
 diff --git a/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.cc b/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.cc
 index 11742e0..34636df7 100644
 --- a/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.cc
@@ -472,6 +648,66 @@ index e1e6c336..4be56e2f 100644
    bool GetLoginContextShouldUseStrongMatching() const override;
    void RetrieveOtp(content::WebContents* web_contents,
                     const url::Origin& otp_frame_origin,
+diff --git a/chrome/browser/file_select_helper.cc b/chrome/browser/file_select_helper.cc
+index 64b6ee1..cd017ce0 100644
+--- a/chrome/browser/file_select_helper.cc
++++ b/chrome/browser/file_select_helper.cc
+@@ -656,9 +656,9 @@
+     content::RenderFrameHost* render_frame_host,
+     scoped_refptr<content::FileSelectListener> listener,
+     const FileChooserParams& params) {
+-  // An actor task acting on this tab may have staged files for upload, in
+-  // which case the request is answered with those files and no file picker is
+-  // shown.
++  // An actor task acting on this tab may handle the chooser request (either
++  // answering it with staged files or suppressing it while controlling the
++  // tab), in which case no file picker is shown.
+   if (actor::MaybeInterceptFileChooser(*render_frame_host, listener, params)) {
+     return;
+   }
+diff --git a/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc b/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
+index 28d55de7..8c302d0 100644
+--- a/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
++++ b/chrome/browser/plugins/plugin_response_interceptor_url_loader_throttle.cc
+@@ -197,16 +197,6 @@
+     return;
+   }
+ 
+-  // Chrome's PDF Extension does not work properly in the face of a restrictive
+-  // Content-Security-Policy, and does not currently respect the policy anyway.
+-  // Ignore CSP served on a PDF response. https://crbug.com/40328564
+-  if (extension_id == extension_misc::kPdfExtensionId &&
+-      response_head->headers) {
+-    // We still want to honor the frame-ancestors directive in the
+-    // AncestorThrottle.
+-    ClearAllButFrameAncestors(response_head);
+-  }
+-
+   // TODO(mcnee): Could this id just be an int instead? This is only used
+   // internally.
+   const std::string stream_id =
+@@ -312,6 +302,21 @@
+     response_head->mime_type = "text/html";
+   }
+ 
++  // Chrome's PDF Extension does not work properly in the face of a restrictive
++  // Content-Security-Policy, and does not currently respect the policy anyway.
++  // https://crbug.com/40328564
++  // A generic handler's embedder document holds only UA-generated markup, and
++  // a response `sandbox` on it would block the handler. So for the PDF
++  // extension and for generic handlers, clear the response's CSP except
++  // `frame-ancestors`, which `AncestorThrottle` still checks. The deep copy
++  // above keeps the original CSP for the handler's stream and the native
++  // fallback.
++  if ((is_for_generic_mime_handler ||
++       extension_id == extension_misc::kPdfExtensionId) &&
++      response_head->headers) {
++    ClearAllButFrameAncestors(response_head);
++  }
++
+   // `client_side_content_decoding_types` must be cleared to prevent the
+   // renderer from mistakenly decoding the `payload`.
+   response_head->client_side_content_decoding_types.clear();
 diff --git a/chrome/browser/ui/apps/BUILD.gn b/chrome/browser/ui/apps/BUILD.gn
 index e376024b..90b3c2e1 100644
 --- a/chrome/browser/ui/apps/BUILD.gn
@@ -1197,6 +1433,54 @@ index b4ee549..15a10098 100644
  }
  
  void ChipController::ResetPermissionRequestChip() {
+diff --git a/components/actor/core/actor_features.cc b/components/actor/core/actor_features.cc
+index c8d0dbb..d02c184 100644
+--- a/components/actor/core/actor_features.cc
++++ b/components/actor/core/actor_features.cc
+@@ -166,6 +166,8 @@
+ BASE_FEATURE(kGlicActorFileUploadToolCredentialedHostsOnly,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
++BASE_FEATURE(kGlicActorBlockFilePicker, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ BASE_FEATURE(kGlicActorTransientTasks, base::FEATURE_DISABLED_BY_DEFAULT);
+ const base::FeatureParam<bool> kGlicActorTransientTasksForceTransient{
+     &kGlicActorTransientTasks, "force_transient", false};
+diff --git a/components/actor/core/actor_features.h b/components/actor/core/actor_features.h
+index 9d27d73..9cb6744 100644
+--- a/components/actor/core/actor_features.h
++++ b/components/actor/core/actor_features.h
+@@ -147,6 +147,13 @@
+ // also lets files on any other host be uploaded.
+ BASE_DECLARE_FEATURE(kGlicActorFileUploadToolCredentialedHostsOnly);
+ 
++// Suppresses file choosers opened by a page while an actor task controls its
++// tab, e.g. because the actor clicked an `<input type=file>`, instead of
++// showing the native file picker. The action that opened the chooser fails
++// with `kFilePickerBlocked`. Choosers answered by the file upload tool are not
++// affected.
++BASE_DECLARE_FEATURE(kGlicActorBlockFilePicker);
++
+ BASE_DECLARE_FEATURE(kGlicActorTransientTasks);
+ extern const base::FeatureParam<bool> kGlicActorTransientTasksForceTransient;
+ extern const base::FeatureParam<base::TimeDelta> kGlicActorTransientTasksDelay;
+diff --git a/components/actor/public/mojom/actor_types.mojom b/components/actor/public/mojom/actor_types.mojom
+index 2d1377d..6f2b906 100644
+--- a/components/actor/public/mojom/actor_types.mojom
++++ b/components/actor/public/mojom/actor_types.mojom
+@@ -173,6 +173,12 @@
+   // The tab is already controlled by another task (active or paused).
+   kTabOwnedByAnotherTask = 55,
+ 
++  // The action made the page open a file chooser, e.g. by clicking an
++  // `<input type=file>`. The native file picker was suppressed, since it cannot
++  // be operated by the actor; files should be uploaded with the file upload
++  // tool instead.
++  kFilePickerBlocked = 56,
++
+   // Please see the comment above about adding new values.
+ 
+   ///////////////////////////////////////////////////////////////////////
 diff --git a/components/autofill/core/browser/payments/multiple_request_payments_network_interface_base.cc b/components/autofill/core/browser/payments/multiple_request_payments_network_interface_base.cc
 index c5a7cd5a..a9ca5bf 100644
 --- a/components/autofill/core/browser/payments/multiple_request_payments_network_interface_base.cc
@@ -1218,6 +1502,42 @@ index c5a7cd5a..a9ca5bf 100644
    payments_network_interface_->OnRequestFinished(request_operation_id_);
  }
  
+diff --git a/components/commerce/core/shopping_service.cc b/components/commerce/core/shopping_service.cc
+index a467754..53c14c77 100644
+--- a/components/commerce/core/shopping_service.cc
++++ b/components/commerce/core/shopping_service.cc
+@@ -1626,16 +1626,27 @@
+     return;
+   }
+ 
+-  for (auto& callback : it->second) {
++  // Copy `url` and extract/erase the entry before running callbacks so
++  // re-entrant calls cannot invalidate iterators, append to this completed
++  // request, or clobber newly-registered requests, and `url_copy` stays valid
++  // even if `url` aliases `it->first`.
++  const GURL url_copy = url;
++  std::vector<ProductInfoCallback> callbacks = std::move(it->second);
++  on_demand_product_info_callbacks_.erase(it);
++
++  base::WeakPtr<ShoppingService> weak_this = weak_ptr_factory_.GetWeakPtr();
++
++  for (auto& callback : callbacks) {
++    if (!weak_this) {
++      return;
++    }
+     // Make a copy based on the cached value.
+     std::optional<ProductInfo> clone;
+     if (info) {
+       clone.emplace(info.value());
+     }
+-    std::move(callback).Run(url, clone);
++    std::move(callback).Run(url_copy, clone);
+   }
+-
+-  on_demand_product_info_callbacks_.erase(url);
+ }
+ 
+ void ShoppingService::OnHistoryDeletions(
 diff --git a/components/media_router/browser/media_router_dialog_controller.cc b/components/media_router/browser/media_router_dialog_controller.cc
 index a06fdde..d840f21 100644
 --- a/components/media_router/browser/media_router_dialog_controller.cc
@@ -1564,6 +1884,38 @@ index eb846fb..4449e096 100644
    std::optional<base::TimeDelta> time_to_decision_for_test_;
  
    std::optional<bool> enabled_app_level_notification_permission_for_testing_;
+diff --git a/ios/chrome/browser/intelligence/bwg/metrics/BUILD.gn b/ios/chrome/browser/intelligence/bwg/metrics/BUILD.gn
+index b4bb7f51..ab09269 100644
+--- a/ios/chrome/browser/intelligence/bwg/metrics/BUILD.gn
++++ b/ios/chrome/browser/intelligence/bwg/metrics/BUILD.gn
+@@ -13,6 +13,7 @@
+     "//base",
+     "//components/contextual_cueing",
+     "//components/optimization_guide/core",
++    "//components/page_content_annotations/core",
+     "//ios/chrome/browser/assistant/ui:detent",
+     "//ios/chrome/browser/intelligence/bwg/utils:constants",
+     "//ios/public/provider/chrome/browser/bwg:gemini_api",
+@@ -31,6 +32,7 @@
+     "//base/test:test_support",
+     "//components/contextual_cueing",
+     "//components/optimization_guide/core",
++    "//components/page_content_annotations/core",
+     "//ios/chrome/browser/assistant/ui:detent",
+     "//ios/chrome/browser/intelligence/bwg/utils:constants",
+     "//ios/public/provider/chrome/browser/bwg:gemini_api",
+diff --git a/ios/chrome/browser/location_bar/badge/coordinator/BUILD.gn b/ios/chrome/browser/location_bar/badge/coordinator/BUILD.gn
+index 3fd6ed0a..6ec8b05 100644
+--- a/ios/chrome/browser/location_bar/badge/coordinator/BUILD.gn
++++ b/ios/chrome/browser/location_bar/badge/coordinator/BUILD.gn
+@@ -75,6 +75,7 @@
+     "//ios/chrome/browser/fullscreen/ui_bundled/test",
+     "//ios/chrome/browser/infobars/model",
+     "//ios/chrome/browser/infobars/model:badge",
++    "//ios/chrome/browser/intelligence/bwg/metrics",
+     "//ios/chrome/browser/intelligence/bwg/model:browser_agent",
+     "//ios/chrome/browser/intelligence/bwg/model:gemini_capabilities_manager_factory",
+     "//ios/chrome/browser/intelligence/bwg/model:gemini_service_factory",
 diff --git a/storage/browser/file_system/sandbox_directory_database.cc b/storage/browser/file_system/sandbox_directory_database.cc
 index d848acea..ca440d1 100644
 --- a/storage/browser/file_system/sandbox_directory_database.cc
