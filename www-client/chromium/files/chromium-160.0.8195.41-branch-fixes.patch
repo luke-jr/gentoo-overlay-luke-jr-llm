@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-5857ce50ce33c78437c6606ffffb487f0ce3dc70 (refs/branch-heads/8195@{#1515}), for the
+22e817b71d3953b0fad9760414ba48d60308b21a (refs/branch-heads/8195@{#1523}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1515}.
+8195@{#1523}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..5857ce50ce33 (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..22e817b71d39 (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.41
 tree's files): left out are files not in the release tarball,
@@ -19,9 +19,11 @@ Commits contributing to it (oldest first):
   396518200346 [M160] Omnibox: Defer AIM popup WebUI prewarming until after first tab paint (8195@{#1504})
   b0c087c14699 [M160] [Otp4Bd] Verify OTP origin against the filled login frame (8195@{#1511})
   5857ce50ce33 [M160] Handle skipped/locked root in ViewportDefiningElementDidChange (8195@{#1515})
+  55b031f9a170 [M160] Prevent multicol spanners inside non-atomic inline with filter. (8195@{#1521})
+  22e817b71d39 [M160] Do not force static position on top-layer canvas children (8195@{#1523})
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at 5857ce50ce33.
+version at 22e817b71d39.
 
 Apply with git apply.
 
@@ -860,6 +862,87 @@ index 685348b..6e4f274 100644
  
    switch (recovery_option) {
      case FAIL_ON_CORRUPTION:
+diff --git a/third_party/blink/renderer/core/css/resolver/style_adjuster.cc b/third_party/blink/renderer/core/css/resolver/style_adjuster.cc
+index e57b508..89bcc73a 100644
+--- a/third_party/blink/renderer/core/css/resolver/style_adjuster.cc
++++ b/third_party/blink/renderer/core/css/resolver/style_adjuster.cc
+@@ -772,10 +772,13 @@
+ }
+ 
+ // Direct children of a <canvas content=drawable> element have their style
+-// adjusted to be blockified and have static position.
++// adjusted to be blockified and have static position, unless they are
++// reparented out of the canvas (e.g. rendered in the top layer or as a
++// ::scroll-marker pseudo-element).
+ // See: https://github.com/WICG/html-in-canvas
+-static bool IsContentDrawableCanvasChild(const Element* element) {
+-  if (!element || !element->IsInCanvasSubtree()) {
++static bool IsContentDrawableCanvasChild(const Element* element, bool is_in_top_layer) {
++  if (!element || !element->IsInCanvasSubtree() || element->IsPseudoElement() ||
++      is_in_top_layer) {
+     return false;
+   }
+   const auto* parent_canvas = DynamicTo<HTMLCanvasElement>(
+@@ -787,8 +790,10 @@
+     ComputedStyleBuilder& builder,
+     const ComputedStyle& layout_parent_style,
+     const Element* element,
+-    Document* document) {
+-  bool is_immediate_canvas_child = IsContentDrawableCanvasChild(element);
++    Document* document,
++    bool is_in_top_layer) {
++  bool is_immediate_canvas_child =
++      IsContentDrawableCanvasChild(element, is_in_top_layer);
+ 
+   if ((layout_parent_style.BlockifiesChildren() && !HostIsInputFile(element)) ||
+       is_immediate_canvas_child) {
+@@ -808,9 +813,13 @@
+     }
+ 
+     if (is_immediate_canvas_child) {
+-      builder.SetIsContentDrawableCanvasChild();
++      builder.SetIsContentDrawableCanvasChild(true);
+       builder.SetPosition(EPosition::kStatic);
++    } else {
++      builder.SetIsContentDrawableCanvasChild(false);
+     }
++  } else {
++    builder.SetIsContentDrawableCanvasChild(false);
+   }
+ 
+   if (layout_parent_style.InlinifiesChildren() &&
+@@ -1237,7 +1246,8 @@
+ 
+     if (builder.StyleType() != kPseudoIdScrollMarker) {
+       AdjustStyleForDisplay(builder, layout_parent_style, element,
+-                            element ? &element->GetDocument() : nullptr);
++                            element ? &element->GetDocument() : nullptr,
++                            is_in_top_layer);
+     }
+ 
+     if (builder.StyleType() == kPseudoIdScrollMarkerGroup) {
+@@ -1270,6 +1280,7 @@
+     }
+   } else {
+     builder.SetIsInInlinifyingDisplay(false);
++    builder.SetIsContentDrawableCanvasChild(false);
+   }
+ 
+   // We don't adjust the first letter style earlier because we may change the
+diff --git a/third_party/blink/renderer/core/css/resolver/style_adjuster.h b/third_party/blink/renderer/core/css/resolver/style_adjuster.h
+index 5a49afc3..8cccdf5 100644
+--- a/third_party/blink/renderer/core/css/resolver/style_adjuster.h
++++ b/third_party/blink/renderer/core/css/resolver/style_adjuster.h
+@@ -49,7 +49,8 @@
+   static void AdjustStyleForDisplay(ComputedStyleBuilder&,
+                                     const ComputedStyle& layout_parent_style,
+                                     const Element*,
+-                                    Document*);
++                                    Document*,
++                                    bool is_in_top_layer);
+   static bool MayAdjustStyleForTheme(const ComputedStyle&);
+   static void AdjustOverscrollInertness(const StyleResolverState&,
+                                         std::optional<bool>& html_inert,
 diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
 index 26e2454..613d37f61 100644
 --- a/third_party/blink/renderer/core/css/style_engine.cc
@@ -895,3 +978,416 @@ index 26e2454..613d37f61 100644
        return;
      }
      // When the overflow style for documentElement changes to or from visible,
+diff --git a/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc b/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
+index 448e162..91064764 100644
+--- a/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
++++ b/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
+@@ -305,7 +305,8 @@
+   // The layout parent of a scroll marker is the scroll marker group, not
+   // the originating element of the scroll marker.
+   StyleAdjuster::AdjustStyleForDisplay(builder, layout_parent_style, this,
+-                                       &GetDocument());
++                                       &GetDocument(),
++                                       /*is_in_top_layer=*/false);
+   if (style.IsCSSInertIsInherited() &&
+       style.IsCSSInert() != layout_parent_style.IsCSSInert()) {
+     // A ::scroll-marker gets its inertness from its ::scroll-marker-group
+diff --git a/third_party/blink/renderer/core/layout/layout_box.cc b/third_party/blink/renderer/core/layout/layout_box.cc
+index 4db6dcc..5b551a1 100644
+--- a/third_party/blink/renderer/core/layout/layout_box.cc
++++ b/third_party/blink/renderer/core/layout/layout_box.cc
+@@ -643,8 +643,6 @@
+         MarkContainerChainForLayout();
+       }
+     }
+-    style_change_context.did_prevent_spanner_descendants =
+-        IsInsideMulticol() && ShouldPreventColumnSpannerDescendants();
+   }
+ 
+   LayoutBoxModelObject::StyleWillChange(diff, old_style, new_style,
+@@ -737,19 +735,6 @@
+       SetNeedsPaintPropertyUpdate();
+     }
+ 
+-    bool should_prevent_now =
+-        IsInsideMulticol() && ShouldPreventColumnSpannerDescendants();
+-    if (style_change_context.did_prevent_spanner_descendants !=
+-        should_prevent_now) {
+-      // Certain styles (transforms, formatting context roots, etc.) prevent
+-      // column spanners inside. If such styles have now been set, we need to
+-      // turn now-invalid spanners into regular block-level elements that
+-      // participate in the fragmentation context. If such styles have now been
+-      // removed, we need to turn regular block-level elements into now-valid
+-      // spanners. See https://drafts.csswg.org/css-multicol-1/#spanning-columns
+-      MarkColumnSpannerCandidatesForLayoutIfNeeded();
+-    }
+-
+     // When a fixed-position element changes between top-relative and
+     // bottom-relative positioning, invalidate paint properties to ensure
+     // IsAffectedByOuterViewportBoundsDelta() is re-evaluated on the next
+@@ -2799,7 +2784,7 @@
+   // This looks like a spanner, but if we're inside something unbreakable or
+   // something that establishes a new formatting context, it's not to be treated
+   // as one.
+-  return DoesAncestryAllowColumnSpanner(style);
++  return DoesAncestryAllowColumnSpanner();
+ }
+ 
+ bool LayoutBox::IsSelfValidColumnSpanner(const ComputedStyle& style) const {
+@@ -2821,86 +2806,6 @@
+   return true;
+ }
+ 
+-bool LayoutBox::DoesAncestryAllowColumnSpanner(
+-    const ComputedStyle& style) const {
+-  NOT_DESTROYED();
+-  DCHECK(IsInsideMulticol());
+-  for (const LayoutBox* ancestor = Parent()->EnclosingBox(); ancestor;
+-       ancestor = ancestor->ContainingBox()) {
+-    if (ancestor->IsMulticolContainer()) {
+-      return true;
+-    }
+-    if (ancestor->ShouldPreventColumnSpannerDescendants()) {
+-      return false;
+-    }
+-  }
+-  return false;
+-}
+-
+-bool LayoutBox::ShouldPreventColumnSpannerDescendants() const {
+-  NOT_DESTROYED();
+-
+-  if (IsSelfValidColumnSpanner()) {
+-    // No spanners inside spanners in the same multicol context.
+-    return true;
+-  }
+-
+-  const auto* block_flow = DynamicTo<LayoutBlockFlow>(this);
+-  if (!block_flow) {
+-    // Needs to be in a block-flow container, and not e.g. a table.
+-    return true;
+-  }
+-
+-  // Make sure that there's nothing about this ancestor that prevents `this`
+-  // from becoming a column spanner. We require the ancestor to participate in
+-  // the block formatting context established by the multicol container
+-  // (i.e. that there are no formatting contexts in-between). Transforms are
+-  // also forbidden, since they insist on being in the containing block chain
+-  // for everything inside, which will easily conflict with a spanners's need to
+-  // have the multicol container as its direct containing block.
+-  if (block_flow->IsMonolithic() || block_flow->CreatesNewFormattingContext() ||
+-      block_flow->CanContainFixedPositionObjects()) {
+-    return true;
+-  }
+-  DCHECK(!IsColumnSpanAll());
+-  return false;
+-}
+-
+-void LayoutBox::MarkColumnSpannerCandidatesForLayoutIfNeeded() {
+-  NOT_DESTROYED();
+-
+-  // This function examines relevant descendants, and its ancestry, but not
+-  // itself. It assumes that it has just changed whether it allows spanners
+-  // inside or not.
+-  DCHECK(IsInsideMulticol());
+-
+-  if (IsMulticolContainer() || IsSelfValidColumnSpanner()) {
+-    return;
+-  }
+-
+-  // First check if we really are inside multicol, and that nothing on the way
+-  // prevents descendants from becoming spanners.
+-  if (!DoesAncestryAllowColumnSpanner()) {
+-    return;
+-  }
+-
+-  // Look for spanner descendants, and mark them for layout.
+-  for (LayoutObject* descendant = NextInPreOrder(this); descendant;) {
+-    if (auto* box = DynamicTo<LayoutBox>(descendant)) {
+-      if (box->IsSelfValidColumnSpanner()) {
+-        box->MarkParentForSpannerOrOutOfFlowPositionedChange();
+-        descendant = descendant->NextInPreOrderAfterChildren(this);
+-        continue;
+-      }
+-      if (box->ShouldPreventColumnSpannerDescendants()) {
+-        descendant = descendant->NextInPreOrderAfterChildren(this);
+-        continue;
+-      }
+-    }
+-    descendant = descendant->NextInPreOrder(this);
+-  }
+-}
+-
+ void LayoutBox::RemovePositionedObjects(LayoutObject* stay_within) {
+   NOT_DESTROYED();
+ 
+diff --git a/third_party/blink/renderer/core/layout/layout_box.h b/third_party/blink/renderer/core/layout/layout_box.h
+index e25d8493..4cdb7e1 100644
+--- a/third_party/blink/renderer/core/layout/layout_box.h
++++ b/third_party/blink/renderer/core/layout/layout_box.h
+@@ -599,41 +599,8 @@
+   // reliably during style changes.
+   bool IsValidColumnSpannerInTree(const ComputedStyle&) const;
+ 
+-  // Return true if this box in itself is a valid column spanner, without
+-  // checking the ancestry whether it will actually become one. In order to
+-  // return true, `column-span` needs to be `all` and there are also certain
+-  // additional requirements to the box itself.
+-  bool IsSelfValidColumnSpanner(const ComputedStyle&) const;
+-  bool IsSelfValidColumnSpanner() const {
+-    NOT_DESTROYED();
+-    return IsSelfValidColumnSpanner(Style());
+-  }
+-
+-  // Return true if the ancestry between this box and the nearest multicol
+-  // container allows column spanners. Among other things, this box needs to be
+-  // in the block formatting context established by the columns, and there may
+-  // not be any transforms on the path. Note that this function doesn't care if
+-  // this box itself is `column-span:all` or not. It just checks if the ancestry
+-  // would allow for spanners at this location.
+-  bool DoesAncestryAllowColumnSpanner(const ComputedStyle&) const;
+-  bool DoesAncestryAllowColumnSpanner() const {
+-    NOT_DESTROYED();
+-    return DoesAncestryAllowColumnSpanner(Style());
+-  }
+-
+-  // Return true if this box prevents descendants from becoming column spanners.
+-  // This only performs checks on the box itself, and does not care whether or
+-  // not the box is inside an ancestry that allows spanners.
+-  bool ShouldPreventColumnSpannerDescendants() const;
+-
+-  // Mark (any) column spanner candidate descendants for layout. Descendants
+-  // with `column-span:all` may have become valid spanners, because this box no
+-  // longer prevents them from becoming a spanner (e.g. if a box used to
+-  // establish a transform, but not anymore (transforms disqualify descendants
+-  // from becoming spanners). Similarly, descendants with `column-span:all` that
+-  // were previously valid spanners, may now have become invalid, because this
+-  // box now e.g. sets a transform.
+-  void MarkColumnSpannerCandidatesForLayoutIfNeeded();
++  bool IsSelfValidColumnSpanner(const ComputedStyle&) const override;
++  using LayoutBoxModelObject::IsSelfValidColumnSpanner;
+ 
+   void RemovePositionedObjects(LayoutObject* stay_within);
+ 
+diff --git a/third_party/blink/renderer/core/layout/layout_box_model_object.cc b/third_party/blink/renderer/core/layout/layout_box_model_object.cc
+index 12357ea56..22cb127 100644
+--- a/third_party/blink/renderer/core/layout/layout_box_model_object.cc
++++ b/third_party/blink/renderer/core/layout/layout_box_model_object.cc
+@@ -130,14 +130,18 @@
+     const ComputedStyle& new_style,
+     StyleChangeContext& style_change_context) {
+   NOT_DESTROYED();
+-  // Change of stacked/stacking context status may cause change of this or
+-  // descendant PaintLayer's PaintingContainer, so we need to eagerly
+-  // invalidate the current PaintingContainer chain which may have painted
+-  // cached subsequences containing this object or descendant objects.
+-  if (old_style &&
+-      (IsStacked(*old_style) != IsStacked(new_style) ||
+-       IsStackingContext(*old_style) != IsStackingContext(new_style))) {
+-    ObjectPaintInvalidator(*this).SlowSetPaintingLayerNeedsRepaint();
++  if (old_style) {
++    // Change of stacked/stacking context status may cause change of this or
++    // descendant PaintLayer's PaintingContainer, so we need to eagerly
++    // invalidate the current PaintingContainer chain which may have painted
++    // cached subsequences containing this object or descendant objects.
++    if (IsStacked(*old_style) != IsStacked(new_style) ||
++        IsStackingContext(*old_style) != IsStackingContext(new_style)) {
++      ObjectPaintInvalidator(*this).SlowSetPaintingLayerNeedsRepaint();
++    }
++
++    style_change_context.did_prevent_spanner_descendants =
++        IsInsideMulticol() && ShouldPreventColumnSpannerDescendants();
+   }
+ 
+   LayoutObject::StyleWillChange(diff, old_style, new_style,
+@@ -277,6 +281,20 @@
+         fixed_container->RemovePositionedObjects(this);
+       }
+     }
++
++    bool should_prevent_now =
++        IsInsideMulticol() && ShouldPreventColumnSpannerDescendants();
++    if (style_change_context.did_prevent_spanner_descendants !=
++        should_prevent_now) {
++      // Certain styles (transforms, filters, formatting context roots, etc.)
++      // prevent column spanners inside. If such styles have now been set, we
++      // need to turn now-invalid spanners into regular block-level elements
++      // that participate in the fragmentation context. If such styles have now
++      // been removed, we need to turn regular block-level elements into
++      // now-valid spanners. See
++      // https://drafts.csswg.org/css-multicol-1/#spanning-columns
++      MarkColumnSpannerCandidatesForLayoutIfNeeded();
++    }
+   }
+ 
+   if (Layer()) {
+@@ -344,6 +362,99 @@
+   }
+ }
+ 
++bool LayoutBoxModelObject::DoesAncestryAllowColumnSpanner() const {
++  NOT_DESTROYED();
++  DCHECK(IsInsideMulticol());
++  for (const LayoutObject* ancestor = Parent(); ancestor;
++       ancestor = ancestor->Parent()) {
++    if (ancestor->IsMulticolContainer()) {
++      return true;
++    }
++    if (const auto* box_model_object =
++            DynamicTo<LayoutBoxModelObject>(ancestor)) {
++      if (box_model_object->ShouldPreventColumnSpannerDescendants()) {
++        return false;
++      }
++    }
++  }
++  return false;
++}
++
++bool LayoutBoxModelObject::ShouldPreventColumnSpannerDescendants() const {
++  NOT_DESTROYED();
++  if (IsSelfValidColumnSpanner()) {
++    // No spanners inside spanners in the same multicol context.
++    return true;
++  }
++
++  // Anything that can contain fixed-positioned boxes (such transforms, filters,
++  // and other types of layout containment) may not contain spanners, since they
++  // insist on being in the containing block chain for everything inside, which
++  // will easily conflict with a spanners's need to have the multicol container
++  // as its direct containing block. Note that even non-atomic inlines may
++  // establish filters.
++  if (CanContainFixedPositionObjects()) {
++    return true;
++  }
++
++  if (!IsA<LayoutBox>(this)) {
++    // Apart from the above, nothing else prevents non-atomic inlines from
++    // containing spanners.
++    return false;
++  }
++
++  const auto* block_flow = DynamicTo<LayoutBlockFlow>(this);
++  if (!block_flow) {
++    // Needs to be in a block-flow container, and not e.g. a table.
++    return true;
++  }
++
++  // The ancestor needs to participate in the block formatting context
++  // established by the multicol container (so that there are no formatting
++  // contexts in-between). The ancestor also needs to actually participate in
++  // the fragmentation context (i.e. not be monolithic). Otherwise we must
++  // prevent spanners inside.
++  if (block_flow->IsMonolithic() || block_flow->CreatesNewFormattingContext()) {
++    return true;
++  }
++  DCHECK(!IsColumnSpanAll());
++  return false;
++}
++
++void LayoutBoxModelObject::MarkColumnSpannerCandidatesForLayoutIfNeeded() {
++  NOT_DESTROYED();
++  // This function examines relevant descendants, and its ancestry, but not
++  // itself. It assumes that it has just changed whether it allows spanners
++  // inside or not.
++  DCHECK(IsInsideMulticol());
++
++  if (IsMulticolContainer() || IsSelfValidColumnSpanner()) {
++    return;
++  }
++
++  // First check if we really are inside multicol, and that nothing on the way
++  // prevents descendants from becoming spanners.
++  if (!DoesAncestryAllowColumnSpanner()) {
++    return;
++  }
++
++  // Look for spanner descendants, and mark them for layout.
++  for (LayoutObject* descendant = NextInPreOrder(this); descendant;) {
++    if (auto* box = DynamicTo<LayoutBox>(descendant)) {
++      if (box->IsSelfValidColumnSpanner()) {
++        box->MarkParentForSpannerOrOutOfFlowPositionedChange();
++        descendant = descendant->NextInPreOrderAfterChildren(this);
++        continue;
++      }
++      if (box->ShouldPreventColumnSpannerDescendants()) {
++        descendant = descendant->NextInPreOrderAfterChildren(this);
++        continue;
++      }
++    }
++    descendant = descendant->NextInPreOrder(this);
++  }
++}
++
+ void LayoutBoxModelObject::CreateLayerAfterStyleChange() {
+   NOT_DESTROYED();
+   DCHECK(!HasLayer() && !Layer());
+diff --git a/third_party/blink/renderer/core/layout/layout_box_model_object.h b/third_party/blink/renderer/core/layout/layout_box_model_object.h
+index 8a569c516..0fd8847 100644
+--- a/third_party/blink/renderer/core/layout/layout_box_model_object.h
++++ b/third_party/blink/renderer/core/layout/layout_box_model_object.h
+@@ -271,6 +271,43 @@
+                       const ComputedStyle* old_style,
+                       const ComputedStyle& new_style,
+                       const StyleChangeContext&) override;
++
++  // Return true if the ancestry between this object and the nearest multicol
++  // container allows column spanners. Among other things, this object needs to
++  // be in the block formatting context established by the columns, and there
++  // may not be any transforms, filters, or other types of layout containment on
++  // the path. Note that this function doesn't care if this object itself is
++  // `column-span:all` or not. It just checks if the ancestry would allow for
++  // spanners at this location.
++  bool DoesAncestryAllowColumnSpanner() const;
++
++  // Return true if this object prevents descendants from becoming column
++  // spanners.  This only performs checks on the object itself, and does not
++  // care whether or not the object is inside an ancestry that allows spanners.
++  bool ShouldPreventColumnSpannerDescendants() const;
++
++  // Mark (any) column spanner candidate descendants for layout. Descendants
++  // with `column-span:all` may have become valid spanners, because this object
++  // no longer prevents them from becoming a spanner (e.g. if an object used to
++  // establish a transform, but not anymore (transforms disqualify descendants
++  // from becoming spanners). Similarly, descendants with `column-span:all` that
++  // were previously valid spanners, may now have become invalid, because this
++  // object now e.g. sets a transform or a filter.
++  void MarkColumnSpannerCandidatesForLayoutIfNeeded();
++
++  // Return true if this box in itself is a valid column spanner, without
++  // checking the ancestry whether it will actually become one. In order to
++  // return true, `column-span` needs to be `all` and there are also certain
++  // additional requirements to the box itself.
++  virtual bool IsSelfValidColumnSpanner(const ComputedStyle&) const {
++    NOT_DESTROYED();
++    return false;
++  }
++  bool IsSelfValidColumnSpanner() const {
++    NOT_DESTROYED();
++    return IsSelfValidColumnSpanner(Style());
++  }
++
+   virtual bool ComputeCanCompositeBackgroundAttachmentFixed() const {
+     NOT_DESTROYED();
+     return false;
+diff --git a/third_party/blink/renderer/core/style/computed_style_extra_fields.json5 b/third_party/blink/renderer/core/style/computed_style_extra_fields.json5
+index 21096656..4284ac1 100644
+--- a/third_party/blink/renderer/core/style/computed_style_extra_fields.json5
++++ b/third_party/blink/renderer/core/style/computed_style_extra_fields.json5
+@@ -1114,13 +1114,16 @@
+     },
+     // Set to true on elements which are either:
+     // 1. An element that generates a child box of a content=drawable <canvas>
++    //    (false for elements rendered in the top layer, which are reparented
++    //    to LayoutView).
+     // 2. display:contents ancestors of (1).
+     //
+     // The flag is used to invalidate style such that old/new direct child box
+     // elements are updated correctly for display type changes.
+     {
+       name: "IsContentDrawableCanvasChild",
+-      field_template: "monotonic_flag",
++      field_template: "primitive",
++      type_name: "bool",
+       default_value: "false",
+       custom_compare: true,
+     },
