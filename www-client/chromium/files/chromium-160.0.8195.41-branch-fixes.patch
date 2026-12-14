@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-39651820034655876b6f6d1db43154d02232d428 (refs/branch-heads/8195@{#1504}), for the
+458f2669aa7bd055af146d881bea08d9857d0f1d (refs/branch-heads/8195@{#1512}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1504}.
+8195@{#1511}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..396518200346 (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..458f2669aa7b (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.41
 tree's files): left out are files not in the release tarball,
@@ -17,12 +17,238 @@ Commits contributing to it (oldest first):
   ed85f3c6b86e [M160] apps: Open only HTTP(S) URLs externally from ChromeAppDelegate (8195@{#1484})
   7019082e68cf [M160] Only repair sandbox file system databases when they are corrupt (8195@{#1492})
   396518200346 [M160] Omnibox: Defer AIM popup WebUI prewarming until after first tab paint (8195@{#1504})
+  b0c087c14699 [M160] [Otp4Bd] Verify OTP origin against the filled login frame (8195@{#1511})
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at 396518200346.
+version at 458f2669aa7b.
 
 Apply with git apply.
 
+diff --git a/chrome/browser/actor/BUILD.gn b/chrome/browser/actor/BUILD.gn
+index ada0e97..71198359 100644
+--- a/chrome/browser/actor/BUILD.gn
++++ b/chrome/browser/actor/BUILD.gn
+@@ -810,14 +810,17 @@
+       "//chrome/browser/page_content_annotations:extraction_service",
+       "//chrome/browser/password_manager",
+       "//chrome/browser/password_manager:test_support",
++      "//chrome/browser/password_manager/factories",
+       "//chrome/browser/translate:test_support",
+       "//chrome/browser/ui/views:file_system_access_test_support",
+       "//components/autofill/core/browser:test_support",
+       "//components/autofill/core/browser/actor:test_support",
+       "//components/keyed_service/core",
+       "//components/page_content_annotations/content",
++      "//components/password_manager/content/browser",
+       "//components/password_manager/core/browser",
+       "//components/password_manager/core/browser:password_switches",
++      "//components/password_manager/core/browser:test_support",
+       "//components/translate/core/browser",
+       "//components/translate/core/common",
+     ]
+diff --git a/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.cc b/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.cc
+index 11742e0..34636df7 100644
+--- a/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.cc
++++ b/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.cc
+@@ -8,6 +8,7 @@
+ #include <ostream>
+ #include <utility>
+ 
++#include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/notreached.h"
+@@ -20,6 +21,8 @@
+ 
+ namespace actor {
+ 
++BASE_FEATURE(kActorOtpVerifyLoginFormOrigin, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ namespace {
+ 
+ using Result = ActorLoginFlowVerifier::Result;
+@@ -69,11 +72,17 @@
+     const url::Origin& otp_frame_origin,
+     const url::Origin& main_frame_origin,
+     std::optional<url::Origin> context_origin,
++    std::optional<url::Origin> login_form_origin,
+     bool should_use_strong_matching,
+     base::OnceCallback<std::optional<autofill::ActorLoginContext>()>
+         consume_context_callback,
+     base::OnceCallback<void(Result)> callback) {
+-  if (!context_origin.has_value()) {
++  // TODO(crbug.com/587347066): When `kActorOtpVerifyLoginFormOrigin` is
++  // removed, always return early if `login_form_origin` is missing and pass it
++  // on unwrapped, like `context_origin`.
++  if (!context_origin.has_value() ||
++      (!login_form_origin.has_value() &&
++       base::FeatureList::IsEnabled(kActorOtpVerifyLoginFormOrigin))) {
+     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE,
+         base::BindOnce(std::move(callback), Result::kNoActorLoginContext));
+@@ -89,7 +98,7 @@
+       base::BindOnce(&ActorLoginFlowVerifier::OnMainFrameOriginMatchEvaluated,
+                      weak_ptr_factory_.GetWeakPtr(), otp_frame_id,
+                      otp_frame_origin, *context_origin,
+-                     should_use_strong_matching,
++                     std::move(login_form_origin), should_use_strong_matching,
+                      std::move(consume_context_callback), std::move(callback)));
+ }
+ 
+@@ -97,6 +106,7 @@
+     content::FrameTreeNodeId otp_frame_id,
+     const url::Origin& otp_frame_origin,
+     const url::Origin& context_origin,
++    std::optional<url::Origin> login_form_origin,
+     bool should_use_strong_matching,
+     base::OnceCallback<std::optional<autofill::ActorLoginContext>()>
+         consume_context_callback,
+@@ -117,19 +127,22 @@
+     return;
+   }
+ 
+-  // Last check: verify OTP form origin and main frame origin are related.
+-  // We need to make sure that we don't skip user confirmation for OTPs that do
+-  // not belong to actor login flows. Actor login fills credentials in all
+-  // iframes that it considers trustworthy because it doesn't know which one
+-  // contains the correct login form. It also uses 2 different trust levels
+-  // (based on user permission type), both are based on iframe's and main
+-  // frame's origins. This method needs to match the same trust levels, hence
+-  // the `should_use_strong_matching` parameter. To avoid checking each filled
+-  // frame, we try to match the OTP form's origin with the origin of the main
+-  // frame where actor login flow started and rely on the fact that affiliations
+-  // are transitive.
++  // Compare the OTP form's origin with the login form's origin (the frame that
++  // received the password), not with the main frame's origin. They can differ:
++  // e.g. the main frame www.example.com embeds a login form from
++  // login.example.com. If the OTP form is in the main frame, comparing against
++  // the main frame always gives an exact match and skips the strong-matching
++  // check for "Always allow" credentials.
++  // TODO(crbug.com/587347066): When `kActorOtpVerifyLoginFormOrigin` is
++  // removed, `login_form_origin` arrives unwrapped. Use it directly here and
++  // drop `expected_otp_origin` and the `context_origin` parameter.
++  const url::Origin& expected_otp_origin =
++      (login_form_origin.has_value() &&
++       base::FeatureList::IsEnabled(kActorOtpVerifyLoginFormOrigin))
++          ? *login_form_origin
++          : context_origin;
+   domain_relation_checker_.Check(
+-      context_origin, otp_frame_origin,
++      expected_otp_origin, otp_frame_origin,
+       base::BindOnce(&ActorLoginFlowVerifier::OnOtpFrameOriginMatchEvaluated,
+                      weak_ptr_factory_.GetWeakPtr(), otp_frame_id,
+                      should_use_strong_matching,
+diff --git a/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.h b/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.h
+index d8a1327b..0296a7e 100644
+--- a/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.h
++++ b/chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.h
+@@ -8,6 +8,7 @@
+ #include <iosfwd>
+ #include <optional>
+ 
++#include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/weak_ptr.h"
+ #include "chrome/browser/autofill/actor/one_time_tokens/actor_login_context.h"
+@@ -21,6 +22,11 @@
+ 
+ namespace actor {
+ 
++// Kill switch for checking the OTP frame origin against the origin of the frame
++// where Actor Login filled the password, instead of the main frame origin.
++// Enabled by default.
++BASE_DECLARE_FEATURE(kActorOtpVerifyLoginFormOrigin);
++
+ // Verifies whether an OTP filling attempt corresponds to a valid actor login
+ // flow.
+ class ActorLoginFlowVerifier {
+@@ -74,20 +80,24 @@
+   // This is used to determine if we can skip the confirmation UI.
+   //
+   // The verification consists of the following checks:
+-  // 1. Verify the target OTP frame was tracked during the login attempt
++  // 1. Verify the current main frame origin matches (exact or affiliated) the
++  //    main frame origin where the login attempt started (`context_origin`).
++  // 2. Verify the target OTP frame origin is related to the filled login form's
++  //    origin (`login_form_origin`) via `DomainRelationChecker`, and that the
++  //    match strength complies with `should_use_strong_matching` (rejecting
++  //    grouped affiliations, and allowing PSL only for weak matching, i.e. when
++  //    the credential has no persistent "Always allow" permission and the user
++  //    selected it in the credential prompt during this run).
++  // 3. Verify the target OTP frame was tracked during the login attempt
+   //    (checked via `navigations_per_frame` in `ActorLoginContext`).
+-  // 2. Verify that no tracked login frames have navigated more than once
++  // 4. Verify that no tracked login frames have navigated more than once
+   //    (multiple redirects likely exit the sign-in flow).
+-  // 3. Verify the OTP frame origin is related to the main frame origin of the
+-  //    login attempt (via `DomainRelationChecker`).
+-  // 4. Verify the match strength complies with `should_use_strong_matching`
+-  //    (rejecting grouped affiliations, and allowing PSL only for weak
+-  //    matching).
+   virtual void VerifyIsActorLoginFlow(
+       content::FrameTreeNodeId otp_frame_id,
+       const url::Origin& otp_frame_origin,
+       const url::Origin& main_frame_origin,
+       std::optional<url::Origin> context_origin,
++      std::optional<url::Origin> login_form_origin,
+       bool should_use_strong_matching,
+       base::OnceCallback<std::optional<autofill::ActorLoginContext>()>
+           consume_context_callback,
+@@ -98,6 +108,7 @@
+       content::FrameTreeNodeId otp_frame_id,
+       const url::Origin& otp_frame_origin,
+       const url::Origin& context_origin,
++      std::optional<url::Origin> login_form_origin,
+       bool should_use_strong_matching,
+       base::OnceCallback<std::optional<autofill::ActorLoginContext>()>
+           consume_context_callback,
+diff --git a/chrome/browser/actor/tools/one_time_token/attempt_otp_filling_tool.cc b/chrome/browser/actor/tools/one_time_token/attempt_otp_filling_tool.cc
+index e2761b1..5da1784 100644
+--- a/chrome/browser/actor/tools/one_time_token/attempt_otp_filling_tool.cc
++++ b/chrome/browser/actor/tools/one_time_token/attempt_otp_filling_tool.cc
+@@ -594,6 +594,10 @@
+       tool_delegate()
+           .GetActorOneTimeTokenFillingService()
+           .GetLoginContextOrigin();
++  std::optional<url::Origin> login_form_origin =
++      tool_delegate()
++          .GetActorOneTimeTokenFillingService()
++          .GetLoginContextFormOrigin();
+   bool should_use_strong_matching =
+       tool_delegate()
+           .GetActorOneTimeTokenFillingService()
+@@ -620,7 +624,8 @@
+       AttemptOtpFillingToolEvent::kCancelledDuringLoginFlowVerification;
+   actor_login_flow_verifier_->VerifyIsActorLoginFlow(
+       otp_frame->GetFrameTreeNodeId(), otp_frame->GetLastCommittedOrigin(),
+-      main_frame_origin, context_origin, should_use_strong_matching,
++      main_frame_origin, std::move(context_origin),
++      std::move(login_form_origin), should_use_strong_matching,
+       base::BindOnce(
+           [](base::WeakPtr<autofill::ActorOneTimeTokenFillingService> service)
+               -> std::optional<autofill::ActorLoginContext> {
+diff --git a/chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.cc b/chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.cc
+index bc3768f..297715e6 100644
+--- a/chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.cc
++++ b/chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.cc
+@@ -748,7 +748,7 @@
+   return base::BindOnce(
+       [](base::WeakPtr<autofill::ActorOneTimeTokenFillingService> service,
+          ActorSurfaceHandle actor_surface_handle, const url::Origin& origin,
+-         bool should_use_strong_matching,
++         bool should_use_strong_matching, const url::Origin& login_form_origin,
+          base::span<const int> global_frame_ids) {
+         if (!service) {
+           return;
+@@ -756,7 +756,7 @@
+         ActorSurface* actor_surface = actor_surface_handle.Get();
+         service->OnPasswordFillingStarted(
+             actor_surface ? actor_surface->GetWebContents() : nullptr, origin,
+-            should_use_strong_matching, global_frame_ids);
++            login_form_origin, should_use_strong_matching, global_frame_ids);
+       },
+       tool_delegate().GetActorOneTimeTokenFillingService().GetWeakPtr(),
+       actor_surface_handle_, credential.request_origin,
 diff --git a/chrome/browser/apps/platform_apps/BUILD.gn b/chrome/browser/apps/platform_apps/BUILD.gn
 index 6083e2c4..bf0304bc5 100644
 --- a/chrome/browser/apps/platform_apps/BUILD.gn
@@ -43,6 +269,173 @@ index 6083e2c4..bf0304bc5 100644
      "//chrome/browser/sync_file_system",
      "//chrome/browser/sync_file_system:test_support",
      "//chrome/browser/ui/apps",
+diff --git a/chrome/browser/autofill/actor/one_time_tokens/actor_login_context.cc b/chrome/browser/autofill/actor/one_time_tokens/actor_login_context.cc
+index 9d828a2..87c6361 100644
+--- a/chrome/browser/autofill/actor/one_time_tokens/actor_login_context.cc
++++ b/chrome/browser/autofill/actor/one_time_tokens/actor_login_context.cc
+@@ -14,7 +14,18 @@
+     url::Origin origin,
+     bool should_use_strong_matching,
+     base::flat_map<content::FrameTreeNodeId, int> navigations_per_frame)
++    : ActorLoginContext(origin,
++                        origin,
++                        should_use_strong_matching,
++                        std::move(navigations_per_frame)) {}
++
++ActorLoginContext::ActorLoginContext(
++    url::Origin origin,
++    url::Origin login_form_origin,
++    bool should_use_strong_matching,
++    base::flat_map<content::FrameTreeNodeId, int> navigations_per_frame)
+     : origin(std::move(origin)),
++      login_form_origin(std::move(login_form_origin)),
+       should_use_strong_matching(should_use_strong_matching),
+       navigations_per_frame(std::move(navigations_per_frame)) {}
+ 
+diff --git a/chrome/browser/autofill/actor/one_time_tokens/actor_login_context.h b/chrome/browser/autofill/actor/one_time_tokens/actor_login_context.h
+index 3961829..4d1bf1f 100644
+--- a/chrome/browser/autofill/actor/one_time_tokens/actor_login_context.h
++++ b/chrome/browser/autofill/actor/one_time_tokens/actor_login_context.h
+@@ -17,17 +17,30 @@
+ // the same login flow.
+ struct ActorLoginContext {
+   ActorLoginContext();
++  // Sets `login_form_origin` to `origin`.
++  // TODO(crbug.com/585388010): Remove this constructor and pass
++  // `login_form_origin` explicitly in tests.
+   ActorLoginContext(
+       url::Origin origin,
+       bool should_use_strong_matching,
+       base::flat_map<content::FrameTreeNodeId, int> navigations_per_frame);
++  ActorLoginContext(
++      url::Origin origin,
++      url::Origin login_form_origin,
++      bool should_use_strong_matching,
++      base::flat_map<content::FrameTreeNodeId, int> navigations_per_frame);
+   ActorLoginContext(const ActorLoginContext&);
+   ActorLoginContext(ActorLoginContext&&);
+   ActorLoginContext& operator=(const ActorLoginContext&);
+   ActorLoginContext& operator=(ActorLoginContext&&);
+   ~ActorLoginContext();
+ 
++  // The main-frame request origin where the actor login flow started.
+   url::Origin origin;
++  // The origin of the frame where password filling occurred. Differs from
++  // `origin` when credentials are filled into a child iframe (Actor Login
++  // only fills same-site frames).
++  url::Origin login_form_origin;
+   bool should_use_strong_matching = false;
+   // Maps `FrameTreeNodeId` to its specific navigation count, the main frame
+   // is part of this map as well.
+diff --git a/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service.h b/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service.h
+index f2aced2..b929380c 100644
+--- a/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service.h
++++ b/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service.h
+@@ -84,8 +84,12 @@
+   // Called once before filling starts.
+   // `web_contents`: The WebContents where the login filling attempt is
+   //     happening. May be null, in which case this is a no-op.
+-  // `origin`: The request origin of the credential being filled. This
+-  //     parameter is pass-through and stored directly in `ActorLoginContext`.
++  // `origin`: The request origin (primary main frame) of the credential being
++  //     filled. This parameter is pass-through and stored directly in
++  //     `ActorLoginContext`.
++  // `login_form_origin`: The origin of the frame where password filling is
++  //     occurring. Stored directly in `ActorLoginContext` to verify subsequent
++  //     OTP frame origins.
+   // `should_use_strong_matching`: Whether strong matching (exact origin match
+   //     or strong affiliations) is required when verifying if subsequent OTP
+   //     forms belong to this flow. This parameter is pass-through and stored
+@@ -94,14 +98,15 @@
+   //     filling will occur. Passed as `int` rather than `FrameTreeNodeId`
+   //     because these IDs are extracted in `components/password_manager`,
+   //     which cannot depend on `content::FrameTreeNodeId`. Unlike the prior
+-  //     parameters (`origin` and `should_use_strong_matching`), frames are
+-  //     actively tracked by observing navigations in this class and do not rely
+-  //     on the prior parameters. Note that navigation counting for these frames
+-  //     does not take into account whether a frame's origin changes across
+-  //     navigations.
++  //     parameters (`origin`, `login_form_origin`, and
++  //     `should_use_strong_matching`), frames are actively tracked by observing
++  //     navigations in this class and do not rely on the prior parameters. Note
++  //     that navigation counting for these frames does not take into account
++  //     whether a frame's origin changes across navigations.
+   virtual void OnPasswordFillingStarted(
+       content::WebContents* web_contents,
+       const url::Origin& origin,
++      const url::Origin& login_form_origin,
+       bool should_use_strong_matching,
+       base::span<const int> global_frame_ids) = 0;
+ 
+@@ -112,9 +117,12 @@
+   // ensures that OTP tracking is only used once per actor login attempt.
+   virtual std::optional<ActorLoginContext> ConsumeLoginContext() = 0;
+ 
+-  // Returns the origin of the active login context, if any.
++  // Returns the main-frame origin of the active login context, if any.
+   virtual std::optional<url::Origin> GetLoginContextOrigin() const = 0;
+ 
++  // Returns the filled login form origin of the active login context, if any.
++  virtual std::optional<url::Origin> GetLoginContextFormOrigin() const = 0;
++
+   // Returns whether strong matching should be used for the active login
+   // context, or false if no active login context exists.
+   virtual bool GetLoginContextShouldUseStrongMatching() const = 0;
+diff --git a/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.cc b/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.cc
+index 10fd24d..505af8a4 100644
+--- a/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.cc
++++ b/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.cc
+@@ -246,6 +246,7 @@
+ void ActorOneTimeTokenFillingServiceImpl::OnPasswordFillingStarted(
+     content::WebContents* web_contents,
+     const url::Origin& origin,
++    const url::Origin& login_form_origin,
+     bool should_use_strong_matching,
+     base::span<const int> global_frame_ids) {
+   if (!web_contents) {
+@@ -258,7 +259,8 @@
+         return std::pair(content::FrameTreeNodeId(frame_id), 0);
+       });
+   initial_navigations.emplace_back(sign_in_main_frame_id, 0);
+-  active_login_context_ = {origin, should_use_strong_matching,
++  active_login_context_ = {origin, login_form_origin,
++                           should_use_strong_matching,
+                            base::flat_map<content::FrameTreeNodeId, int>(
+                                std::move(initial_navigations))};
+   Observe(web_contents);
+@@ -296,6 +298,14 @@
+   return active_login_context_->origin;
+ }
+ 
++std::optional<url::Origin>
++ActorOneTimeTokenFillingServiceImpl::GetLoginContextFormOrigin() const {
++  if (!active_login_context_) {
++    return std::nullopt;
++  }
++  return active_login_context_->login_form_origin;
++}
++
+ bool ActorOneTimeTokenFillingServiceImpl::
+     GetLoginContextShouldUseStrongMatching() const {
+   return active_login_context_.has_value() &&
+diff --git a/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.h b/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.h
+index e1e6c336..4be56e2f 100644
+--- a/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.h
++++ b/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.h
+@@ -65,11 +65,13 @@
+   void OnPasswordFillingStarted(
+       content::WebContents* web_contents,
+       const url::Origin& origin,
++      const url::Origin& login_form_origin,
+       bool should_use_strong_matching,
+       base::span<const int> global_frame_ids) override;
+   void AbortLoginTracking() override;
+   std::optional<ActorLoginContext> ConsumeLoginContext() override;
+   std::optional<url::Origin> GetLoginContextOrigin() const override;
++  std::optional<url::Origin> GetLoginContextFormOrigin() const override;
+   bool GetLoginContextShouldUseStrongMatching() const override;
+   void RetrieveOtp(content::WebContents* web_contents,
+                    const url::Origin& otp_frame_origin,
 diff --git a/chrome/browser/ui/apps/BUILD.gn b/chrome/browser/ui/apps/BUILD.gn
 index e376024b..90b3c2e1 100644
 --- a/chrome/browser/ui/apps/BUILD.gn
@@ -280,6 +673,82 @@ index 438a063..aae6d19b 100644
  BASE_DECLARE_FEATURE(kOmniboxWebUIPopupDeferCreation);
  // When true, the deferred suggestion popup content is not created after every
  // browser window's first presentation, only once the omnibox has been focused
+diff --git a/components/password_manager/core/browser/actor_login/actor_login_types.h b/components/password_manager/core/browser/actor_login/actor_login_types.h
+index 43f9ba8..73e2781 100644
+--- a/components/password_manager/core/browser/actor_login/actor_login_types.h
++++ b/components/password_manager/core/browser/actor_login/actor_login_types.h
+@@ -203,8 +203,12 @@
+ // filling.
+ bool IsSuccessfulPasswordCredentialFilling(LoginStatusResult login_result);
+ 
++// Invoked once password filling starts in `global_frame_ids`.
++// `login_form_origin` is the login origin that the origin of a later OTP form
++// is compared against.
+ using FrameFillingStartedCallback =
+-    base::OnceCallback<void(base::span<const int> global_frame_ids)>;
++    base::OnceCallback<void(const url::Origin& login_form_origin,
++                            base::span<const int> global_frame_ids)>;
+ using LoginStatusResultOrError =
+     base::expected<LoginStatusResult, ActorLoginError>;
+ using LoginStatusResultOrErrorReply =
+diff --git a/components/password_manager/core/browser/actor_login/internal/actor_login_credential_filler.cc b/components/password_manager/core/browser/actor_login/internal/actor_login_credential_filler.cc
+index 8a07fdf8..17a00a9 100644
+--- a/components/password_manager/core/browser/actor_login/internal/actor_login_credential_filler.cc
++++ b/components/password_manager/core/browser/actor_login/internal/actor_login_credential_filler.cc
+@@ -39,6 +39,7 @@
+ #include "components/strings/grit/components_strings.h"
+ #include "services/metrics/public/cpp/metrics_utils.h"
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
++#include "url/origin.h"
+ 
+ namespace actor_login {
+ 
+@@ -500,9 +501,22 @@
+ 
+   // TODO(crbug.com/504573041): Consider removing frames where we failed to
+   // fill. This would need to be done after filling is done though.
+-  if (on_frame_filling_started_cb_) {
++  // If the filters above removed every form, there is nothing to fill and no
++  // login context to record. The attempt then ends in `kErrorNoFillableFields`.
++  if (on_frame_filling_started_cb_ && !eligible_managers.empty()) {
++    // Several frames may be filled, but only the first one's origin is passed
++    // on. This is enough: all frames left in `eligible_managers` are same-site
++    // with the main frame and match the credential with the same strength
++    // (exact, affiliated or PSL; see `DoesStoredCredentialBelongToManager()`),
++    // so the OTP origin check reaches the same decision whichever of them is
++    // used.
++    // `eligible_managers` only contains forms with a live driver (see
++    // `ActorLoginFormFinder::OnAllEligibleChecksCompleted()`).
++    const url::Origin login_form_origin =
++        eligible_managers.front()->GetDriver()->GetLastCommittedOrigin();
+     std::move(on_frame_filling_started_cb_)
+         .Run(
++            login_form_origin,
+             base::ToVector(eligible_managers, [](PasswordFormManager* manager) {
+               return manager->GetFrameId();
+             }));
+diff --git a/components/password_manager/core/browser/actor_login/internal/actor_login_credential_filler.h b/components/password_manager/core/browser/actor_login/internal/actor_login_credential_filler.h
+index 56a9d09..b3671e9 100644
+--- a/components/password_manager/core/browser/actor_login/internal/actor_login_credential_filler.h
++++ b/components/password_manager/core/browser/actor_login/internal/actor_login_credential_filler.h
+@@ -213,11 +213,12 @@
+   IsTaskInFocus is_task_in_focus_;
+ 
+   // Callback invoked once credential filling into target frames starts.
+-  // When executed, it notifies `ActorOneTimeTokenFillingService` to observe
+-  // navigations across the specified `global_frame_ids`.
+-  // This navigation state is subsequently used by `AttemptOtpFillingTool`
+-  // to verify whether an OTP field observed later belongs to this same login
+-  // flow.
++  // When executed, it notifies `ActorOneTimeTokenFillingService` of the login
++  // form origin and of `global_frame_ids` to observe navigations. Several
++  // frames may be filled, but only one origin is sent; see
++  // `FillAllEligibleFields()` for why that is enough.
++  // This context is subsequently used by `AttemptOtpFillingTool` to verify
++  // whether an OTP field observed later belongs to this same login flow.
+   FrameFillingStartedCallback on_frame_filling_started_cb_;
+ 
+   // The callback to call with the result of the login attempt.
 diff --git a/storage/browser/file_system/sandbox_directory_database.cc b/storage/browser/file_system/sandbox_directory_database.cc
 index d848acea..ca440d1 100644
 --- a/storage/browser/file_system/sandbox_directory_database.cc
