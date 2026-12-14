@@ -1,0 +1,311 @@
+Chromium 160.0.8195.41 + the later changes of its release branch, up to
+bb29d3a65901e6cb7a78284f3176152857e209e7 (refs/branch-heads/8195@{#1493}), for the
+160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
+8195@{#1492}.
+
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..bb29d3a65901 (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.41
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 160.0.8195.41 tag are not tags yet),
+the DEPS files and the stamp files stay at 160.0.8195.41.
+
+Commits contributing to it (oldest first):
+  ed85f3c6b86e [M160] apps: Open only HTTP(S) URLs externally from ChromeAppDelegate (8195@{#1484})
+  7019082e68cf [M160] Only repair sandbox file system databases when they are corrupt (8195@{#1492})
+
+Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
+version at bb29d3a65901.
+
+Apply with git apply.
+
+diff --git a/chrome/browser/apps/platform_apps/BUILD.gn b/chrome/browser/apps/platform_apps/BUILD.gn
+index 6083e2c4..bf0304bc5 100644
+--- a/chrome/browser/apps/platform_apps/BUILD.gn
++++ b/chrome/browser/apps/platform_apps/BUILD.gn
+@@ -158,6 +158,7 @@
+     "app_window_browsertest.cc",
+     "app_window_frame_browsertest.cc",
+     "audio_focus_web_contents_observer_browsertest.cc",
++    "chrome_app_delegate_browsertest.cc",
+     "event_page_browsertest.cc",
+     "service_worker_browsertest.cc",
+   ]
+@@ -168,6 +169,7 @@
+     "//chrome/browser/devtools",
+     "//chrome/browser/devtools:test_support",
+     "//chrome/browser/extensions:test_support",
++    "//chrome/browser/external_protocol",
+     "//chrome/browser/sync_file_system",
+     "//chrome/browser/sync_file_system:test_support",
+     "//chrome/browser/ui/apps",
+diff --git a/chrome/browser/ui/apps/BUILD.gn b/chrome/browser/ui/apps/BUILD.gn
+index e376024b..90b3c2e1 100644
+--- a/chrome/browser/ui/apps/BUILD.gn
++++ b/chrome/browser/ui/apps/BUILD.gn
+@@ -15,6 +15,7 @@
+ 
+   public_deps = [
+     "//base",
++    "//chrome/browser:shell_integration",
+     "//extensions/browser",
+     "//ui/base:types",
+     "//ui/gfx/geometry",
+diff --git a/chrome/browser/ui/apps/chrome_app_delegate.cc b/chrome/browser/ui/apps/chrome_app_delegate.cc
+index 8760cd86..754299a9 100644
+--- a/chrome/browser/ui/apps/chrome_app_delegate.cc
++++ b/chrome/browser/ui/apps/chrome_app_delegate.cc
+@@ -8,7 +8,11 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/check.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
++#include "base/strings/escape.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/app_mode/app_mode_utils.h"
+ #include "chrome/browser/apps/platform_apps/audio_focus_web_contents_observer.h"
+@@ -45,6 +49,7 @@
+ #include "printing/buildflags/buildflags.h"
+ #include "services/service_manager/public/cpp/interface_provider.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
++#include "url/gurl.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/browser/chromeos/policy/dlp/dlp_content_tab_helper.h"
+@@ -102,15 +107,24 @@
+   return new_tab_params.navigated_or_inserted_contents;
+ }
+ 
++void OpenExternalUrl(Profile* profile, const GURL& url) {
++  platform_util::OpenExternal(
++#if BUILDFLAG(IS_CHROMEOS)
++      profile,
++#endif  // BUILDFLAG(IS_CHROMEOS)
++      url);
++}
++
+ void OpenURLAfterCheckIsDefaultBrowser(
+     std::unique_ptr<content::WebContents> source,
+     const content::OpenURLParams& params,
+     base::OnceCallback<void(content::NavigationHandle&)>
+         navigation_handle_callback,
++    base::OnceCallback<void(Profile*, const GURL&)> open_external_callback,
+     shell_integration::DefaultWebClientState state) {
+-  // Open a URL based on if this browser instance is the default system browser.
+-  // If it is the default, open the URL directly instead of asking the system to
+-  // open it.
++  // Open HTTP(S) URLs in the system default browser when Chrome is not the
++  // default. Route all other schemes through `OpenURLFromTabInternal()` so
++  // Chromium's navigation and external protocol handling apply consistently.
+   Profile* profile = Profile::FromBrowserContext(source->GetBrowserContext());
+   CHECK(profile, base::NotFatalUntil::M162);
+   if (!profile) {
+@@ -124,11 +138,15 @@
+     case shell_integration::NOT_DEFAULT:
+     case shell_integration::UNKNOWN_DEFAULT:
+     case shell_integration::OTHER_MODE_IS_DEFAULT:
+-      platform_util::OpenExternal(
+-#if BUILDFLAG(IS_CHROMEOS)
+-          profile,
+-#endif
+-          params.url);
++      if (params.url.SchemeIsHTTPOrHTTPS()) {
++        GURL escaped_url(base::EscapeExternalHandlerValue(params.url.spec()));
++        if (escaped_url.is_valid()) {
++          std::move(open_external_callback).Run(profile, escaped_url);
++        }
++      } else {
++        OpenURLFromTabInternal(profile, params,
++                               std::move(navigation_handle_callback));
++      }
+       return;
+     case shell_integration::NUM_DEFAULT_STATES:
+       break;
+@@ -210,7 +228,8 @@
+             new shell_integration::DefaultBrowserWorker();
+     check_if_default_browser_worker->StartCheckIsDefault(base::BindOnce(
+         &OpenURLAfterCheckIsDefaultBrowser, std::move(owned_source), params,
+-        std::move(navigation_handle_callback)));
++        std::move(navigation_handle_callback),
++        base::BindOnce(&OpenExternalUrl)));
+   }
+   return nullptr;
+ }
+@@ -241,6 +260,18 @@
+   disable_external_open_for_testing_ = true;
+ }
+ 
++// static
++void ChromeAppDelegate::OpenURLAfterCheckIsDefaultBrowserForTesting(
++    std::unique_ptr<content::WebContents> source,
++    const content::OpenURLParams& params,
++    shell_integration::DefaultWebClientState state,
++    base::OnceCallback<void(const GURL&)> open_external_callback) {
++  CHECK(open_external_callback);
++  OpenURLAfterCheckIsDefaultBrowser(
++      std::move(source), params, base::NullCallback(),
++      base::IgnoreArgs<Profile*>(std::move(open_external_callback)), state);
++}
++
+ void ChromeAppDelegate::InitWebContents(content::WebContents* web_contents) {
+   favicon::CreateContentFaviconDriverForWebContents(web_contents);
+ 
+diff --git a/chrome/browser/ui/apps/chrome_app_delegate.h b/chrome/browser/ui/apps/chrome_app_delegate.h
+index b1f73c2..375ea8b 100644
+--- a/chrome/browser/ui/apps/chrome_app_delegate.h
++++ b/chrome/browser/ui/apps/chrome_app_delegate.h
+@@ -12,14 +12,22 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "build/build_config.h"
++#include "chrome/browser/shell_integration.h"
+ #include "extensions/browser/app_window/app_delegate.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-forward.h"
+ #include "ui/gfx/geometry/rect.h"
+ 
++class GURL;
+ class Profile;
+ class ScopedKeepAlive;
+ class ScopedProfileKeepAlive;
+ 
++namespace content {
++class NavigationHandle;
++struct OpenURLParams;
++class WebContents;
++}  // namespace content
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ namespace policy {
+ class DlpContentTabHelper;
+@@ -39,6 +47,15 @@
+ 
+   static void DisableExternalOpenForTesting();
+ 
++  // Invokes the post-default-browser-check URL handling with a test-supplied
++  // default browser `state` and an `open_external_callback` invoked in place of
++  // `platform_util::OpenExternal()`.
++  static void OpenURLAfterCheckIsDefaultBrowserForTesting(
++      std::unique_ptr<content::WebContents> source,
++      const content::OpenURLParams& params,
++      shell_integration::DefaultWebClientState state,
++      base::OnceCallback<void(const GURL&)> open_external_callback);
++
+  private:
+   static void RelinquishKeepAliveAfterTimeout(
+       const base::WeakPtr<ChromeAppDelegate>& chrome_app_delegate);
+diff --git a/storage/browser/file_system/sandbox_directory_database.cc b/storage/browser/file_system/sandbox_directory_database.cc
+index d848acea..ca440d1 100644
+--- a/storage/browser/file_system/sandbox_directory_database.cc
++++ b/storage/browser/file_system/sandbox_directory_database.cc
+@@ -15,6 +15,7 @@
+ #include "base/check.h"
+ #include "base/containers/span.h"
+ #include "base/containers/stack.h"
++#include "base/files/file.h"
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/location.h"
+@@ -115,6 +116,27 @@
+   return base::NumberToString(file_id);
+ }
+ 
++namespace {
++
++// Returns whether `status`, from opening the database, indicates that the
++// database is corrupt.
++bool IndicatesCorruption(const leveldb::Status& status) {
++  if (status.IsCorruption()) {
++    return true;
++  }
++  // A missing MANIFEST-* file causes an IOError with FILE_ERROR_NOT_FOUND from
++  // opening it, instead of a Corruption error.
++  leveldb_env::MethodID method;
++  base::File::Error error = base::File::FILE_OK;
++  return status.IsIOError() &&
++         leveldb_env::ParseMethodAndError(status, &method, &error) ==
++             leveldb_env::METHOD_AND_BFE &&
++         method == leveldb_env::kNewSequentialFile &&
++         error == base::File::FILE_ERROR_NOT_FOUND;
++}
++
++}  // namespace
++
+ // Assumptions:
+ //  - Any database entry is one of:
+ //    - ("CHILD_OF:|parent_id|:<name>", "|file_id|"),
+@@ -730,11 +752,12 @@
+   }
+   HandleError(FROM_HERE, status);
+ 
+-  // Corruption due to missing necessary MANIFEST-* file causes IOError instead
+-  // of Corruption error.
+-  // Try to repair database even when IOError case.
+-  if (!status.IsCorruption() && !status.IsIOError())
++  // Only try to repair (or delete) the database if it is corrupt. Other errors,
++  // e.g. from running out of file descriptors, may be transient, and repairing
++  // a database that can't be read right now can lose its contents.
++  if (!IndicatesCorruption(status)) {
+     return false;
++  }
+ 
+   switch (recovery_option) {
+     case FAIL_ON_CORRUPTION:
+diff --git a/storage/browser/file_system/sandbox_origin_database.cc b/storage/browser/file_system/sandbox_origin_database.cc
+index 685348b..6e4f274 100644
+--- a/storage/browser/file_system/sandbox_origin_database.cc
++++ b/storage/browser/file_system/sandbox_origin_database.cc
+@@ -11,6 +11,7 @@
+ #include <utility>
+ 
+ #include "base/debug/dump_without_crashing.h"
++#include "base/files/file.h"
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+ #include "base/format_macros.h"
+@@ -60,6 +61,23 @@
+   return kSandboxOriginLastPathKey;
+ }
+ 
++// Returns whether `status`, from opening the database, indicates that the
++// database is corrupt.
++bool IndicatesCorruption(const leveldb::Status& status) {
++  if (status.IsCorruption()) {
++    return true;
++  }
++  // A missing MANIFEST-* file causes an IOError with FILE_ERROR_NOT_FOUND from
++  // opening it, instead of a Corruption error.
++  leveldb_env::MethodID method;
++  base::File::Error error = base::File::FILE_OK;
++  return status.IsIOError() &&
++         leveldb_env::ParseMethodAndError(status, &method, &error) ==
++             leveldb_env::METHOD_AND_BFE &&
++         method == leveldb_env::kNewSequentialFile &&
++         error == base::File::FILE_ERROR_NOT_FOUND;
++}
++
+ }  // namespace
+ 
+ namespace storage {
+@@ -94,11 +112,12 @@
+   }
+   HandleError(FROM_HERE, status);
+ 
+-  // Corruption due to missing necessary MANIFEST-* file causes IOError instead
+-  // of Corruption error.
+-  // Try to repair database even when IOError case.
+-  if (!status.IsCorruption() && !status.IsIOError())
++  // Only try to repair (or delete) the database if it is corrupt. Other errors,
++  // e.g. from running out of file descriptors, may be transient, and repairing
++  // a database that can't be read right now can lose its contents.
++  if (!IndicatesCorruption(status)) {
+     return false;
++  }
+ 
+   switch (recovery_option) {
+     case FAIL_ON_CORRUPTION:
