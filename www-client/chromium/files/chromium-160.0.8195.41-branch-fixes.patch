@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-156ebbe238920761b2f54bd3b0d75a3985594c35 (refs/branch-heads/8195@{#1584}), for the
+12f32648aa7f4c1774b485eadad11643c8723d2b (refs/branch-heads/8195@{#1586}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1583}.
+8195@{#1586}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..156ebbe23892 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..12f32648aa7f and the
 dependencies whose DEPS revision changed: ANGLE 13067911ee6f..05f69c23a93d (under
 third_party/angle/), Dawn d195fcfa0b52..9cab66dc6244 (under third_party/dawn/), Skia
 02ef1ed07282..2fda9ea557ef (under third_party/skia/), V8 32da251c3c5a..9f2142d6a7e2 (under
@@ -48,6 +48,8 @@ Commits contributing to it (oldest first):
   7a0bf82cdadd [M160] TrackedElementManager: defer actual removal of sentinel from DOM (8195@{#1581})
   15b519a2d8a3 Roll commits from side projects in M160 (Skia d1e1378ac330..2fda9ea557ef, 8195@{#1582})
   d7ad28570b08 [M160] [TouchSelection] Guard views controller against re-entrant destruction (8195@{#1583})
+  e4ca1b06c441 [M160] Reland "[gpu] Enable gl_make_current_during_use_only for WebGPU and check EGL" (8195@{#1585})
+  12f32648aa7f [M160] Blobs: Avoid unmapping active buffer on MojoBlobReader error (8195@{#1586})
 Dependency commits of those rolls that touch kept files:
   82f1601b42a5 [M160] Metal: Cap MTLBuffer allocations to 2 GiB (ANGLE: src/libANGLE/renderer/metal/mtl_common.h)
   a5be525baf04 [M160] Vulkan: Deduce RGBX8/BGRX8 in VkImageImageSiblingVk for GL_RGB imports (ANGLE: scripts/code_generation_hashes/ANGLE_load_functions_table.json, scripts/code_generation_hashes/GL_format_map.json, src/libANGLE/es3_format_type_combinations.json, src/libANGLE/format_map_autogen.cpp, src/libANGLE/formatutils.cpp, src/libANGLE/renderer/load_functions_data.json, src/libANGLE/renderer/load_functions_table_autogen.cpp, src/libANGLE/renderer/vulkan/VkImageImageSiblingVk.cpp, src/libANGLE/validationES2.cpp)
@@ -68,7 +70,7 @@ Dependency commits of those rolls that touch kept files:
   9f2142d6a7e2 Version 16.0.141.25 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at 156ebbe23892 (or ANGLE's 05f69c23a93d) (or Dawn's 9cab66dc6244) (or Skia's
+version at 12f32648aa7f (or ANGLE's 05f69c23a93d) (or Dawn's 9cab66dc6244) (or Skia's
 2fda9ea557ef) (or V8's 9f2142d6a7e2).
 
 Apply with git apply.
@@ -2040,6 +2042,61 @@ index eb846fb..4449e096 100644
    std::optional<base::TimeDelta> time_to_decision_for_test_;
  
    std::optional<bool> enabled_app_level_notification_permission_for_testing_;
+diff --git a/gpu/command_buffer/service/shared_image/egl_image_backing.cc b/gpu/command_buffer/service/shared_image/egl_image_backing.cc
+index 60737400..a6f92695 100644
+--- a/gpu/command_buffer/service/shared_image/egl_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/egl_image_backing.cc
+@@ -31,7 +31,8 @@
+ namespace {
+ 
+ bool EnsureGLContextCurrent() {
+-  if (gl::GLContext::GetCurrent()) {
++  gl::GLContext* current_context = gl::GLContext::GetCurrent();
++  if (current_context && current_context->IsCurrent(/*surface=*/nullptr)) {
+     return true;
+   }
+   SharedContextState* shared_context_state =
+diff --git a/gpu/command_buffer/service/webgpu_decoder_impl.cc b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+index 122b4ef..6c88b41 100644
+--- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
++++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+@@ -1585,6 +1585,11 @@
+   // is secure).
+   require_device_enabled_toggles.push_back("disallow_spirv");
+ 
++  // Keep Dawn's OpenGL/OpenGLES context current only during Dawn calls and
++  // restore the previous EGL context afterwards so Chrome's thread-local
++  // GLContext state stays in sync with the driver.
++  require_device_enabled_toggles.push_back("gl_make_current_during_use_only");
++
+   // Enable timestamp quantization by default for privacy, unless
+   // --enable-webgpu-developer-features is used.
+   if (safety_level() == webgpu::SafetyLevel::kSafe) {
+@@ -2018,6 +2023,11 @@
+   TRACE_EVENT1(TRACE_DISABLED_BY_DEFAULT("gpu.dawn"),
+                "WebGPUDecoderImpl::HandleDawnCommands", "bytes", size);
+ 
++  // TODO(crbug.com/592820844): Consider batching GL context switches across
++  // multiple Dawn commands using dawn::native::opengl::MakeGLCurrent() to
++  // reduce overhead from `gl_make_current_during_use_only`. Currently this is
++  // complicated because HandleDawnCommands() can run commands targeting
++  // multiple devices (including creating new devices or adapters).
+   {
+     const auto resetter = ScopedParentDecoder(this);
+     if (!wire_server_->HandleCommands(*shm_commands)) {
+diff --git a/gpu/config/gpu_info_collector.cc b/gpu/config/gpu_info_collector.cc
+index 6697fea..060aca9 100644
+--- a/gpu/config/gpu_info_collector.cc
++++ b/gpu/config/gpu_info_collector.cc
+@@ -266,6 +266,8 @@
+   // Disallows usage of SPIR-V by default for security (we only ensure that WGSL
+   // is secure).
+   force_enabled_toggles->push_back("disallow_spirv");
++  // Keep Dawn's OpenGL/OpenGLES context current only during Dawn calls.
++  force_enabled_toggles->push_back("gl_make_current_during_use_only");
+   // Allows usage of unsafe WebGPU features when `--enable-unsafe-webgpu` is
+   // specified.
+   if (enable_unsafe_webgpu) {
 diff --git a/ios/chrome/browser/intelligence/bwg/metrics/BUILD.gn b/ios/chrome/browser/intelligence/bwg/metrics/BUILD.gn
 index b4bb7f51..ab09269 100644
 --- a/ios/chrome/browser/intelligence/bwg/metrics/BUILD.gn
@@ -2072,6 +2129,62 @@ index 3fd6ed0a..6ec8b05 100644
      "//ios/chrome/browser/intelligence/bwg/model:browser_agent",
      "//ios/chrome/browser/intelligence/bwg/model:gemini_capabilities_manager_factory",
      "//ios/chrome/browser/intelligence/bwg/model:gemini_service_factory",
+diff --git a/storage/browser/blob/mojo_blob_reader.cc b/storage/browser/blob/mojo_blob_reader.cc
+index 499717c..01f5994 100644
+--- a/storage/browser/blob/mojo_blob_reader.cc
++++ b/storage/browser/blob/mojo_blob_reader.cc
+@@ -98,8 +98,9 @@
+ 
+   // If data are being written, wait for it to complete.
+   if (writable_handle_watcher_.IsWatching() &&
+-      (pending_write_ || response_body_stream_.is_valid()))
++      (pending_write_ || response_body_stream_.is_valid())) {
+     return;
++  }
+ 
+   delete this;
+ }
+@@ -151,8 +152,9 @@
+         base::BindOnce(
+             [](base::WeakPtr<MojoBlobReader> reader, uint64_t num_bytes,
+                int result) {
+-              if (!reader)
++              if (!reader) {
+                 return;
++              }
+               // `net_error()` is not set on `BlobReader` in the optimized path
+               // to read a single data item; pass on `result` directly.
+               DCHECK_LE(result, 0);
+@@ -215,6 +217,10 @@
+   BlobReader::Status read_status = blob_reader_->Read(
+       buf.get(), static_cast<int>(num_bytes), &bytes_read,
+       base::BindOnce(&MojoBlobReader::DidRead, base::Unretained(this), false));
++  // Release the local IOBuffer reference before synchronously invoking
++  // `DidRead()` so this stack frame does not extend `pending_write_`'s lifetime
++  // past completion.
++  buf.reset();
+   switch (read_status) {
+     case BlobReader::Status::NET_ERROR:
+       DidRead(true, blob_reader_->net_error());
+@@ -235,8 +241,16 @@
+     TRACE_EVENT_END("Blob", /*"BlobReader::ReadMore"*/ GetTracingTrack(this),
+                     "result", "error", "net_error", num_bytes);
+     writable_handle_watcher_.Cancel();
+-    pending_write_->Complete(0);
+-    pending_write_ = nullptr;  // This closes the data pipe.
++    // Cancelling the watcher before letting the handle be closed (from
++    // releasing pending_write_ and blob_reader_), otherwise it'd receive
++    // unnecessary `MOJO_RESULT_CANCELLED` during teardown.
++    peer_closed_handle_watcher_.Cancel();
++    // Do not call pending_write_->Complete(0) on error. In unstaged mode,
++    // doing so would end the write and unmap the pipe's shared-memory buffer
++    // even if an async reader still holds a NetToMojoIOBuffer reference.
++    // Once all buffer references are released, `~NetToMojoPendingBuffer()`
++    // will close the producer handle.
++    pending_write_ = nullptr;
+     NotifyCompletedAndDeleteIfNeeded(num_bytes);
+     return;
+   }
 diff --git a/storage/browser/file_system/sandbox_directory_database.cc b/storage/browser/file_system/sandbox_directory_database.cc
 index d848acea..ca440d1 100644
 --- a/storage/browser/file_system/sandbox_directory_database.cc
