@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-008db8d46dbc00b92f4f6e6da5400c3da0aec195 (refs/branch-heads/8195@{#1597}), for the
+53017bb3a206b9fa6bc6ef82438d4453043a2064 (refs/branch-heads/8195@{#1600}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1596}.
+8195@{#1600}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..008db8d46dbc and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..53017bb3a206 and the
 dependencies whose DEPS revision changed: ANGLE 13067911ee6f..05f69c23a93d (under
 third_party/angle/), Dawn d195fcfa0b52..1b57879c0ea1 (under third_party/dawn/), Skia
 02ef1ed07282..2fda9ea557ef (under third_party/skia/), V8 32da251c3c5a..9f2142d6a7e2 (under
@@ -60,6 +60,9 @@ Commits contributing to it (oldest first):
   487b451d5966 [M160] [Unbounded] Keep local viewport CB for non-anchored fixed elements (8195@{#1594})
   d50b89a5f55b [M160] Align Android unbounded surface offsets and compositor startup (8195@{#1595})
   8b168eeb7465 [M160] [ChroMenu] Record search focus, clear method, and refinement metrics (8195@{#1596})
+  b688fc02ea2b [M160] [SidePanel] Guard active entry across view removal on tab switch (8195@{#1598})
+  1ee678d7bf0e [M160] SafetyHub: Create PasswordStatusCheckService after startup when lazy (8195@{#1599})
+  53017bb3a206 [M160] [Autofill] Re-enable the form extraction fallback on inadmissible URLs (8195@{#1600})
 Dependency commits of those rolls that touch kept files:
   82f1601b42a5 [M160] Metal: Cap MTLBuffer allocations to 2 GiB (ANGLE: src/libANGLE/renderer/metal/mtl_common.h)
   a5be525baf04 [M160] Vulkan: Deduce RGBX8/BGRX8 in VkImageImageSiblingVk for GL_RGB imports (ANGLE: scripts/code_generation_hashes/ANGLE_load_functions_table.json, scripts/code_generation_hashes/GL_format_map.json, src/libANGLE/es3_format_type_combinations.json, src/libANGLE/format_map_autogen.cpp, src/libANGLE/formatutils.cpp, src/libANGLE/renderer/load_functions_data.json, src/libANGLE/renderer/load_functions_table_autogen.cpp, src/libANGLE/renderer/vulkan/VkImageImageSiblingVk.cpp, src/libANGLE/validationES2.cpp)
@@ -81,7 +84,7 @@ Dependency commits of those rolls that touch kept files:
   9f2142d6a7e2 Version 16.0.141.25 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at 008db8d46dbc (or ANGLE's 05f69c23a93d) (or Dawn's 1b57879c0ea1) (or Skia's
+version at 53017bb3a206 (or ANGLE's 05f69c23a93d) (or Dawn's 1b57879c0ea1) (or Skia's
 2fda9ea557ef) (or V8's 9f2142d6a7e2).
 
 Apply with git apply.
@@ -1030,6 +1033,62 @@ index 11e6646..94064d9 100644
  
    // Undoes the registration of `Register()`. It is safe to call this function
    // if nothing is registered or if the frame has been destroyed.
+diff --git a/chrome/browser/ui/safety_hub/BUILD.gn b/chrome/browser/ui/safety_hub/BUILD.gn
+index ac433665..13569f7 100644
+--- a/chrome/browser/ui/safety_hub/BUILD.gn
++++ b/chrome/browser/ui/safety_hub/BUILD.gn
+@@ -303,6 +303,7 @@
+       "//chrome/app:branded_strings",
+       "//chrome/browser",
+       "//chrome/browser/history",
++      "//chrome/browser/password_manager/factories",
+       "//chrome/browser/prefs",
+       "//chrome/browser/profiles:profile",
+       "//chrome/browser/safe_browsing:test_support",
+@@ -312,6 +313,7 @@
+       "//components/crx_file",
+       "//components/history/core/browser",
+       "//components/history/core/test",
++      "//components/keyed_service/content",
+       "//components/keyed_service/core",
+       "//components/password_manager/core/browser/leak_detection:leak_detection_interface_headers",
+       "//components/password_manager/core/common",
+diff --git a/chrome/browser/ui/safety_hub/password_status_check_service_factory.cc b/chrome/browser/ui/safety_hub/password_status_check_service_factory.cc
+index cbb1c0ea..867db4d 100644
+--- a/chrome/browser/ui/safety_hub/password_status_check_service_factory.cc
++++ b/chrome/browser/ui/safety_hub/password_status_check_service_factory.cc
+@@ -69,9 +69,14 @@
+ 
+ bool PasswordStatusCheckServiceFactory::ServiceIsCreatedWithBrowserContext()
+     const {
+-  if (base::FeatureList::IsEnabled(features::kLazyKeyedServiceInstantiation) &&
+-      features::kLazyKeyedServiceInstantiationSafetyHub.Get()) {
+-    return false;
+-  }
+-  return true;
++  return !ServiceIsCreatedAfterStartup();
++}
++
++bool PasswordStatusCheckServiceFactory::ServiceIsCreatedAfterStartup() const {
++  // `PasswordStatusCheckService` schedules proactive background password
++  // checks, so it must still be created once browser startup completes rather
++  // than only on demand.
++  return base::FeatureList::IsEnabled(
++             features::kLazyKeyedServiceInstantiation) &&
++         features::kLazyKeyedServiceInstantiationSafetyHub.Get();
+ }
+diff --git a/chrome/browser/ui/safety_hub/password_status_check_service_factory.h b/chrome/browser/ui/safety_hub/password_status_check_service_factory.h
+index a0ad301e..78c0e4b 100644
+--- a/chrome/browser/ui/safety_hub/password_status_check_service_factory.h
++++ b/chrome/browser/ui/safety_hub/password_status_check_service_factory.h
+@@ -38,6 +38,7 @@
+       content::BrowserContext* context) const override;
+ 
+   bool ServiceIsCreatedWithBrowserContext() const override;
++  bool ServiceIsCreatedAfterStartup() const override;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_SAFETY_HUB_PASSWORD_STATUS_CHECK_SERVICE_FACTORY_H_
 diff --git a/chrome/browser/ui/views/app_menu/action_app_menu.cc b/chrome/browser/ui/views/app_menu/action_app_menu.cc
 index 92cbae4..3f3cf91 100644
 --- a/chrome/browser/ui/views/app_menu/action_app_menu.cc
@@ -1888,6 +1947,35 @@ index b4ee549..15a10098 100644
  }
  
  void ChipController::ResetPermissionRequestChip() {
+diff --git a/chrome/browser/ui/views/side_panel/side_panel_coordinator.cc b/chrome/browser/ui/views/side_panel/side_panel_coordinator.cc
+index 40c8117..6da6bd80 100644
+--- a/chrome/browser/ui/views/side_panel/side_panel_coordinator.cc
++++ b/chrome/browser/ui/views/side_panel/side_panel_coordinator.cc
+@@ -11,6 +11,7 @@
+ #include "base/check_deref.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+@@ -378,9 +379,15 @@
+         auto* content_wrapper = side_panel->GetContentParentView();
+         CHECK(content_wrapper->children().size() == 1,
+               base::NotFatalUntil::M162);
++        base::WeakPtr<SidePanelEntry> weak_active_entry =
++            (*active_entry)->GetWeakPtr();
+         auto current_entry_view = content_wrapper->RemoveChildViewT(
+             content_wrapper->children().front());
+-        (*active_entry)->CacheView(std::move(current_entry_view));
++        // Removing the child view can synchronously deregister and destroy the
++        // entry before its view is cached.
++        if (weak_active_entry) {
++          weak_active_entry->CacheView(std::move(current_entry_view));
++        }
+       }
+       Close(SidePanelEntryHideReason::kBackgrounded,
+             /*suppress_animations=*/true);
 diff --git a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
 index cce9800..ef65374 100644
 --- a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
@@ -2098,6 +2186,22 @@ index 2d1377d..6f2b906 100644
    // Please see the comment above about adding new values.
  
    ///////////////////////////////////////////////////////////////////////
+diff --git a/components/autofill/content/renderer/form_autofill_util.cc b/components/autofill/content/renderer/form_autofill_util.cc
+index 8fd3727..180dfd2 100644
+--- a/components/autofill/content/renderer/form_autofill_util.cc
++++ b/components/autofill/content/renderer/form_autofill_util.cc
+@@ -2560,7 +2560,10 @@
+     return std::nullopt;
+   }
+ 
+-  if (!IsAdmissibleUrl(document.Url())) {
++  if (!IsAdmissibleUrl(document.Url()) &&
++      !base::FeatureList::IsEnabled(
++          features::kAutofillEnableSingleFieldExtractionOnInadmissibleUrls)) {
++    // Returning early here disables datalist support on inadmissible URLs.
+     return std::nullopt;
+   }
+ 
 diff --git a/components/autofill/core/browser/payments/multiple_request_payments_network_interface_base.cc b/components/autofill/core/browser/payments/multiple_request_payments_network_interface_base.cc
 index c5a7cd5a..a9ca5bf 100644
 --- a/components/autofill/core/browser/payments/multiple_request_payments_network_interface_base.cc
@@ -2119,6 +2223,39 @@ index c5a7cd5a..a9ca5bf 100644
    payments_network_interface_->OnRequestFinished(request_operation_id_);
  }
  
+diff --git a/components/autofill/core/common/autofill_features.cc b/components/autofill/core/common/autofill_features.cc
+index dee6760..17a97fa9 100644
+--- a/components/autofill/core/common/autofill_features.cc
++++ b/components/autofill/core/common/autofill_features.cc
+@@ -771,6 +771,15 @@
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
++// Kill switch: When enabled, `FindFormAndFieldForFormControlElement()` falls
++// back to extracting the single form control element even on inadmissible URLs
++// (e.g., `file:` or `chrome:` URLs), giving Autocomplete and other handlers,
++// including the Autofill Provider on WebView, a chance to handle it.
++// TODO(crbug.com/574335794): Find a way of disabling Autofill on `file:` URLs
++// without disabling datalist.
++BASE_FEATURE(kAutofillEnableSingleFieldExtractionOnInadmissibleUrls,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // Kill switch: If enabled, `AutofillField` may not suppress suggestions on
+ // field that has autocomplete=unrecognized attribute.
+ BASE_FEATURE(kAutofillEnableSkippingUnrecognizedAttribute,
+diff --git a/components/autofill/core/common/autofill_features.h b/components/autofill/core/common/autofill_features.h
+index 62b1d12d..ba830b8 100644
+--- a/components/autofill/core/common/autofill_features.h
++++ b/components/autofill/core/common/autofill_features.h
+@@ -304,6 +304,8 @@
+ BASE_DECLARE_FEATURE(kAutofillEnableSecurityTouchEventFilteringAndroid);
+ #endif  // BUILDFLAG(IS_ANDROID)
+ COMPONENT_EXPORT(AUTOFILL)
++BASE_DECLARE_FEATURE(kAutofillEnableSingleFieldExtractionOnInadmissibleUrls);
++COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillEnableSkippingUnrecognizedAttribute);
+ COMPONENT_EXPORT(AUTOFILL)
+ BASE_DECLARE_FEATURE(kAutofillEnableWalletDisclosureNoticePublicPass);
 diff --git a/components/commerce/core/shopping_service.cc b/components/commerce/core/shopping_service.cc
 index a467754..53c14c77 100644
 --- a/components/commerce/core/shopping_service.cc
