@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-bb29d3a65901e6cb7a78284f3176152857e209e7 (refs/branch-heads/8195@{#1493}), for the
+39651820034655876b6f6d1db43154d02232d428 (refs/branch-heads/8195@{#1504}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1492}.
+8195@{#1504}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..bb29d3a65901 (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..396518200346 (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.41
 tree's files): left out are files not in the release tarball,
@@ -16,9 +16,10 @@ the DEPS files and the stamp files stay at 160.0.8195.41.
 Commits contributing to it (oldest first):
   ed85f3c6b86e [M160] apps: Open only HTTP(S) URLs externally from ChromeAppDelegate (8195@{#1484})
   7019082e68cf [M160] Only repair sandbox file system databases when they are corrupt (8195@{#1492})
+  396518200346 [M160] Omnibox: Defer AIM popup WebUI prewarming until after first tab paint (8195@{#1504})
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at bb29d3a65901.
+version at 396518200346.
 
 Apply with git apply.
 
@@ -199,6 +200,86 @@ index b1f73c2..375ea8b 100644
   private:
    static void RelinquishKeepAliveAfterTimeout(
        const base::WeakPtr<ChromeAppDelegate>& chrome_app_delegate);
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.cc b/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.cc
+index 18b9744..77a463f 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.cc
+@@ -31,8 +31,12 @@
+                                 presenter_delegate,
+                                 controller,
+                                 OmniboxPopupContentConfig::ForAim()) {
+-  // If the content is not created here, it is created on demand by `Show()`
+-  // or by the classic popup's context menu, which needs the AIM WebContents.
++  // If the content is not created eagerly here, it is prewarmed after the
++  // window presents by default (`kOmniboxAimPopupCreateOnFirstPresentation`,
++  // optionally also waiting for the active tab's first paint via
++  // `kOmniboxAimPopupDeferUntilFirstTabPaint`), or created on demand by
++  // `Show()` or by the classic popup's context menu, which needs the AIM
++  // WebContents.
+   ApplyWebUIContentCreationStrategy(omnibox::kOmniboxAimPopupDeferCreation);
+ }
+ 
+@@ -82,6 +86,10 @@
+              : WebUIContentCreationStrategy::kOnDemand;
+ }
+ 
++bool OmniboxPopupAimPresenter::ShouldDeferPrewarmUntilFirstTabPaint() const {
++  return omnibox::kOmniboxAimPopupDeferUntilFirstTabPaint.Get();
++}
++
+ void OmniboxPopupAimPresenter::LogResultToContentReadyMetric(
+     base::TimeTicks /*result_ready_time*/,
+     bool /*is_first_show*/) {
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.h b/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.h
+index e56f9e5..271d0cce 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.h
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_aim_presenter.h
+@@ -63,6 +63,7 @@
+       std::unique_ptr<WebUIContentsWrapperT<OmniboxPopupUI>> contents) override;
+   WebUIContentCreationStrategy GetDeferredWebUIContentCreationStrategy()
+       const override;
++  bool ShouldDeferPrewarmUntilFirstTabPaint() const override;
+ 
+  private:
+   // views::WidgetObserver:
+diff --git a/components/omnibox/common/omnibox_features.cc b/components/omnibox/common/omnibox_features.cc
+index 2c40ad0..e0f5c3ae 100644
+--- a/components/omnibox/common/omnibox_features.cc
++++ b/components/omnibox/common/omnibox_features.cc
+@@ -231,10 +231,12 @@
+ // adds latency. See `omnibox::ShouldDeferAimShowUntilVisualStateReady()`.
+ BASE_FEATURE(kOmniboxAimDeferShowUntilVisualStateReadyWithFullWebUI, DISABLED);
+ // When enabled, the AIM WebUI popup does not create its WebUI content (and so
+-// its WebContents and renderer) while the browser window is built. It creates
+-// it after the browser window's first presentation, or earlier if the popup is
++// its WebContents and renderer) while the browser window is built. Instead, it
++// prewarms after the browser window's first presentation (and optionally after
++// the active tab's first paint), or creates the content earlier if the popup is
+ // shown or another caller needs the AIM WebContents. See
+-// `OmniboxPopupAimPresenter` and `kOmniboxAimPopupCreateOnFirstPresentation`.
++// `OmniboxPopupAimPresenter`, `kOmniboxAimPopupCreateOnFirstPresentation`, and
++// `kOmniboxAimPopupDeferUntilFirstTabPaint`.
+ // Enabled on ChromeOS, where session restore at login creates every restored
+ // window at once.
+ BASE_FEATURE(kOmniboxAimPopupDeferCreation, enable_if(IS_CHROMEOS));
+diff --git a/components/omnibox/common/omnibox_features.h b/components/omnibox/common/omnibox_features.h
+index 438a063..aae6d19b 100644
+--- a/components/omnibox/common/omnibox_features.h
++++ b/components/omnibox/common/omnibox_features.h
+@@ -94,6 +94,13 @@
+ inline constexpr base::FeatureParam<bool>
+     kOmniboxAimPopupCreateOnFirstPresentation{
+         &kOmniboxAimPopupDeferCreation, "create_on_first_presentation", true};
++// Only applies when `kOmniboxAimPopupCreateOnFirstPresentation` is true. When
++// true, creating the AIM popup content also waits for the active tab's first
++// visually non-empty paint, as `kOmniboxWebUIPopupDeferUntilFirstTabPaint`
++// does for the suggestion popup.
++inline constexpr base::FeatureParam<bool>
++    kOmniboxAimPopupDeferUntilFirstTabPaint{
++        &kOmniboxAimPopupDeferCreation, "defer_until_first_tab_paint", false};
+ BASE_DECLARE_FEATURE(kOmniboxWebUIPopupDeferCreation);
+ // When true, the deferred suggestion popup content is not created after every
+ // browser window's first presentation, only once the omnibox has been focused
 diff --git a/storage/browser/file_system/sandbox_directory_database.cc b/storage/browser/file_system/sandbox_directory_database.cc
 index d848acea..ca440d1 100644
 --- a/storage/browser/file_system/sandbox_directory_database.cc
