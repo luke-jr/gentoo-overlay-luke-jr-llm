@@ -1,10 +1,10 @@
 Chromium 160.0.8195.41 + the later changes of its release branch, up to
-22e817b71d3953b0fad9760414ba48d60308b21a (refs/branch-heads/8195@{#1523}), for the
+4daa7cbfa11c34309c9b0a0a266e3e9d75dd968f (refs/branch-heads/8195@{#1525}), for the
 160.0.8195.41 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.41.patch). The newest change it carries is
-8195@{#1523}.
+8195@{#1524}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..22e817b71d39 (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.41..4daa7cbfa11c (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.41
 tree's files): left out are files not in the release tarball,
@@ -21,9 +21,10 @@ Commits contributing to it (oldest first):
   5857ce50ce33 [M160] Handle skipped/locked root in ViewportDefiningElementDidChange (8195@{#1515})
   55b031f9a170 [M160] Prevent multicol spanners inside non-atomic inline with filter. (8195@{#1521})
   22e817b71d39 [M160] Do not force static position on top-layer canvas children (8195@{#1523})
+  143b4a628e1b [M160] Use SHA-256 and separate hashed keyspace in StyleEngine sheet cache (8195@{#1524})
 
 Checked: applies to the 160.0.8195.41 tree; every patched file is byte-identical to its
-version at 22e817b71d39.
+version at 4daa7cbfa11c.
 
 Apply with git apply.
 
@@ -944,10 +945,119 @@ index 5a49afc3..8cccdf5 100644
    static void AdjustOverscrollInertness(const StyleResolverState&,
                                          std::optional<bool>& html_inert,
 diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
-index 26e2454..613d37f61 100644
+index 26e2454..f267822 100644
 --- a/third_party/blink/renderer/core/css/style_engine.cc
 +++ b/third_party/blink/renderer/core/css/style_engine.cc
-@@ -4391,10 +4391,11 @@
+@@ -34,7 +34,6 @@
+ 
+ #include "base/auto_reset.h"
+ #include "base/functional/function_ref.h"
+-#include "base/hash/hash.h"
+ #include "base/rand_util.h"
+ #include "third_party/blink/public/mojom/timing/resource_timing.mojom-blink.h"
+ #include "third_party/blink/renderer/core/css/cascade_layer_map.h"
+@@ -130,6 +129,7 @@
+ #include "third_party/blink/renderer/core/view_transition/view_transition_supplement.h"
+ #include "third_party/blink/renderer/core/view_transition/view_transition_utils.h"
+ #include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
++#include "third_party/blink/renderer/platform/crypto.h"
+ #include "third_party/blink/renderer/platform/fonts/font_selector.h"
+ #include "third_party/blink/renderer/platform/geometry/physical_size.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+@@ -144,6 +144,28 @@
+ 
+ namespace {
+ 
++constexpr wtf_size_t kSheetCacheHashThreshold = 1024;
++
++AtomicString KeyForStyleSheetContents(const String& text) {
++  // The style sheet text can be long; hundreds of kilobytes. In order not to
++  // insert such a huge string into the AtomicString table, we take its
++  // cryptographic hash instead and use that.
++  // Note that in many cases, we won't actually be able to free the
++  // memory used by the string, since it may e.g. be already stuck in
++  // the DOM (as text contents of the <style> tag), but it may eventually
++  // be parked (compressed, or stored to disk) if there's memory pressure,
++  // or otherwise dropped, so this keeps us from being the only thing
++  // that keeps it alive.
++  if (text.length() >= kSheetCacheHashThreshold) {
++    DigestValue digest;
++    if (!ComputeDigest(HashAlgorithm::kSha256, text.RawByteSpan(), digest)) {
++      return g_null_atom;
++    }
++    return AtomicString(digest);
++  }
++  return AtomicString(text);
++}
++
+ CSSFontSelector* CreateCSSFontSelectorFor(Document& document) {
+   DCHECK(document.GetFrame());
+   if (document.GetFrame()->PagePopupOwner()) [[unlikely]] {
+@@ -1305,22 +1327,22 @@
+   if (!parser_context) {
+     return nullptr;
+   }
+-  AtomicString key;
+-  if (text.length() >= 1024) {
+-    size_t digest = FastHash(text.RawByteSpan());
+-    key = AtomicString(base::byte_span_from_ref(digest));
+-  } else {
+-    key = AtomicString(text);
++  AtomicString key = KeyForStyleSheetContents(text);
++  if (key.IsNull()) {
++    return nullptr;
+   }
+ 
+-  auto it = text_to_sheet_cache_.find(key);
+-  if (it == text_to_sheet_cache_.end()) {
++  auto& cache = text.length() >= kSheetCacheHashThreshold
++                    ? hashed_text_to_sheet_cache_
++                    : text_to_sheet_cache_;
++  auto it = cache.find(key);
++  if (it == cache.end()) {
+     return nullptr;
+   }
+   StyleSheetContents* contents = it->value;
+   if (!contents || !contents->IsCacheableForStyleElement() ||
+       !contents->ParserContext()) {
+-    text_to_sheet_cache_.erase(it);
++    cache.erase(it);
+     return nullptr;
+   }
+   if (*contents->ParserContext() != *parser_context) {
+@@ -1337,24 +1359,14 @@
+       !contents->ParserContext()) {
+     return;
+   }
+-  // The style sheet text can be long; hundreds of kilobytes. In order not to
+-  // insert such a huge string into the AtomicString table, we take its hash
+-  // instead and use that. (This is not a cryptographic hash, so a page could
+-  // cause collisions if it wanted to, but only within its own renderer.)
+-  // Note that in many cases, we won't actually be able to free the
+-  // memory used by the string, since it may e.g. be already stuck in
+-  // the DOM (as text contents of the <style> tag), but it may eventually
+-  // be parked (compressed, or stored to disk) if there's memory pressure,
+-  // or otherwise dropped, so this keeps us from being the only thing
+-  // that keeps it alive.
+-  AtomicString key;
+-  if (text.length() >= 1024) {
+-    size_t digest = FastHash(text.RawByteSpan());
+-    key = AtomicString(base::byte_span_from_ref(digest));
+-  } else {
+-    key = AtomicString(text);
++  AtomicString key = KeyForStyleSheetContents(text);
++  if (key.IsNull()) {
++    return;
+   }
+-  text_to_sheet_cache_.Set(key, contents);
++  auto& cache = text.length() >= kSheetCacheHashThreshold
++                    ? hashed_text_to_sheet_cache_
++                    : text_to_sheet_cache_;
++  cache.Set(key, contents);
+ }
+ 
+ void StyleEngine::CollectUserStyleFeaturesTo(RuleFeatureSet& features) const {
+@@ -4391,10 +4403,11 @@
  
  void StyleEngine::ViewportDefiningElementDidChange() {
    // Guarded by if-test in UpdateStyleAndLayoutTree().
@@ -961,7 +1071,7 @@ index 26e2454..613d37f61 100644
      return;
    }
    HTMLBodyElement* body = GetDocument().FirstBodyElement();
-@@ -4410,7 +4411,15 @@
+@@ -4410,7 +4423,15 @@
        // When that changes, the ::scroll-marker pseudo-elements inside it move
        // between its ::scroll-marker-group and the root's. The body style did
        // not change, so reattach it to detach the markers from their old group.
@@ -978,6 +1088,27 @@ index 26e2454..613d37f61 100644
        return;
      }
      // When the overflow style for documentElement changes to or from visible,
+@@ -5015,6 +5036,7 @@
+   visitor->Trace(layout_tree_rebuild_root_);
+   visitor->Trace(font_selector_);
+   visitor->Trace(text_to_sheet_cache_);
++  visitor->Trace(hashed_text_to_sheet_cache_);
+   visitor->Trace(tracker_);
+   visitor->Trace(text_tracks_);
+   visitor->Trace(vtt_originating_element_);
+diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
+index 933217e..c74438de 100644
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -1206,6 +1206,8 @@
+ 
+   HeapHashMap<AtomicString, WeakMember<StyleSheetContents>>
+       text_to_sheet_cache_;
++  HeapHashMap<AtomicString, WeakMember<StyleSheetContents>>
++      hashed_text_to_sheet_cache_;
+ 
+   std::unique_ptr<StyleResolverStats> style_resolver_stats_;
+   unsigned style_for_element_count_{0};
 diff --git a/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc b/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
 index 448e162..91064764 100644
 --- a/third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.cc
