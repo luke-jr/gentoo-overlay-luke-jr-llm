@@ -197,16 +197,18 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.41 tag, up to #1560 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.41 tag, up to #1562 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), tab restore reading a closed window's tab groups after removing the window entry (crbugs
-# 585798277, 579214222; merged to 159), and tabs pending navigation shown with an empty favicon
-# (crbug 594773771; merged to 159).
+# 585798277, 579214222; merged to 159), tabs pending navigation shown with an empty favicon
+# (crbug 594773771; merged to 159), and Autofill's single-field form extraction fallback on
+# inadmissible URLs such as file: (crbug 596898682; merged to 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.41-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-tab-restore-focused-group-whole-window.patch
 	chromium-160-tab-ui-helper-pending-default-favicon.patch
+	chromium-160-autofill-inadmissible-url-form-fallback.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
