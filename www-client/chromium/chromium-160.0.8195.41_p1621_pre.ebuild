@@ -197,19 +197,15 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.41 tag, up to #1604 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.41 tag, up to #1621 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), tab restore reading a closed window's tab groups after removing the window entry (crbugs
-# 585798277, 579214222; merged to 159), tabs pending navigation shown with an empty favicon
-# (crbug 594773771; merged to 159), and cookie access from the actor framework's restricted
-# isolated world (crbug 595752482; merged to 159), with its prerequisite blocking inline event
-# handlers from such worlds.
+# 585798277, 579214222; merged to 159), and cookie access from the actor framework's restricted
+# isolated world (crbug 595752482; merged to 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.41-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-tab-restore-focused-group-whole-window.patch
-	chromium-160-tab-ui-helper-pending-default-favicon.patch
-	chromium-160-restricted-isolated-world-inline-event-handlers.patch
 	chromium-160-actor-restricted-world-cookie-block.patch
 )
 
