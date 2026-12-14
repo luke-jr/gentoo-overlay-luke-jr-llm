@@ -1,0 +1,210 @@
+Carried prerequisite of chromium-160-actor-restricted-world-cookie-block.patch:
+"Block inline event handlers from restricted isolated worlds". Inline event
+handlers always run in the main world, so script in a restricted isolated
+world (the actor framework's world for ExecuteJs) could escape into the main
+world by adding one (setAttribute('onclick', ...), innerHTML). This adds
+WebIsolatedWorldInfo::is_restricted, marks the actor's world restricted, and
+blocks inline event handlers added from such worlds.
+
+From main d8718098d8ce78540c80d5352a32ba6c4828cc2a (refs/heads/main@{#1764084},
+after 160's branch point), merged to 159 as 541b764901; 160's cherry-pick
+(Gerrit CL 8979331) is not merged yet. Taken from that CL, without its tests
+(browser test, unit test, web test, web test runner); applies to 160's files
+at 8195@{#1600} cleanly. Drop this patch once 160's branch has the change.
+
+diff --git a/chrome/renderer/actor/execute_js_tool.cc b/chrome/renderer/actor/execute_js_tool.cc
+index 4aea7a44..5391fce 100644
+--- a/chrome/renderer/actor/execute_js_tool.cc
++++ b/chrome/renderer/actor/execute_js_tool.cc
+@@ -491,6 +491,9 @@
+   info.security_origin = blink::WebSecurityOrigin(url::Origin());
+   info.content_security_policy =
+       blink::WebString::FromUtf8(kActorIsolatedWorldCsp);
++  // The world runs agent-generated script, so it's restricted: the script also
++  // can't add inline event handlers, which would run in the main world.
++  info.is_restricted = true;
+   info.human_readable_name =
+       blink::WebString::FromUtf8(kActorIsolatedWorldName);
+   blink::SetIsolatedWorldInfo(ISOLATED_WORLD_ID_ACTOR, info);
+diff --git a/third_party/blink/public/platform/web_isolated_world_info.h b/third_party/blink/public/platform/web_isolated_world_info.h
+index f12dafa..61fe76a 100644
+--- a/third_party/blink/public/platform/web_isolated_world_info.h
++++ b/third_party/blink/public/platform/web_isolated_world_info.h
+@@ -32,6 +32,14 @@
+   // specified.
+   WebString content_security_policy;
+ 
++  // Whether the world is restricted, e.g. because it runs untrusted code such
++  // as agent-generated script. Script in a restricted world can't add inline
++  // event handlers, e.g. with setAttribute() or innerHTML, since they would run
++  // in the main world. This doesn't depend on |content_security_policy|. Once
++  // a world is restricted, it stays restricted: setting the world's info again
++  // with this false doesn't lift the restriction.
++  bool is_restricted = false;
++
+   // Associates an isolated world with human-readable name which is useful for
+   // extension debugging.
+   WebString human_readable_name;
+@@ -62,6 +70,11 @@
+ BLINK_EXPORT void SetIsolatedWorldInfo(int32_t world_id,
+                                        const WebIsolatedWorldInfo& info);
+ 
++// Lifts the restriction on the isolated world |world_id|, which
++// SetIsolatedWorldInfo() doesn't, so that tests can reuse the world. See
++// WebIsolatedWorldInfo::is_restricted.
++BLINK_EXPORT void ClearIsolatedWorldRestrictionForTesting(int32_t world_id);
++
+ // Checks if |world_id| is equal or exceeds kEmbedderWorldIdLimit value.
+ BLINK_EXPORT bool IsEqualOrExceedEmbedderWorldIdLimit(int32_t world_id);
+ 
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index fe7ec241..3c81b37 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -189,6 +189,7 @@
+ #include "third_party/blink/renderer/core/events/interest_event.h"
+ #include "third_party/blink/renderer/core/events/keyboard_event.h"
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/execution_context/security_context.h"
+ #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+@@ -702,6 +703,31 @@
+     Element* target,
+     const EventListener* listener,
+     Element::AttributeModificationReason reason) {
++  // |listener| is null if the attribute was removed, or if script can't run in
++  // the element's ExecutionContext, e.g. because it has none. No handler is
++  // added then, so there's nothing to block.
++  if (!listener) {
++    return false;
++  }
++
++  // Script in a restricted isolated world can't add inline event handlers,
++  // which would run in the main world. Unlike the CSP check below, this applies
++  // whatever the reason for the modification and whether or not the document
++  // has a window, so that the script can't add one by cloning an element or by
++  // parsing markup into a document without a window and adopting or importing
++  // the result either. See WebIsolatedWorldInfo::is_restricted.
++  ExecutionContext* context = target->GetExecutionContext();
++  if (DOMWrapperWorld::IsInRestrictedIsolatedWorld(context->GetIsolate())) {
++    context->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
++        mojom::blink::ConsoleMessageSource::kSecurity,
++        mojom::blink::ConsoleMessageLevel::kError,
++        StrCat({"Blocked adding an inline event handler to a <",
++                target->TagQName().ToString(),
++                "> element from a restricted isolated world. Use "
++                "addEventListener() instead."})));
++    return true;
++  }
++
+   if (!RuntimeEnabledFeatures::CheckCSPOnInlineScriptAttributeSetEnabled()) {
+     return false;
+   }
+@@ -721,7 +747,7 @@
+   // Check the CSP list of the element's node document, which is held by the
+   // document's window.
+   ContentSecurityPolicy* csp = window->GetContentSecurityPolicy();
+-  return listener && modified_by_author && csp &&
++  return modified_by_author && csp &&
+          !csp->AllowInline(ContentSecurityPolicy::InlineType::kScriptAttribute,
+                            target, listener->ScriptBody(), String(),
+                            window->Url().GetString(),
+diff --git a/third_party/blink/renderer/core/exported/web_isolated_world_info.cc b/third_party/blink/renderer/core/exported/web_isolated_world_info.cc
+index 7b3317b..1a364b1 100644
+--- a/third_party/blink/renderer/core/exported/web_isolated_world_info.cc
++++ b/third_party/blink/renderer/core/exported/web_isolated_world_info.cc
+@@ -25,10 +25,17 @@
+                                                     info.human_readable_name);
+   DOMWrapperWorld::SetNonMainWorldEmbedderWorldId(world_id,
+                                                   info.embedder_world_id);
++  if (info.is_restricted) {
++    DOMWrapperWorld::RestrictIsolatedWorld(world_id);
++  }
+   IsolatedWorldCSP::Get().SetContentSecurityPolicy(
+       world_id, info.content_security_policy, security_origin);
+ }
+ 
++void ClearIsolatedWorldRestrictionForTesting(int32_t world_id) {
++  DOMWrapperWorld::ClearIsolatedWorldRestrictionForTesting(world_id);
++}
++
+ bool IsEqualOrExceedEmbedderWorldIdLimit(int world_id) {
+   if (world_id >= IsolatedWorldId::kEmbedderWorldIdLimit)
+     return true;
+diff --git a/third_party/blink/renderer/platform/bindings/dom_wrapper_world.cc b/third_party/blink/renderer/platform/bindings/dom_wrapper_world.cc
+index 59c85a0e..8093d71 100644
+--- a/third_party/blink/renderer/platform/bindings/dom_wrapper_world.cc
++++ b/third_party/blink/renderer/platform/bindings/dom_wrapper_world.cc
+@@ -42,6 +42,7 @@
+ #include "third_party/blink/renderer/platform/heap/disallow_new_wrapper.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ #include "third_party/blink/renderer/platform/wtf/hash_map.h"
++#include "third_party/blink/renderer/platform/wtf/hash_set.h"
+ #include "third_party/blink/renderer/platform/wtf/hash_traits.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
+ #include "third_party/blink/renderer/platform/wtf/thread_specific.h"
+@@ -228,6 +229,40 @@
+     IsolatedWorldSecurityOrigins().erase(world_id);
+ }
+ 
++using RestrictedIsolatedWorldIdSet = HashSet<int>;
++static RestrictedIsolatedWorldIdSet& RestrictedIsolatedWorldIds() {
++  DCHECK(IsMainThread());
++  static base::NoDestructor<RestrictedIsolatedWorldIdSet> set;
++  return *set;
++}
++
++bool DOMWrapperWorld::IsRestrictedIsolatedWorld() const {
++  return IsIsolatedWorld() &&
++         RestrictedIsolatedWorldIds().Contains(GetWorldId());
++}
++
++// static
++void DOMWrapperWorld::RestrictIsolatedWorld(int32_t world_id) {
++  DCHECK(IsIsolatedWorldId(world_id));
++  RestrictedIsolatedWorldIds().insert(world_id);
++}
++
++// static
++void DOMWrapperWorld::ClearIsolatedWorldRestrictionForTesting(
++    int32_t world_id) {
++  DCHECK(IsIsolatedWorldId(world_id));
++  RestrictedIsolatedWorldIds().erase(world_id);
++}
++
++// static
++bool DOMWrapperWorld::IsInRestrictedIsolatedWorld(v8::Isolate* isolate) {
++  if (RestrictedIsolatedWorldIds().empty() || !isolate->InContext()) {
++    return false;
++  }
++  v8::HandleScope handle_scope(isolate);
++  return Current(isolate).IsRestrictedIsolatedWorld();
++}
++
+ typedef HashMap<int, String> IsolatedWorldStableIdMap;
+ static IsolatedWorldStableIdMap& IsolatedWorldStableIds() {
+   DCHECK(IsMainThread());
+diff --git a/third_party/blink/renderer/platform/bindings/dom_wrapper_world.h b/third_party/blink/renderer/platform/bindings/dom_wrapper_world.h
+index 25d4e36c..0eb3ee0 100644
+--- a/third_party/blink/renderer/platform/bindings/dom_wrapper_world.h
++++ b/third_party/blink/renderer/platform/bindings/dom_wrapper_world.h
+@@ -186,6 +186,18 @@
+   scoped_refptr<const SecurityOrigin> IsolatedWorldSecurityOrigin(
+       const base::UnguessableToken& cluster_id) const;
+ 
++  // Marks an isolated world as restricted. Script in a restricted world can't
++  // add inline event handlers, which would run in the main world. Once
++  // restricted, a world stays restricted, except that tests can lift the
++  // restriction to reuse the world. See WebIsolatedWorldInfo::is_restricted.
++  static void RestrictIsolatedWorld(int32_t world_id);
++  static void ClearIsolatedWorldRestrictionForTesting(int32_t world_id);
++  bool IsRestrictedIsolatedWorld() const;
++
++  // Whether the current world is a restricted isolated world, i.e. whether
++  // script in one is running. This is cheap if no world is restricted.
++  static bool IsInRestrictedIsolatedWorld(v8::Isolate* isolate);
++
+   bool IsMainWorld() const { return world_type_ == WorldType::kMain; }
+   bool IsWorkerOrWorkletWorld() const {
+     return world_type_ == WorldType::kWorkerOrWorklet;
