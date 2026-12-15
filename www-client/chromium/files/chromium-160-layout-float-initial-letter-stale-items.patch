@@ -1,0 +1,98 @@
+Carried fix for restricted crbug 590287812 "[layout] Guard float layout and
+initial-letter against stale items": LineBreaker::ShouldPushFloatAfterLine(),
+InlineLayoutAlgorithm::PositionFloat() and InlineNode::ComputeContentSize()
+lay out or measure floats inside an active inline formatting context without
+checking that it wasn't invalidated meanwhile; inline layout could then go on
+with stale InlineItems, and PostPlaceInitialLetterBox() dereferenced
+line_box->end() (renderer). Adds CHECK(!NeedsCollectInlines()) after the float
+layout in those paths and a bounds CHECK in PostPlaceInitialLetterBox().
+
+From main 0d7bfd0800fb6dd28581087badfca5df1f193d00 (refs/heads/main@{#1772304},
+after 160's branch point), merged to 159 as 8631f3487c; 160's cherry-pick
+(CL 8988002) is not merged yet. Main's change has no tests; its lines apply to
+160's files at 8195@{#1681} unchanged (diff regenerated against them: one
+include context line differs). Drop this patch once 160's branch has the fix.
+
+diff --git a/third_party/blink/renderer/core/layout/inline/initial_letter_utils.cc b/third_party/blink/renderer/core/layout/inline/initial_letter_utils.cc
+index 7eb4277..69a9f0d 100644
+--- a/third_party/blink/renderer/core/layout/inline/initial_letter_utils.cc
++++ b/third_party/blink/renderer/core/layout/inline/initial_letter_utils.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/layout/inline/initial_letter_utils.h"
+ 
++#include "base/check.h"
+ #include "third_party/blink/renderer/core/layout/exclusions/exclusion_area.h"
+ #include "third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
+@@ -279,6 +280,7 @@ const ExclusionArea* PostPlaceInitialLetterBox(
+   auto initial_letter_line_item = std::find_if(
+       line_box->begin(), line_box->end(),
+       [](const auto& line_item) { return line_item.IsInitialLetterBox(); });
++  CHECK(initial_letter_line_item != line_box->end());
+ 
+   const auto& initial_letter_box_fragment =
+       *To<PhysicalBoxFragment>(initial_letter_line_item->GetPhysicalFragment());
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+index b4a0345..bed4dcf 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <ranges>
+ 
++#include "base/check.h"
+ #include "base/compiler_specific.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+@@ -1884,6 +1885,8 @@ PositionedFloat InlineLayoutAlgorithm::PositionFloat(
+ 
+   PositionedFloat positioned_float =
+       ::blink::PositionFloat(&unpositioned_float, exclusion_space);
++  // Ensure `NeedsCollectInlines` isn't set, or it may cause security risks.
++  CHECK(!Node().GetLayoutBox()->NeedsCollectInlines());
+ 
+   if (positioned_float.minimum_space_shortage) {
+     container_builder_.PropagateSpaceShortage(
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_node.cc b/third_party/blink/renderer/core/layout/inline/inline_node.cc
+index 7a616e0..fb424c3 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_node.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_node.cc
+@@ -8,6 +8,7 @@
+ #include <numeric>
+ #include <ranges>
+ 
++#include "base/check.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/not_fatal_until.h"
+ #include "base/numerics/safe_conversions.h"
+@@ -2262,6 +2263,8 @@ static LayoutUnit ComputeContentSize(InlineNode node,
+           ComputeMinAndMaxContentContribution(
+               style, float_node, float_space,
+               MinMaxSizesInput::Constrained(input.constrained_inline_size));
++      // Ensure `NeedsCollectInlines` isn't set, or it may cause security risks.
++      CHECK(!node.GetLayoutBox()->NeedsCollectInlines());
+       LayoutUnit child_inline_margins =
+           ComputeMarginsFor(float_space, float_node.Style(), space).InlineSum();
+ 
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.cc b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+index d61d118..05e7e2b 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <ranges>
+ 
++#include "base/check.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/core/layout/block_break_token.h"
+ #include "third_party/blink/renderer/core/layout/constraint_space.h"
+@@ -3780,6 +3781,8 @@ bool LineBreaker::ShouldPushFloatAfterLine(
+ 
+   LayoutUnit inline_margin_size =
+       ComputeMarginBoxInlineSizeForUnpositionedFloat(unpositioned_float);
++  // Ensure `NeedsCollectInlines` isn't set, or it may cause security risks.
++  CHECK(!node_.GetLayoutBox()->NeedsCollectInlines());
+ 
+   LayoutUnit used_size = position_ + inline_margin_size +
+                          ComputeFloatAncestorInlineEndSize(
