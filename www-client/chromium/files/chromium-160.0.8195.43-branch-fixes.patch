@@ -1,10 +1,10 @@
 Chromium 160.0.8195.43 + the later changes of its release branch, up to
-2fbe03973ba10fa91a81b52e5e12a84598c23a1b (refs/branch-heads/8195@{#1656}), for the
+b4e2ef908b984bd8e92b753865380c0b5c40afe2 (refs/branch-heads/8195@{#1672}), for the
 160.0.8195.43 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.43.patch). The newest change it carries is
-8195@{#1656}.
+8195@{#1672}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..2fbe03973ba1 (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..b4e2ef908b98 (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.43
 tree's files): left out are files not in the release tarball,
@@ -17,12 +17,855 @@ Commits contributing to it (oldest first):
   517dfbd461aa [M160] CHECK that break-token children in BlockChildIterator are still attached (8195@{#1654})
   5e5a61007413 [M160] Avoid layout side effects in PrepareForLayout and LayoutLine (8195@{#1655})
   2fbe03973ba1 [M160] [Blink] Block DOM Storage access in restricted isolated worlds (8195@{#1656})
+  ce19f6b219f5 [M160] [Actor] Taint documents filled with sensitive data; block ExecuteJs (8195@{#1659})
+  66b07bc31fb4 [M160] [Blink] Block sibling storage APIs in restricted isolated worlds (8195@{#1664})
+  1b957212fb17 [M160] [Blink] Block Worker/SharedWorker creation in restricted isolated worlds (8195@{#1665})
+  b4e2ef908b98 [M160] [FSA] Keep inotify recursive watch maps in sync (8195@{#1672})
 
 Checked: applies to the 160.0.8195.43 tree; every patched file is byte-identical to its
-version at 2fbe03973ba1.
+version at b4e2ef908b98.
 
 Apply with git apply.
 
+diff --git a/chrome/browser/actor/BUILD.gn b/chrome/browser/actor/BUILD.gn
+index 71198359..3920c289 100644
+--- a/chrome/browser/actor/BUILD.gn
++++ b/chrome/browser/actor/BUILD.gn
+@@ -267,6 +267,8 @@
+     "tools/scroll_to_tool_request.cc",
+     "tools/scroll_tool_request.cc",
+     "tools/select_tool_request.cc",
++    "tools/sensitive_data_taint.cc",
++    "tools/sensitive_data_taint.h",
+     "tools/site_based_search_tool_request.cc",
+     "tools/switch_tab_tool.cc",
+     "tools/switch_tab_tool.h",
+diff --git a/chrome/browser/actor/tools/autofill/attempt_form_filling/attempt_form_filling_tool.cc b/chrome/browser/actor/tools/autofill/attempt_form_filling/attempt_form_filling_tool.cc
+index 846abd3..e87085d 100644
+--- a/chrome/browser/actor/tools/autofill/attempt_form_filling/attempt_form_filling_tool.cc
++++ b/chrome/browser/actor/tools/autofill/attempt_form_filling/attempt_form_filling_tool.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/actor/tools/autofill/attempt_form_filling/attempt_form_filling_tool_request.h"
+ #include "chrome/browser/actor/tools/click_tool_request.h"
+ #include "chrome/browser/actor/tools/page_target_util.h"
++#include "chrome/browser/actor/tools/sensitive_data_taint.h"
+ #include "chrome/common/actor.mojom.h"
+ #include "chrome/common/actor/action_result.h"
+ #include "chrome/common/actor_webui.mojom.h"
+@@ -69,6 +70,17 @@
+   NOTREACHED();
+ }
+ 
++// Taints all documents in the page of `actor_surface_handle` before filling
++// form data (payment details, addresses, or contact information). Autofill can
++// fill frames other than those of the trigger fields, so the whole page is
++// tainted.
++void TaintPageForFormFilling(ActorSurfaceHandle actor_surface_handle) {
++  if (ActorSurface* actor_surface = actor_surface_handle.Get()) {
++    TaintAllDocumentsInPage(
++        *actor_surface->GetWebContents()->GetPrimaryMainFrame());
++  }
++}
++
+ }  // namespace
+ 
+ AttemptFormFillingTool::AttemptFormFillingTool(
+@@ -307,6 +319,7 @@
+     return;
+   }
+ 
++  TaintPageForFormFilling(actor_surface_handle_);
+   // Follow the Chat UI behavior of filling each form section one at a time.
+   for (size_t i = 0; i < suggestion_ids.size(); ++i) {
+     tool_delegate().GetActorFormFillingService().FillForm(
+@@ -367,6 +380,7 @@
+         .Run(MakeResult(mojom::ActionResultCode::kTabWentAway));
+     return;
+   }
++  TaintPageForFormFilling(actor_surface_handle_);
+   tool_delegate().GetActorFormFillingService().FillSuggestions(
+       *client, std::move(selection_response),
+       base::BindOnce([](base::expected<
+@@ -442,6 +456,7 @@
+   form_fill_metrics::RecordOnSuggestionConfirmedMetrics(
+       /*is_last=*/request_index == service_fill_requests_.size() - 1,
+       service_fill_requests_[request_index].requested_data);
++  TaintPageForFormFilling(actor_surface_handle_);
+   ActorFormFillingSelection selection;
+   selection.selected_suggestion_id = ActorSuggestionId(id);
+   tool_delegate().GetActorFormFillingService().FillForm(
+diff --git a/chrome/browser/actor/tools/execute_js_tool_host.cc b/chrome/browser/actor/tools/execute_js_tool_host.cc
+index 988dce6..9970af6 100644
+--- a/chrome/browser/actor/tools/execute_js_tool_host.cc
++++ b/chrome/browser/actor/tools/execute_js_tool_host.cc
+@@ -15,6 +15,7 @@
+ #include "chrome/browser/actor/actor_surface.h"
+ #include "chrome/browser/actor/actor_task.h"
+ #include "chrome/browser/actor/aggregated_journal_render_frame_binder.h"
++#include "chrome/browser/actor/tools/sensitive_data_taint.h"
+ #include "chrome/common/actor/action_result.h"
+ #include "chrome/common/actor/actor_constants.h"
+ #include "components/actor/core/actor_util.h"
+@@ -35,6 +36,11 @@
+ // renderer can report its own, more specific, timeout first.
+ constexpr base::TimeDelta kRendererTimeoutSlack = base::Seconds(1);
+ 
++constexpr char kDocumentTaintedMessage[] =
++    "An actor tool filled sensitive data, such as credentials, payment "
++    "details, or personal information, into this document or a document its "
++    "script could access.";
++
+ }  // namespace
+ 
+ ExecuteJsToolHost::ExecuteJsToolHost(
+@@ -66,6 +72,7 @@
+   timeout_timer_.Stop();
+   Observe(nullptr);
+   tab_will_detach_subscription_ = {};
++  document_tainted_subscription_ = {};
+   target_document_render_frame_.reset();
+   canceller_.reset();
+   weak_ptr_factory_.InvalidateWeakPtrs();
+@@ -98,6 +105,11 @@
+                       /*requires_page_stabilization=*/false,
+                       "ExecuteJs only runs in the main frame's document.");
+   }
++  if (CanScriptReachTaintedDocument(*target_frame)) {
++    return MakeResult(mojom::ActionResultCode::kExecuteJsDocumentTainted,
++                      /*requires_page_stabilization=*/false,
++                      kDocumentTaintedMessage);
++  }
+ 
+   target_frame_tree_node_id_ = target_frame->GetFrameTreeNodeId();
+   target_document_ = target_frame->GetWeakDocumentPtr();
+@@ -119,6 +131,19 @@
+                        MakeResult(mojom::ActionResultCode::kFrameWentAway)));
+     return;
+   }
++  // Check again right before running the script, rather than relying on
++  // `TimeOfUseValidation()` alone, as a script must never run where it could
++  // read sensitive data.
++  if (CanScriptReachTaintedDocument(*frame)) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            std::move(callback),
++            MakeResult(mojom::ActionResultCode::kExecuteJsDocumentTainted,
++                       /*requires_page_stabilization=*/false,
++                       kDocumentTaintedMessage)));
++    return;
++  }
+ 
+   AggregatedJournalRenderFrameBinder::EnsureBound(journal(), *frame);
+   tool_done_callback_ = std::move(callback);
+@@ -147,6 +172,9 @@
+         base::BindRepeating(&ExecuteJsToolHost::OnTabWillBeRemoved,
+                             weak_ptr_factory_.GetWeakPtr()));
+   }
++  document_tainted_subscription_ = RegisterDocumentTaintedCallback(
++      base::BindRepeating(&ExecuteJsToolHost::OnDocumentTainted,
++                          weak_ptr_factory_.GetWeakPtr()));
+ 
+   // Mirror the renderer's handling of the timeout.
+   base::TimeDelta timeout =
+@@ -234,10 +262,29 @@
+     return;
+   }
+ 
++  auto* frame = target_document_.AsRenderFrameHostIfValid();
++  if (!frame) {
++    lifecycle_ = Lifecycle::kDone;
++    PostErrorResult(std::move(tool_done_callback_),
++                    mojom::ActionResultCode::kFrameWentAway,
++                    "Target frame is no longer valid.");
++    return;
++  }
++  const bool became_tainted = CanScriptReachTaintedDocument(*frame);
++
+   lifecycle_ = Lifecycle::kDone;
+   auto callback = std::move(tool_done_callback_);
+   TearDown();
+ 
++  if (became_tainted) {
++    if (callback) {
++      std::move(callback).Run(MakeResult(
++          mojom::ActionResultCode::kExecuteJsDocumentTainted,
++          /*requires_page_stabilization=*/false, kDocumentTaintedMessage));
++    }
++    return;
++  }
++
+   // The renderer already truncates long results and console output, but don't
+   // rely on it.
+   if (mojom::ExecuteJsResponse* response = result->execute_js_response.get()) {
+@@ -249,6 +296,28 @@
+   }
+ }
+ 
++void ExecuteJsToolHost::OnDocumentTainted(
++    content::RenderFrameHost& tainted_rfh) {
++  if (lifecycle_ != Lifecycle::kInvokeSent) {
++    return;
++  }
++  auto* frame = target_document_.AsRenderFrameHostIfValid();
++  if (!frame) {
++    PostErrorResult(std::move(tool_done_callback_),
++                    mojom::ActionResultCode::kFrameWentAway,
++                    "Target frame is no longer valid.");
++    return;
++  }
++  if (CanScriptReachTaintedDocument(*frame)) {
++    // Actively cancel the running script in the renderer via `TearDown()` so an
++    // in-flight async script cannot read or exfiltrate sensitive data filled
++    // concurrently.
++    PostErrorResult(std::move(tool_done_callback_),
++                    mojom::ActionResultCode::kExecuteJsDocumentTainted,
++                    kDocumentTaintedMessage);
++  }
++}
++
+ void ExecuteJsToolHost::PostErrorResult(DeprecatedToolCallback tool_callback,
+                                         mojom::ActionResultCode code,
+                                         const std::string& message) {
+diff --git a/chrome/browser/actor/tools/execute_js_tool_host.h b/chrome/browser/actor/tools/execute_js_tool_host.h
+index 6bdf9316..829f210 100644
+--- a/chrome/browser/actor/tools/execute_js_tool_host.h
++++ b/chrome/browser/actor/tools/execute_js_tool_host.h
+@@ -66,6 +66,7 @@
+       content::NavigationHandle* navigation_handle) override;
+ 
+   void OnToolInvoked(mojom::ActionResultPtr result);
++  void OnDocumentTainted(content::RenderFrameHost& tainted_rfh);
+   void PostErrorResult(DeprecatedToolCallback tool_callback,
+                        mojom::ActionResultCode code,
+                        const std::string& message = "");
+@@ -94,6 +95,7 @@
+ 
+   base::OneShotTimer timeout_timer_;
+   base::CallbackListSubscription tab_will_detach_subscription_;
++  base::CallbackListSubscription document_tainted_subscription_;
+   base::WeakPtrFactory<ExecuteJsToolHost> weak_ptr_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/actor/tools/one_time_token/attempt_otp_filling_tool.cc b/chrome/browser/actor/tools/one_time_token/attempt_otp_filling_tool.cc
+index 5da1784..ed925ebd 100644
+--- a/chrome/browser/actor/tools/one_time_token/attempt_otp_filling_tool.cc
++++ b/chrome/browser/actor/tools/one_time_token/attempt_otp_filling_tool.cc
+@@ -28,6 +28,7 @@
+ #include "chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.h"
+ #include "chrome/browser/actor/tools/one_time_token/attempt_otp_filling_metrics.h"
+ #include "chrome/browser/actor/tools/page_target_util.h"
++#include "chrome/browser/actor/tools/sensitive_data_taint.h"
+ #include "chrome/browser/autofill/actor/one_time_tokens/actor_login_context.h"
+ #include "chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -164,6 +165,16 @@
+   return actor_surface ? actor_surface->GetWebContents() : nullptr;
+ }
+ 
++// Taints the page that an OTP is about to be filled into. The fill can reach
++// fields other than the trigger fields, possibly in other frames, so all
++// documents in the page are tainted.
++void TaintPageForOtpFilling(ActorSurfaceHandle actor_surface_handle) {
++  if (content::WebContents* web_contents =
++          GetWebContentsForOtpFilling(actor_surface_handle)) {
++    TaintAllDocumentsInPage(*web_contents->GetPrimaryMainFrame());
++  }
++}
++
+ // Returns the `mojom::ActionResultPtr` for a given `FormFillingContextStatus`.
+ mojom::ActionResultPtr GetResultFromFormFillingStatus(
+     FormFillingContextStatus status) {
+@@ -582,6 +593,7 @@
+     // The mock path records ToolInvocation events like a real run.
+     pending_cancellation_event_ =
+         AttemptOtpFillingToolEvent::kCancelledDuringFillOtp;
++    TaintPageForOtpFilling(actor_surface_handle_);
+     tool_delegate().GetActorOneTimeTokenFillingService().FillOtp(
+         GetWebContentsForOtpFilling(actor_surface_handle_), trigger_field_ids_,
+         std::move(mock_otp),
+@@ -812,6 +824,7 @@
+           .Build());
+   pending_cancellation_event_ =
+       AttemptOtpFillingToolEvent::kCancelledDuringFillOtp;
++  TaintPageForOtpFilling(actor_surface_handle_);
+   tool_delegate().GetActorOneTimeTokenFillingService().FillOtp(
+       GetWebContentsForOtpFilling(actor_surface_handle_), trigger_field_ids_,
+       retrieved_otp.value,
+@@ -981,6 +994,7 @@
+                       .Build());
+   pending_cancellation_event_ =
+       AttemptOtpFillingToolEvent::kCancelledDuringFillOtp;
++  TaintPageForOtpFilling(actor_surface_handle_);
+   tool_delegate().GetActorOneTimeTokenFillingService().FillOtp(
+       GetWebContentsForOtpFilling(actor_surface_handle_), trigger_field_ids_,
+       std::move(otp),
+diff --git a/chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.cc b/chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.cc
+index 297715e6..f2b9124 100644
+--- a/chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.cc
++++ b/chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/barrier_closure.h"
+ #include "base/containers/flat_set.h"
++#include "base/containers/span.h"
+ #include "base/feature_list.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/notimplemented.h"
+@@ -14,6 +15,7 @@
+ #include "chrome/browser/actor/actor_surface.h"
+ #include "chrome/browser/actor/actor_task.h"
+ #include "chrome/browser/actor/tools/observation_delay_controller.h"
++#include "chrome/browser/actor/tools/sensitive_data_taint.h"
+ #include "chrome/browser/actor/tools/tool_callbacks.h"
+ #include "chrome/browser/actor/tools/tool_delegate.h"
+ #include "chrome/browser/actor/tools/tool_result.h"
+@@ -40,6 +42,8 @@
+ #include "components/password_manager/core/browser/features/password_features.h"
+ #include "components/password_manager/core/browser/password_manager_util.h"
+ #include "components/variations/service/variations_service.h"
++#include "content/public/browser/frame_tree_node_id.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_features.h"
+ #include "google_apis/gaia/gaia_urls.h"
+@@ -96,6 +100,31 @@
+              : nullptr;
+ }
+ 
++// Taints the documents that credentials are about to be filled into.
++// `global_frame_ids` are the frame tree node IDs of those frames. Returns true
++// if `global_frame_ids` is non-empty and all frames resolved and were tainted.
++bool TaintFramesBeingFilled(base::span<const int> global_frame_ids) {
++  if (global_frame_ids.empty()) {
++    return false;
++  }
++  bool all_tainted = true;
++  for (int global_frame_id : global_frame_ids) {
++    const content::FrameTreeNodeId frame_tree_node_id(global_frame_id);
++    content::WebContents* web_contents =
++        content::WebContents::FromFrameTreeNodeId(frame_tree_node_id);
++    content::RenderFrameHost* rfh =
++        web_contents
++            ? web_contents->UnsafeFindFrameByFrameTreeNodeId(frame_tree_node_id)
++            : nullptr;
++    if (!rfh) {
++      all_tainted = false;
++      continue;
++    }
++    TaintDocument(*rfh);
++  }
++  return all_tainted;
++}
++
+ }  // namespace
+ 
+ AttemptLoginToolResult::AttemptLoginToolResult(PageTarget button_to_click)
+@@ -181,6 +210,7 @@
+         user_selected_credential_and_permission->permission_duration ==
+         webui::mojom::UserGrantedPermissionDuration::kAlwaysAllow;
+ 
++    TaintAllDocumentsInPage(*main_rfh);
+     GetActorLoginService().AttemptLogin(
+         ChromeActorLoginDelegateClient::GetOrCreateForWebContents(
+             actor_surface->GetWebContents()),
+@@ -461,6 +491,12 @@
+       permission_duration ==
+       webui::mojom::UserGrantedPermissionDuration::kAlwaysAllow;
+ 
++  // Proactively taint all documents in the page before calling
++  // `AttemptLogin()`, so services that fill without invoking
++  // `FrameFillingStartedCallback` (or fail/cancel mid-fill) cannot expose
++  // credentials to concurrently running scripts.
++  TaintAllDocumentsInPage(
++      *actor_surface->GetWebContents()->GetPrimaryMainFrame());
+   GetActorLoginService().AttemptLogin(
+       ChromeActorLoginDelegateClient::GetOrCreateForWebContents(
+           actor_surface->GetWebContents()),
+@@ -702,6 +738,7 @@
+   StopObservingTab();
+   tool_delegate().UninterruptFromTool();
+ 
++  TaintAllDocumentsInPage(*tab->GetContents()->GetPrimaryMainFrame());
+   GetActorLoginService().AttemptLogin(
+       ChromeActorLoginDelegateClient::GetOrCreateForWebContents(
+           tab->GetContents()),
+@@ -750,10 +787,15 @@
+          ActorSurfaceHandle actor_surface_handle, const url::Origin& origin,
+          bool should_use_strong_matching, const url::Origin& login_form_origin,
+          base::span<const int> global_frame_ids) {
++        ActorSurface* actor_surface = actor_surface_handle.Get();
++        if (!TaintFramesBeingFilled(global_frame_ids) && actor_surface &&
++            actor_surface->GetWebContents()) {
++          TaintAllDocumentsInPage(
++              *actor_surface->GetWebContents()->GetPrimaryMainFrame());
++        }
+         if (!service) {
+           return;
+         }
+-        ActorSurface* actor_surface = actor_surface_handle.Get();
+         service->OnPasswordFillingStarted(
+             actor_surface ? actor_surface->GetWebContents() : nullptr, origin,
+             login_form_origin, should_use_strong_matching, global_frame_ids);
+diff --git a/chrome/browser/actor/tools/password_manager/change_password/change_password_tool.cc b/chrome/browser/actor/tools/password_manager/change_password/change_password_tool.cc
+index 3dce080..3159aa6 100644
+--- a/chrome/browser/actor/tools/password_manager/change_password/change_password_tool.cc
++++ b/chrome/browser/actor/tools/password_manager/change_password/change_password_tool.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/actor/tools/click_tool_request.h"
+ #include "chrome/browser/actor/tools/observation_delay_controller.h"
+ #include "chrome/browser/actor/tools/page_target_util.h"
++#include "chrome/browser/actor/tools/sensitive_data_taint.h"
+ #include "chrome/browser/actor/tools/tool_callbacks.h"
+ #include "chrome/browser/actor/tools/tool_delegate.h"
+ #include "chrome/browser/password_manager/chrome_password_change_service.h"
+@@ -167,11 +168,23 @@
+   if (!validation_result.IsOk()) {
+     return ToErrorResult(validation_result);
+   }
++  target_document_ = rfh->GetWeakDocumentPtr();
+ 
+   return MakeOkResult();
+ }
+ 
+ void ChangePasswordTool::Invoke(DeprecatedToolCallback callback) {
++  // Filling is scoped to the validated driver's document.
++  content::RenderFrameHost* rfh = target_document_.AsRenderFrameHostIfValid();
++  if (!rfh || !rfh->IsActive()) {
++    PostResponseTask(
++        std::move(callback),
++        MakeResult(mojom::ActionResultCode::kFrameWentAway,
++                   /*requires_page_stabilization=*/false,
++                   "Target frame or password manager driver is unavailable."));
++    return;
++  }
++  TaintDocument(*rfh);
+   filling_helper_.FillChangePasswordForm(
+       base::BindOnce(&ChangePasswordTool::OnChangePasswordFormFilled,
+                      weak_factory_.GetWeakPtr(), std::move(callback)));
+diff --git a/chrome/browser/actor/tools/password_manager/change_password/change_password_tool.h b/chrome/browser/actor/tools/password_manager/change_password/change_password_tool.h
+index f8be8241..189dc6f 100644
+--- a/chrome/browser/actor/tools/password_manager/change_password/change_password_tool.h
++++ b/chrome/browser/actor/tools/password_manager/change_password/change_password_tool.h
+@@ -17,6 +17,7 @@
+ #include "chrome/common/actor.mojom-forward.h"
+ #include "components/actor/core/shared_types.h"
+ #include "components/password_manager/core/browser/password_change/change_password_filling_helper.h"
++#include "content/public/browser/weak_document_ptr.h"
+ 
+ namespace actor {
+ 
+@@ -58,6 +59,10 @@
+ 
+   password_manager::ChangePasswordFillingHelper filling_helper_;
+ 
++  // The document validated by `TimeOfUseValidation()`, which `filling_helper_`
++  // fills. Tainted in `Invoke()` before filling.
++  content::WeakDocumentPtr target_document_;
++
+   base::WeakPtrFactory<ChangePasswordTool> weak_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/actor/tools/sensitive_data_taint.cc b/chrome/browser/actor/tools/sensitive_data_taint.cc
+new file mode 100644
+index 0000000..aa6fce9
+--- /dev/null
++++ b/chrome/browser/actor/tools/sensitive_data_taint.cc
+@@ -0,0 +1,120 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/actor/tools/sensitive_data_taint.h"
++
++#include <utility>
++#include <vector>
++
++#include "base/callback_list.h"
++#include "base/functional/callback.h"
++#include "base/no_destructor.h"
++#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/document_user_data.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/browser/site_instance.h"
++#include "content/public/browser/weak_document_ptr.h"
++
++namespace actor {
++
++namespace {
++
++using DocumentTaintedCallbackList =
++    base::RepeatingCallbackList<void(content::RenderFrameHost&)>;
++
++DocumentTaintedCallbackList& GetDocumentTaintedCallbacks() {
++  static base::NoDestructor<DocumentTaintedCallbackList> callbacks;
++  return *callbacks;
++}
++
++// Attached to documents that an actor tool filled sensitive values into.
++class SensitiveDataTaint
++    : public content::DocumentUserData<SensitiveDataTaint> {
++ public:
++  ~SensitiveDataTaint() override = default;
++
++ private:
++  explicit SensitiveDataTaint(content::RenderFrameHost* rfh)
++      : DocumentUserData(rfh) {}
++
++  friend DocumentUserData;
++  DOCUMENT_USER_DATA_KEY_DECL();
++};
++
++DOCUMENT_USER_DATA_KEY_IMPL(SensitiveDataTaint);
++
++}  // namespace
++
++void TaintDocument(content::RenderFrameHost& rfh) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (IsDocumentTainted(rfh)) {
++    return;
++  }
++  SensitiveDataTaint::CreateForCurrentDocument(&rfh);
++  GetDocumentTaintedCallbacks().Notify(rfh);
++}
++
++base::CallbackListSubscription RegisterDocumentTaintedCallback(
++    base::RepeatingCallback<void(content::RenderFrameHost&)> callback) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  return GetDocumentTaintedCallbacks().Add(std::move(callback));
++}
++
++void TaintAllDocumentsInPage(content::RenderFrameHost& rfh) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  std::vector<content::WeakDocumentPtr> newly_tainted;
++  rfh.GetOutermostMainFrame()->ForEachRenderFrameHost(
++      [&newly_tainted](content::RenderFrameHost* frame) {
++        if (IsDocumentTainted(*frame)) {
++          return;
++        }
++        SensitiveDataTaint::CreateForCurrentDocument(frame);
++        newly_tainted.push_back(frame->GetWeakDocumentPtr());
++      });
++  for (const content::WeakDocumentPtr& document : newly_tainted) {
++    if (content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid()) {
++      GetDocumentTaintedCallbacks().Notify(*frame);
++    }
++  }
++}
++
++bool IsDocumentTainted(const content::RenderFrameHost& rfh) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  return SensitiveDataTaint::GetForCurrentDocument(&rfh) != nullptr;
++}
++
++bool CanScriptReachTaintedDocument(content::RenderFrameHost& rfh) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  // Script can access same-origin frames anywhere in its page. Checking every
++  // frame, whatever its origin, errs on the side of blocking.
++  bool reachable = false;
++  rfh.GetOutermostMainFrame()->ForEachRenderFrameHostWithAction(
++      [&reachable](content::RenderFrameHost* frame) {
++        if (IsDocumentTainted(*frame)) {
++          reachable = true;
++          return content::RenderFrameHost::FrameIterationAction::kStop;
++        }
++        return content::RenderFrameHost::FrameIterationAction::kContinue;
++      });
++  if (reachable) {
++    return true;
++  }
++
++  // Script can also access other windows of its browsing context group, such
++  // as its opener or popups it opened, and their frames, as long as they are
++  // same-origin, which requires them to share its process. Documents that
++  // aren't active, e.g. in the back/forward cache, can't be scripted.
++  content::SiteInstance* site_instance = rfh.GetSiteInstance();
++  rfh.GetProcess()->ForEachRenderFrameHost(
++      [&reachable, site_instance](content::RenderFrameHost* frame) {
++        if (!reachable && frame->IsActive() && IsDocumentTainted(*frame) &&
++            site_instance->IsRelatedSiteInstance(frame->GetSiteInstance())) {
++          reachable = true;
++        }
++      });
++  return reachable;
++}
++
++}  // namespace actor
+diff --git a/chrome/browser/actor/tools/sensitive_data_taint.h b/chrome/browser/actor/tools/sensitive_data_taint.h
+new file mode 100644
+index 0000000..bbf6abe3
+--- /dev/null
++++ b/chrome/browser/actor/tools/sensitive_data_taint.h
+@@ -0,0 +1,57 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_ACTOR_TOOLS_SENSITIVE_DATA_TAINT_H_
++#define CHROME_BROWSER_ACTOR_TOOLS_SENSITIVE_DATA_TAINT_H_
++
++#include "base/callback_list.h"
++#include "base/functional/callback_forward.h"
++
++namespace content {
++class RenderFrameHost;
++}  // namespace content
++
++namespace actor {
++
++// Actor tools that fill credentials, one-time passwords, payment details, or
++// personal information into a document taint it, so that model-provided script
++// (see `ExecuteJsToolHost`) can't read the filled values back. A taint lasts as
++// long as its document: a cross-document navigation clears it, while
++// same-document navigations and back/forward cache restores keep it.
++//
++// TODO(crbug.com/587052210): Before enabling `kActorExecuteJsTool` by default,
++// also:
++// - enforce the inverse guard (block sensitive fills on documents/reachable
++//   windows where `ExecuteJs` already ran, or prevent pre-fill `ExecuteJs`
++//   listeners/observers/timers from exfiltrating values filled later via the
++//   DOM, storage, or navigation);
++// - taint at the Password Manager / Autofill fill sinks so pre-attachment
++//   fill-on-page-load and manual fills performed while attached to a paused
++//   actor task also taint the document.
++
++// Taints the current document of `rfh`. Tools call this before filling, so
++// that fills which fail part way through still taint the document.
++void TaintDocument(content::RenderFrameHost& rfh);
++
++// Registers a callback invoked synchronously whenever `TaintDocument()` marks a
++// document as tainted.
++base::CallbackListSubscription RegisterDocumentTaintedCallback(
++    base::RepeatingCallback<void(content::RenderFrameHost&)> callback);
++
++// Taints the current documents of all frames in the page containing `rfh`,
++// for fills that can reach frames other than the ones the tool targets.
++void TaintAllDocumentsInPage(content::RenderFrameHost& rfh);
++
++// Returns whether the current document of `rfh` is tainted.
++bool IsDocumentTainted(const content::RenderFrameHost& rfh);
++
++// Returns whether script running in the current document of `rfh` could reach
++// a tainted document. That is any document in the same page, or a document in
++// another window of the same browsing context group (e.g. an opener or a
++// popup) that lives in the same process, as same-origin script can access it.
++bool CanScriptReachTaintedDocument(content::RenderFrameHost& rfh);
++
++}  // namespace actor
++
++#endif  // CHROME_BROWSER_ACTOR_TOOLS_SENSITIVE_DATA_TAINT_H_
+diff --git a/chrome/browser/actor/tools/tools_test_util.cc b/chrome/browser/actor/tools/tools_test_util.cc
+index 679f28bc..9fbe6548 100644
+--- a/chrome/browser/actor/tools/tools_test_util.cc
++++ b/chrome/browser/actor/tools/tools_test_util.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/actor/tools/tools_test_util.h"
+ 
++#include "base/containers/to_vector.h"
+ #include "base/run_loop.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -123,7 +124,16 @@
+ 
+   last_credential_used_ = credential;
+   last_permission_was_permanent_ = should_store_permission;
+-  last_frame_filling_started_cb_ = std::move(frame_filling_started_cb);
++  if (frames_reported_as_filled_) {
++    std::move(frame_filling_started_cb)
++        .Run(credential.request_origin,
++             base::ToVector(*frames_reported_as_filled_,
++                            [](content::FrameTreeNodeId frame_id) {
++                              return frame_id.value();
++                            }));
++  } else {
++    last_frame_filling_started_cb_ = std::move(frame_filling_started_cb);
++  }
+ 
+   if (credential.type == actor_login::CredentialType::kFederated &&
+       on_federated_login_delay_) {
+@@ -177,6 +187,11 @@
+   login_status_ = login_status;
+ }
+ 
++void MockActorLoginService::SetFramesReportedAsFilled(
++    std::vector<content::FrameTreeNodeId> frame_ids) {
++  frames_reported_as_filled_ = std::move(frame_ids);
++}
++
+ void MockActorLoginService::SetFederatedLoginDelay(
+     FederatedLoginDelayCallback on_federated_login_delay) {
+   on_federated_login_delay_ = std::move(on_federated_login_delay);
+diff --git a/chrome/browser/actor/tools/tools_test_util.h b/chrome/browser/actor/tools/tools_test_util.h
+index 2495356..d804cd2 100644
+--- a/chrome/browser/actor/tools/tools_test_util.h
++++ b/chrome/browser/actor/tools/tools_test_util.h
+@@ -5,8 +5,10 @@
+ #ifndef CHROME_BROWSER_ACTOR_TOOLS_TOOLS_TEST_UTIL_H_
+ #define CHROME_BROWSER_ACTOR_TOOLS_TOOLS_TEST_UTIL_H_
+ 
++#include <optional>
+ #include <string>
+ #include <string_view>
++#include <vector>
+ 
+ #include "base/command_line.h"
+ #include "base/files/scoped_temp_dir.h"
+@@ -22,6 +24,7 @@
+ #include "components/password_manager/core/browser/actor_login/actor_login_quality_logger_interface.h"
+ #include "components/password_manager/core/browser/actor_login/actor_login_service.h"
+ #include "components/password_manager/core/browser/actor_login/actor_login_types.h"
++#include "content/public/browser/frame_tree_node_id.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/webid/identity_credential_source.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+@@ -162,6 +165,12 @@
+ 
+   void SetLoginStatus(actor_login::LoginStatusResultOrError login_status);
+ 
++  // Makes `AttemptLogin()` report `frame_ids` as the frames it fills, before
++  // replying. Otherwise, the frame filling started callback is saved for
++  // `last_frame_filling_started_cb()`.
++  void SetFramesReportedAsFilled(
++      std::vector<content::FrameTreeNodeId> frame_ids);
++
+   using FederatedLoginResumeCallback =
+       base::OnceCallback<void(content::webid::FederatedLoginResult)>;
+   using FederatedLoginDelayCallback =
+@@ -183,6 +192,8 @@
+ 
+   actor_login::CredentialsOrError credentials_;
+   actor_login::LoginStatusResultOrError login_status_;
++  std::optional<std::vector<content::FrameTreeNodeId>>
++      frames_reported_as_filled_;
+ 
+   base::WeakPtr<actor_login::ActionSequenceDelegate> action_sequence_delegate_;
+   base::CallbackListSubscription action_sequence_subscription_;
+diff --git a/components/actor/public/mojom/actor_types.mojom b/components/actor/public/mojom/actor_types.mojom
+index 6f2b906..1c15218c 100644
+--- a/components/actor/public/mojom/actor_types.mojom
++++ b/components/actor/public/mojom/actor_types.mojom
+@@ -667,6 +667,12 @@
+   // runs in the main frame.
+   kExecuteJsTargetNotMainFrame = 2303,
+ 
++  // An actor tool filled credentials, a one-time password, payment details, or
++  // personal information into the target document, or into another document
++  // that its script could access. ExecuteJs is blocked until those documents
++  // are navigated away.
++  kExecuteJsDocumentTainted = 2304,
++
+   // Please see the comment above about adding new values.
+ };
+ 
+diff --git a/content/browser/file_system_access/file_path_watcher/file_path_watcher_inotify.cc b/content/browser/file_system_access/file_path_watcher/file_path_watcher_inotify.cc
+index c019d22..e980bf3 100644
+--- a/content/browser/file_system_access/file_path_watcher/file_path_watcher_inotify.cc
++++ b/content/browser/file_system_access/file_path_watcher/file_path_watcher_inotify.cc
+@@ -1178,12 +1178,19 @@
+     return true;
+   }
+ 
+-  const base::FilePath& changed_dir =
++  // Copy the path, since the loop below erases entries of
++  // `recursive_paths_by_watch_`.
++  const base::FilePath changed_dir =
+       recursive_paths_by_watch_.contains(fired_watch)
+           ? recursive_paths_by_watch_[fired_watch]
+           : target_;
+ 
+-  auto start_it = recursive_watches_by_path_.upper_bound(changed_dir);
++  // Search from "`changed_dir`/": siblings such as "`changed_dir`-1" sort
++  // between `changed_dir` and its children and would end the loop early. Strip
++  // trailing separators first so a path like "/path//" does not skip children
++  // such as ".child" whose names sort before '/'.
++  auto start_it = recursive_watches_by_path_.upper_bound(
++      changed_dir.StripTrailingSeparators().AsEndingWithSeparator());
+   auto end_it = start_it;
+   for (; end_it != recursive_watches_by_path_.end(); ++end_it) {
+     const base::FilePath& cur_path = end_it->first;
+@@ -1248,14 +1255,6 @@
+       if (watch == InotifyReader::kWatchLimitExceeded) {
+         return false;
+       }
+-
+-      // The `watch` returned by inotify already exists. This is actually an
+-      // update operation.
+-      auto it = recursive_paths_by_watch_.find(watch);
+-      if (it != recursive_paths_by_watch_.end()) {
+-        recursive_watches_by_path_.erase(it->second);
+-        recursive_paths_by_watch_.erase(it);
+-      }
+       TrackWatchForRecursion(watch, current);
+     } else {
+       // Update existing watches.
+@@ -1290,7 +1289,14 @@
+     return;
+   }
+ 
+-  DUMP_WILL_BE_CHECK(!recursive_paths_by_watch_.contains(watch));
++  // inotify returns the existing watch for a directory that was moved or
++  // renamed, so `watch` may still be tracked under the directory's old path.
++  // Drop that entry to keep the two maps in sync.
++  if (auto it = recursive_paths_by_watch_.find(watch);
++      it != recursive_paths_by_watch_.end()) {
++    recursive_watches_by_path_.erase(it->second);
++    recursive_paths_by_watch_.erase(it);
++  }
+   DUMP_WILL_BE_CHECK(!recursive_watches_by_path_.contains(path));
+   recursive_paths_by_watch_[watch] = path;
+   recursive_watches_by_path_[path] = watch;
+diff --git a/third_party/blink/public/platform/web_isolated_world_info.h b/third_party/blink/public/platform/web_isolated_world_info.h
+index 1860d76..92784bb1 100644
+--- a/third_party/blink/public/platform/web_isolated_world_info.h
++++ b/third_party/blink/public/platform/web_isolated_world_info.h
+@@ -38,10 +38,41 @@
+   //   since they would run in the main world;
+   // - can't access cookies with document.cookie (throws a SecurityError) or
+   //   the Cookie Store API (window.cookieStore is null), though requests that
+-  //   the script makes still include cookies.
+-  // This doesn't depend on |content_security_policy|. Once a world is
+-  // restricted, it stays restricted: setting the world's info again with this
+-  // false doesn't lift the restriction.
++  //   the script makes still include cookies;
++  // - can't access the following origin-scoped storage entry points (which
++  //   throw/reject with SecurityError):
++  //   - IndexedDB (`open`, `deleteDatabase`, `databases`)
++  //   - Cache Storage (`window.caches`, `CacheStorage` operations)
++  //   - Quota / OPFS (`navigator.storage.{persist,persisted,estimate,
++  //     getDirectory}`, `navigator.{webkitTemporaryStorage,
++  //     webkitPersistentStorage}.{queryUsageAndQuota,requestQuota}`)
++  //   - Storage Access API (`StorageAccessHandle.{localStorage,sessionStorage,
++  //     indexedDB,caches,getDirectory,estimate,SharedWorker}`)
++  //   - Storage Buckets (`navigator.storageBuckets.{open,keys,delete}`)
++  //   - Legacy FileSystem API (`webkitRequestFileSystem`,
++  //     `webkitResolveLocalFileSystemURL`)
++  // - can't create a `Worker` or `SharedWorker` (throws a SecurityError, since
++  //   workers would otherwise run in an unrestricted worker world).
++  //
++  // Callers must configure `is_restricted` via `SetIsolatedWorldInfo()` before
++  // any script executes in the world. The storage gate applies to the entry
++  // points above, not to objects already obtained through them: a world that
++  // already holds e.g. a `Storage`, `IDBDatabase`, `Cache`,
++  // `FileSystemHandle`, `StorageBucket`, or `DOMFileSystem` keeps access
++  // through that object, because its downstream methods do not re-check the
++  // world (`StorageBucket.getDirectory()` is the exception). This doesn't
++  // depend on |content_security_policy|. Once a world is restricted, it stays
++  // restricted: setting the world's info again with this false doesn't lift the
++  // restriction.
++  //
++  // This is not a security boundary: it removes direct access to these APIs
++  // from the isolated world without affecting the host page's main world or
++  // other isolated worlds, and script may still reach storage via other
++  // main-world DOM routes (e.g. `<script>` injection or `javascript:` URLs). It
++  // also does not yet cover DOM Storage (`window.localStorage` /
++  // `sessionStorage`; a follow-up CL addresses this), Web Locks,
++  // `BroadcastChannel`, `navigator.serviceWorker`, or experimental
++  // `navigator.crossOriginStorage` (behind `CrossOriginStorage`).
+   bool is_restricted = false;
+ 
+   // Associates an isolated world with human-readable name which is useful for
 diff --git a/third_party/blink/renderer/core/layout/block_child_iterator.cc b/third_party/blink/renderer/core/layout/block_child_iterator.cc
 index 24ffec6..dc79f5ee9 100644
 --- a/third_party/blink/renderer/core/layout/block_child_iterator.cc
@@ -243,6 +1086,990 @@ index dedf276..b647d12 100644
      const_cast<ConstraintSpace&>(
          cached_layout_result->GetConstraintSpaceForCaching())
          .ReplaceTableRowData(*new_space.TableData(), new_space.TableRowIndex());
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
+index 31ad308c..f19b3d26 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker.cc
+@@ -61,6 +61,7 @@
+ #include "third_party/blink/renderer/core/workers/worker_classic_script_loader.h"
+ #include "third_party/blink/renderer/core/workers/worker_clients.h"
+ #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/enumeration_base.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+@@ -79,11 +80,17 @@
+ namespace blink {
+ 
+ DedicatedWorker* DedicatedWorker::Create(
+-    ExecutionContext* context,
++    ScriptState* script_state,
+     const V8UnionTrustedScriptURLOrUSVString* url,
+     const WorkerOptions* options,
+     ExceptionState& exception_state) {
++  ExecutionContext* context = ExecutionContext::From(script_state);
+   DCHECK(context->IsContextThread());
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(
++        "Worker creation is disabled in this isolated world.");
++    return nullptr;
++  }
+   UseCounter::Count(context, WebFeature::kWorkerStart);
+   if (context->IsContextDestroyed()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidAccessError,
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.h b/third_party/blink/renderer/core/workers/dedicated_worker.h
+index 718afdf1..2c2f981 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker.h
++++ b/third_party/blink/renderer/core/workers/dedicated_worker.h
+@@ -73,7 +73,7 @@
+   USING_PRE_FINALIZER(DedicatedWorker, Dispose);
+ 
+  public:
+-  static DedicatedWorker* Create(ExecutionContext*,
++  static DedicatedWorker* Create(ScriptState*,
+                                  const V8UnionTrustedScriptURLOrUSVString* url,
+                                  const WorkerOptions*,
+                                  ExceptionState&);
+diff --git a/third_party/blink/renderer/core/workers/shared_worker.cc b/third_party/blink/renderer/core/workers/shared_worker.cc
+index b02647e..ac66a62 100644
+--- a/third_party/blink/renderer/core/workers/shared_worker.cc
++++ b/third_party/blink/renderer/core/workers/shared_worker.cc
+@@ -55,7 +55,9 @@
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ #include "third_party/blink/renderer/core/script/script.h"
+ #include "third_party/blink/renderer/core/workers/shared_worker_client_holder.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+@@ -66,6 +68,9 @@
+ 
+ namespace {
+ 
++constexpr char kSharedWorkerDisabledInWorldMessage[] =
++    "SharedWorker creation is disabled in this isolated world.";
++
+ void RecordSharedWorkerUsage(LocalDOMWindow* window) {
+   UseCounter::Count(window, WebFeature::kSharedWorkerStart);
+ #if BUILDFLAG(IS_ANDROID)
+@@ -89,36 +94,42 @@
+   }
+ }
+ SharedWorker* SharedWorker::Create(
+-    ExecutionContext* context,
++    ScriptState* script_state,
+     const V8UnionTrustedScriptURLOrUSVString* url,
+     const V8UnionSharedWorkerOptionsOrString* name_or_options,
+     ExceptionState& exception_state) {
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kSharedWorkerDisabledInWorldMessage);
++    return nullptr;
++  }
++  ExecutionContext* context = ExecutionContext::From(script_state);
+   String compliant_url = TrustedTypesCheckForScriptURL(
+       url, context, trusted_types_names::kSharedWorker,
+       trusted_types_names::kCreate, exception_state);
+   if (exception_state.HadException()) {
+     return 0;
+   }
+-  return CreateImpl(context, compliant_url, name_or_options, exception_state,
++  return CreateImpl(script_state, compliant_url, name_or_options,
++                    exception_state,
+                     &To<LocalDOMWindow>(context)->GetPublicURLManager(),
+                     /*connector_override=*/nullptr);
+ }
+ 
+ SharedWorker* SharedWorker::Create(
+     base::PassKey<StorageAccessHandle>,
+-    ExecutionContext* context,
++    ScriptState* script_state,
+     const String& url,
+     const V8UnionSharedWorkerOptionsOrString* name_or_options,
+     ExceptionState& exception_state,
+     PublicURLManager* public_url_manager,
+     const HeapMojoRemote<mojom::blink::SharedWorkerConnector>*
+         connector_override) {
+-  return CreateImpl(context, url, name_or_options, exception_state,
++  return CreateImpl(script_state, url, name_or_options, exception_state,
+                     public_url_manager, connector_override);
+ }
+ 
+ SharedWorker* SharedWorker::CreateImpl(
+-    ExecutionContext* context,
++    ScriptState* script_state,
+     const String& url,
+     const V8UnionSharedWorkerOptionsOrString* name_or_options,
+     ExceptionState& exception_state,
+@@ -126,7 +137,12 @@
+     const HeapMojoRemote<mojom::blink::SharedWorkerConnector>*
+         connector_override) {
+   DCHECK(IsMainThread());
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kSharedWorkerDisabledInWorldMessage);
++    return nullptr;
++  }
+ 
++  ExecutionContext* context = ExecutionContext::From(script_state);
+   if (context->IsContextDestroyed()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidAccessError,
+                                       "The context provided is invalid.");
+diff --git a/third_party/blink/renderer/core/workers/shared_worker.h b/third_party/blink/renderer/core/workers/shared_worker.h
+index c6d5bda9..aef1c47 100644
+--- a/third_party/blink/renderer/core/workers/shared_worker.h
++++ b/third_party/blink/renderer/core/workers/shared_worker.h
+@@ -48,6 +48,7 @@
+ namespace blink {
+ 
+ class ExceptionState;
++class ScriptState;
+ class StorageAccessHandle;
+ class V8UnionSharedWorkerOptionsOrString;
+ class V8UnionTrustedScriptURLOrUSVString;
+@@ -59,11 +60,11 @@
+   DEFINE_WRAPPERTYPEINFO();
+ 
+  public:
+-  // Creates and binds a shared worker for the given `context` using `url` and
+-  // `name_or_options` for the initialization. Any reportable errors are
++  // Creates and binds a shared worker for the given `script_state` using `url`
++  // and `name_or_options` for the initialization. Any reportable errors are
+   // recorded in `exception_state`.
+   static SharedWorker* Create(
+-      ExecutionContext* context,
++      ScriptState* script_state,
+       const V8UnionTrustedScriptURLOrUSVString* url,
+       const V8UnionSharedWorkerOptionsOrString* name_or_options,
+       ExceptionState& exception_state);
+@@ -73,7 +74,7 @@
+   // workers in some non-default storage partition.
+   static SharedWorker* Create(
+       base::PassKey<StorageAccessHandle>,
+-      ExecutionContext* context,
++      ScriptState* script_state,
+       const String& url,
+       const V8UnionSharedWorkerOptionsOrString* name_or_options,
+       ExceptionState& exception_state,
+@@ -100,7 +101,7 @@
+   friend class SharedWorkerPermissionsPolicyTest;
+ 
+   static SharedWorker* CreateImpl(
+-      ExecutionContext* context,
++      ScriptState* script_state,
+       const String& url,
+       const V8UnionSharedWorkerOptionsOrString* name_or_options,
+       ExceptionState& exception_state,
+diff --git a/third_party/blink/renderer/core/workers/shared_worker.idl b/third_party/blink/renderer/core/workers/shared_worker.idl
+index 79a70e87..d3ebbf2 100644
+--- a/third_party/blink/renderer/core/workers/shared_worker.idl
++++ b/third_party/blink/renderer/core/workers/shared_worker.idl
+@@ -47,7 +47,7 @@
+     Exposed=Window,
+     RuntimeEnabled=SharedWorker
+ ] interface SharedWorker : EventTarget {
+-    [CallWith=ExecutionContext, RaisesException] constructor((USVString or TrustedScriptURL) scriptURL, optional (DOMString or SharedWorkerOptions) options = {});
++    [CallWith=ScriptState, RaisesException] constructor((USVString or TrustedScriptURL) scriptURL, optional (DOMString or SharedWorkerOptions) options = {});
+     readonly attribute MessagePort port;
+ };
+ 
+diff --git a/third_party/blink/renderer/core/workers/worker.idl b/third_party/blink/renderer/core/workers/worker.idl
+index 6950d67..0b45ff1 100644
+--- a/third_party/blink/renderer/core/workers/worker.idl
++++ b/third_party/blink/renderer/core/workers/worker.idl
+@@ -32,7 +32,7 @@
+     Exposed=(Window,DedicatedWorker),
+     ImplementedAs=DedicatedWorker
+ ] interface Worker : EventTarget {
+-    [CallWith=ExecutionContext, RaisesException] constructor((USVString or TrustedScriptURL) scriptURL, optional WorkerOptions options = {});
++    [CallWith=ScriptState, RaisesException] constructor((USVString or TrustedScriptURL) scriptURL, optional WorkerOptions options = {});
+     void terminate();
+ 
+     [CallWith=ScriptState, RaisesException] void postMessage(any message, sequence<object> transfer);
+diff --git a/third_party/blink/renderer/modules/BUILD.gn b/third_party/blink/renderer/modules/BUILD.gn
+index 09249395..bb5cb0a 100644
+--- a/third_party/blink/renderer/modules/BUILD.gn
++++ b/third_party/blink/renderer/modules/BUILD.gn
+@@ -492,6 +492,7 @@
+     "filesystem/file_writer_test.cc",
+     "handwriting/handwriting_type_converters_unittest.cc",
+     "imagecapture/image_capture_test.cc",
++    "isolated_world_storage_test.cc",
+     "locks/lock_manager_test.cc",
+     "manifest/image_resource_type_converters_test.cc",
+     "manifest/manifest_manager_unittest.cc",
+diff --git a/third_party/blink/renderer/modules/buckets/storage_bucket.cc b/third_party/blink/renderer/modules/buckets/storage_bucket.cc
+index 7354bc7..07f73fc1 100644
+--- a/third_party/blink/renderer/modules/buckets/storage_bucket.cc
++++ b/third_party/blink/renderer/modules/buckets/storage_bucket.cc
+@@ -13,6 +13,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_storage_usage_details.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/dom/dom_high_res_time_stamp.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/fetch/global_fetch.h"
+ #include "third_party/blink/renderer/core/frame/navigator.h"
+ #include "third_party/blink/renderer/modules/cache_storage/cache_storage.h"
+@@ -20,6 +21,8 @@
+ #include "third_party/blink/renderer/modules/file_system_access/storage_manager_file_system_access.h"
+ #include "third_party/blink/renderer/modules/indexeddb/idb_factory.h"
+ #include "third_party/blink/renderer/modules/locks/lock_manager.h"
++#include "third_party/blink/renderer/platform/bindings/exception_code.h"
++#include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ 
+ namespace blink {
+@@ -183,14 +186,21 @@
+ }
+ 
+ CacheStorage* StorageBucket::caches(ExceptionState& exception_state) {
+-  if (!caches_ && GlobalCacheStorage::CanCreateCacheStorage(
+-                      GetExecutionContext(), exception_state)) {
+-    mojo::PendingRemote<mojom::blink::CacheStorage> cache_storage;
+-    remote_->GetCaches(cache_storage.InitWithNewPipeAndPassReceiver());
+-    caches_ = MakeGarbageCollected<CacheStorage>(
+-        GetExecutionContext(),
+-        GlobalFetch::ScopedFetcher::From(*GetExecutionContext()),
+-        std::move(cache_storage));
++  if (!caches_) {
++    ExecutionContext* context = GetExecutionContext();
++    if (!context) {
++      exception_state.ThrowDOMException(
++          DOMExceptionCode::kInvalidStateError,
++          "The window/worker has been destroyed.");
++      return nullptr;
++    }
++    if (GlobalCacheStorage::CanCreateCacheStorage(context, exception_state)) {
++      mojo::PendingRemote<mojom::blink::CacheStorage> cache_storage;
++      remote_->GetCaches(cache_storage.InitWithNewPipeAndPassReceiver());
++      caches_ = MakeGarbageCollected<CacheStorage>(
++          context, GlobalFetch::ScopedFetcher::From(*context),
++          std::move(cache_storage));
++    }
+   }
+ 
+   return caches_.Get();
+diff --git a/third_party/blink/renderer/modules/buckets/storage_bucket.h b/third_party/blink/renderer/modules/buckets/storage_bucket.h
+index e4105c2..d003371 100644
+--- a/third_party/blink/renderer/modules/buckets/storage_bucket.h
++++ b/third_party/blink/renderer/modules/buckets/storage_bucket.h
+@@ -15,6 +15,7 @@
+ #include "third_party/blink/renderer/core/execution_context/navigator_base.h"
+ #include "third_party/blink/renderer/modules/file_system_access/file_system_directory_handle.h"
+ #include "third_party/blink/renderer/modules/file_system_access/storage_manager_file_system_access.h"
++#include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
+ #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
+ 
+@@ -28,8 +29,8 @@
+ class StorageEstimate;
+ class V8StorageBucketDurability;
+ 
+-class StorageBucket final : public ScriptWrappable,
+-                            public ExecutionContextClient {
++class MODULES_EXPORT StorageBucket final : public ScriptWrappable,
++                                           public ExecutionContextClient {
+   DEFINE_WRAPPERTYPEINFO();
+ 
+  public:
+diff --git a/third_party/blink/renderer/modules/buckets/storage_bucket_manager.cc b/third_party/blink/renderer/modules/buckets/storage_bucket_manager.cc
+index 0bfe58f..c50b82e 100644
+--- a/third_party/blink/renderer/modules/buckets/storage_bucket_manager.cc
++++ b/third_party/blink/renderer/modules/buckets/storage_bucket_manager.cc
+@@ -14,6 +14,7 @@
+ #include "third_party/blink/renderer/core/dom/quota_exceeded_error.h"
+ #include "third_party/blink/renderer/core/execution_context/navigator_base.h"
+ #include "third_party/blink/renderer/modules/buckets/storage_bucket.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/bindings/v8_throw_exception.h"
+@@ -25,6 +26,18 @@
+ 
+ namespace {
+ 
++constexpr char kStorageBucketsDisabledInWorldMessage[] =
++    "Storage buckets are disabled in this isolated world.";
++
++bool CheckStorageBucketsAccess(ScriptState* script_state,
++                               ExceptionState& exception_state) {
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kStorageBucketsDisabledInWorldMessage);
++    return false;
++  }
++  return true;
++}
++
+ bool IsValidName(const String& name) {
+   if (!name.ContainsNoAsciiUpper()) {
+     return false;
+@@ -105,6 +118,10 @@
+     const String& name,
+     const StorageBucketOptions* options,
+     ExceptionState& exception_state) {
++  if (!CheckStorageBucketsAccess(script_state, exception_state)) {
++    return EmptyPromise();
++  }
++
+   auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<StorageBucket>>(
+       script_state, exception_state.GetContext());
+   auto promise = resolver->Promise();
+@@ -148,6 +165,10 @@
+ ScriptPromise<IDLSequence<IDLString>> StorageBucketManager::keys(
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
++  if (!CheckStorageBucketsAccess(script_state, exception_state)) {
++    return EmptyPromise();
++  }
++
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<IDLString>>>(
+           script_state, exception_state.GetContext());
+@@ -175,6 +196,10 @@
+     ScriptState* script_state,
+     const String& name,
+     ExceptionState& exception_state) {
++  if (!CheckStorageBucketsAccess(script_state, exception_state)) {
++    return EmptyPromise();
++  }
++
+   auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(
+       script_state, exception_state.GetContext());
+   auto promise = resolver->Promise();
+diff --git a/third_party/blink/renderer/modules/cache_storage/cache_storage.cc b/third_party/blink/renderer/modules/cache_storage/cache_storage.cc
+index 4551d545..6976ee72 100644
+--- a/third_party/blink/renderer/modules/cache_storage/cache_storage.cc
++++ b/third_party/blink/renderer/modules/cache_storage/cache_storage.cc
+@@ -30,6 +30,7 @@
+ #include "third_party/blink/renderer/modules/cache_storage/cache_storage_trace_utils.h"
+ #include "third_party/blink/renderer/modules/cache_storage/cache_utils.h"
+ #include "third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+@@ -304,6 +305,19 @@
+                                          base::OnceCallback<void()> callback) {
+   DCHECK(context->IsWindow() || context->IsWorkerGlobalScope());
+ 
++  // Do not cache the per-world denial in `allowed_`: the same `CacheStorage`
++  // instance can be reached via `window.caches`, `StorageBucket.caches`, or
++  // `StorageAccessHandle.caches` in the main world and isolated worlds.
++  if (resolver->GetScriptState()->World().IsRestrictedIsolatedWorld()) {
++    if (!resolver->GetScriptState()->ContextIsValid()) {
++      return;
++    }
++    resolver->RejectWithSecurityError(
++        "Cache storage is disabled in this isolated world.",
++        "Cache storage is disabled in this isolated world.");
++    return;
++  }
++
+   auto wrapped_callback = blink::BindOnce(
+       &CacheStorage::OnCacheStorageAllowed, WrapWeakPersistent(this),
+       std::move(callback), WrapPersistent(resolver));
+diff --git a/third_party/blink/renderer/modules/cache_storage/cache_storage.h b/third_party/blink/renderer/modules/cache_storage/cache_storage.h
+index 1ff4512..e71ab244 100644
+--- a/third_party/blink/renderer/modules/cache_storage/cache_storage.h
++++ b/third_party/blink/renderer/modules/cache_storage/cache_storage.h
+@@ -15,6 +15,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_typedefs.h"
+ #include "third_party/blink/renderer/core/fetch/global_fetch.h"
+ #include "third_party/blink/renderer/modules/cache_storage/cache.h"
++#include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
+ #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
+ #include "third_party/blink/renderer/platform/wtf/forward.h"
+@@ -25,9 +26,10 @@
+ class MultiCacheQueryOptions;
+ class ScriptState;
+ 
+-class CacheStorage final : public ScriptWrappable,
+-                           public ActiveScriptWrappable<CacheStorage>,
+-                           public ExecutionContextClient {
++class MODULES_EXPORT CacheStorage final
++    : public ScriptWrappable,
++      public ActiveScriptWrappable<CacheStorage>,
++      public ExecutionContextClient {
+   DEFINE_WRAPPERTYPEINFO();
+ 
+  public:
+diff --git a/third_party/blink/renderer/modules/cache_storage/global_cache_storage.cc b/third_party/blink/renderer/modules/cache_storage/global_cache_storage.cc
+index 0a96ed9..a53df1c 100644
+--- a/third_party/blink/renderer/modules/cache_storage/global_cache_storage.cc
++++ b/third_party/blink/renderer/modules/cache_storage/global_cache_storage.cc
+@@ -9,6 +9,8 @@
+ #include "third_party/blink/public/platform/web_security_origin.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/modules/cache_storage/cache_storage.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ 
+ namespace blink {
+@@ -28,8 +30,15 @@
+   return *supplement;
+ }
+ 
+-CacheStorage* GlobalCacheStorage::Caches(ExecutionContext* context,
++CacheStorage* GlobalCacheStorage::Caches(ScriptState* script_state,
++                                         ExecutionContext* context,
+                                          ExceptionState& exception_state) {
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(
++        "Cache storage is disabled in this isolated world.");
++    return nullptr;
++  }
++
+   if (!GlobalCacheStorage::CanCreateCacheStorage(context, exception_state)) {
+     return nullptr;
+   }
+@@ -73,9 +82,11 @@
+   return false;
+ }
+ 
+-CacheStorage* GlobalCacheStorage::caches(ExecutionContext& context,
++CacheStorage* GlobalCacheStorage::caches(ScriptState* script_state,
++                                         ExecutionContext& context,
+                                          ExceptionState& exception_state) {
+-  return GlobalCacheStorage::From(context).Caches(&context, exception_state);
++  return GlobalCacheStorage::From(context).Caches(script_state, &context,
++                                                  exception_state);
+ }
+ 
+ void GlobalCacheStorage::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/modules/cache_storage/global_cache_storage.h b/third_party/blink/renderer/modules/cache_storage/global_cache_storage.h
+index dfafd48..5153e999 100644
+--- a/third_party/blink/renderer/modules/cache_storage/global_cache_storage.h
++++ b/third_party/blink/renderer/modules/cache_storage/global_cache_storage.h
+@@ -5,6 +5,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_CACHE_STORAGE_GLOBAL_CACHE_STORAGE_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_CACHE_STORAGE_GLOBAL_CACHE_STORAGE_H_
+ 
++#include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/supplementable.h"
+ 
+@@ -13,22 +14,24 @@
+ class CacheStorage;
+ class ExceptionState;
+ class ExecutionContext;
++class ScriptState;
+ 
+-class GlobalCacheStorage final : public GarbageCollected<GlobalCacheStorage>,
+-                                 public Supplement<ExecutionContext> {
++class MODULES_EXPORT GlobalCacheStorage final
++    : public GarbageCollected<GlobalCacheStorage>,
++      public Supplement<ExecutionContext> {
+  public:
+   static const char kSupplementName[];
+ 
+   explicit GlobalCacheStorage(ExecutionContext&);
+ 
+-  static CacheStorage* caches(ExecutionContext&, ExceptionState&);
++  static CacheStorage* caches(ScriptState*, ExecutionContext&, ExceptionState&);
+   static bool CanCreateCacheStorage(ExecutionContext*, ExceptionState&);
+ 
+   void Trace(Visitor* visitor) const override;
+ 
+  private:
+   static GlobalCacheStorage& From(ExecutionContext&);
+-  CacheStorage* Caches(ExecutionContext*, ExceptionState&);
++  CacheStorage* Caches(ScriptState*, ExecutionContext*, ExceptionState&);
+ 
+   Member<CacheStorage> caches_;
+ };
+diff --git a/third_party/blink/renderer/modules/cache_storage/inspector_cache_storage_agent.cc b/third_party/blink/renderer/modules/cache_storage/inspector_cache_storage_agent.cc
+index c1810d0f..c6e00ca1 100644
+--- a/third_party/blink/renderer/modules/cache_storage/inspector_cache_storage_agent.cc
++++ b/third_party/blink/renderer/modules/cache_storage/inspector_cache_storage_agent.cc
+@@ -580,10 +580,14 @@
+             script_state, storage_bucket_name.value());
+     if (storage_bucket) {
+       DummyExceptionStateForTesting exception_state;
+-      return storage_bucket->caches(exception_state)
+-          ->GetRemoteForDevtools(blink::BindOnce(
+-              std::move(on_failure_callback),
+-              ProtocolResponse::ServerError("Couldn't retreive caches")));
++      CacheStorage* cache_storage = storage_bucket->caches(exception_state);
++      if (!cache_storage) {
++        return base::unexpected(
++            ProtocolResponse::ServerError("Couldn't retrieve caches"));
++      }
++      return cache_storage->GetRemoteForDevtools(blink::BindOnce(
++          std::move(on_failure_callback),
++          ProtocolResponse::ServerError("Couldn't retrieve caches")));
+     }
+     return base::unexpected(
+         ProtocolResponse::ServerError("Couldn't retrieve bucket"));
+diff --git a/third_party/blink/renderer/modules/cache_storage/window_or_worker_global_scope_cache_storage.idl b/third_party/blink/renderer/modules/cache_storage/window_or_worker_global_scope_cache_storage.idl
+index 03638a27..7373eccc 100644
+--- a/third_party/blink/renderer/modules/cache_storage/window_or_worker_global_scope_cache_storage.idl
++++ b/third_party/blink/renderer/modules/cache_storage/window_or_worker_global_scope_cache_storage.idl
+@@ -6,5 +6,5 @@
+ [
+     ImplementedAs=GlobalCacheStorage
+ ] partial interface mixin WindowOrWorkerGlobalScope {
+-    [SecureContext, MeasureAs=GlobalCacheStorage, RaisesException] readonly attribute CacheStorage caches;
++    [CallWith=ScriptState, SecureContext, MeasureAs=GlobalCacheStorage, RaisesException] readonly attribute CacheStorage caches;
+ };
+diff --git a/third_party/blink/renderer/modules/file_system_access/storage_manager_file_system_access.cc b/third_party/blink/renderer/modules/file_system_access/storage_manager_file_system_access.cc
+index 5b2ba3d..5afa6b0 100644
+--- a/third_party/blink/renderer/modules/file_system_access/storage_manager_file_system_access.cc
++++ b/third_party/blink/renderer/modules/file_system_access/storage_manager_file_system_access.cc
+@@ -17,7 +17,9 @@
+ #include "third_party/blink/renderer/modules/file_system_access/file_system_access_error.h"
+ #include "third_party/blink/renderer/modules/file_system_access/file_system_access_manager.h"
+ #include "third_party/blink/renderer/modules/file_system_access/file_system_directory_handle.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ #include "third_party/blink/renderer/platform/wtf/casting.h"
+@@ -75,6 +77,12 @@
+     ExceptionState& exception_state,
+     base::OnceCallback<void(ScriptPromiseResolver<FileSystemDirectoryHandle>*)>
+         on_allowed) {
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(
++        "Storage directory access is disabled in this isolated world.");
++    return EmptyPromise();
++  }
++
+   auto* resolver =
+       MakeGarbageCollected<ScriptPromiseResolver<FileSystemDirectoryHandle>>(
+           script_state, exception_state.GetContext());
+diff --git a/third_party/blink/renderer/modules/filesystem/dom_window_file_system.cc b/third_party/blink/renderer/modules/filesystem/dom_window_file_system.cc
+index b4aac994..fd3ed35f 100644
+--- a/third_party/blink/renderer/modules/filesystem/dom_window_file_system.cc
++++ b/third_party/blink/renderer/modules/filesystem/dom_window_file_system.cc
+@@ -39,6 +39,8 @@
+ #include "third_party/blink/renderer/modules/filesystem/file_system_callbacks.h"
+ #include "third_party/blink/renderer/modules/filesystem/file_system_dispatcher.h"
+ #include "third_party/blink/renderer/modules/filesystem/local_file_system.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+@@ -46,6 +48,7 @@
+ namespace blink {
+ 
+ void DOMWindowFileSystem::webkitRequestFileSystem(
++    ScriptState* script_state,
+     LocalDOMWindow& window,
+     int type,
+     int64_t size,
+@@ -61,7 +64,8 @@
+           window.GetSecurityOrigin()->Protocol()))
+     UseCounter::Count(window, WebFeature::kRequestFileSystemNonWebbyOrigin);
+ 
+-  if (!window.GetSecurityOrigin()->CanAccessFileSystem()) {
++  if (script_state->World().IsRestrictedIsolatedWorld() ||
++      !window.GetSecurityOrigin()->CanAccessFileSystem()) {
+     DOMFileSystem::ReportError(&window, std::move(error_callback_wrapper),
+                                base::File::FILE_ERROR_SECURITY);
+     return;
+@@ -109,6 +113,7 @@
+ }
+ 
+ void DOMWindowFileSystem::webkitResolveLocalFileSystemURL(
++    ScriptState* script_state,
+     LocalDOMWindow& window,
+     const String& url,
+     V8EntryCallback* success_callback,
+@@ -119,6 +124,12 @@
+   auto error_callback_wrapper =
+       AsyncCallbackHelper::ErrorCallback(error_callback);
+ 
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    DOMFileSystem::ReportError(&window, std::move(error_callback_wrapper),
++                               base::File::FILE_ERROR_SECURITY);
++    return;
++  }
++
+   const SecurityOrigin* security_origin = window.GetSecurityOrigin();
+   KURL completed_url = window.CompleteURL(url);
+   if (!security_origin->CanAccessFileSystem() ||
+diff --git a/third_party/blink/renderer/modules/filesystem/dom_window_file_system.h b/third_party/blink/renderer/modules/filesystem/dom_window_file_system.h
+index c3edad8b..67649ce 100644
+--- a/third_party/blink/renderer/modules/filesystem/dom_window_file_system.h
++++ b/third_party/blink/renderer/modules/filesystem/dom_window_file_system.h
+@@ -32,6 +32,7 @@
+ namespace blink {
+ 
+ class LocalDOMWindow;
++class ScriptState;
+ class V8EntryCallback;
+ class V8ErrorCallback;
+ class V8FileSystemCallback;
+@@ -40,12 +41,14 @@
+   STATIC_ONLY(DOMWindowFileSystem);
+ 
+  public:
+-  static void webkitRequestFileSystem(LocalDOMWindow&,
++  static void webkitRequestFileSystem(ScriptState*,
++                                      LocalDOMWindow&,
+                                       int type,
+                                       int64_t size,
+                                       V8FileSystemCallback*,
+                                       V8ErrorCallback*);
+-  static void webkitResolveLocalFileSystemURL(LocalDOMWindow&,
++  static void webkitResolveLocalFileSystemURL(ScriptState*,
++                                              LocalDOMWindow&,
+                                               const String&,
+                                               V8EntryCallback*,
+                                               V8ErrorCallback*);
+diff --git a/third_party/blink/renderer/modules/filesystem/window_file_system.idl b/third_party/blink/renderer/modules/filesystem/window_file_system.idl
+index b97fbfda..0dac0132 100644
+--- a/third_party/blink/renderer/modules/filesystem/window_file_system.idl
++++ b/third_party/blink/renderer/modules/filesystem/window_file_system.idl
+@@ -32,9 +32,9 @@
+     const unsigned short PERSISTENT = 1;
+ 
+     // TODO(crbug.com/841185): |errorCallback| is not nullable in the spec.
+-    [RuntimeEnabled=FileSystem, MeasureAs=RequestFileSystem] void webkitRequestFileSystem(unsigned short type, long long size,
++    [CallWith=ScriptState, RuntimeEnabled=FileSystem, MeasureAs=RequestFileSystem] void webkitRequestFileSystem(unsigned short type, long long size,
+             FileSystemCallback successCallback, optional ErrorCallback? errorCallback = null);
+     // TODO(crbug.com/841185): |errorCallback| is not nullable in the spec.
+-    [RuntimeEnabled=FileSystem] void webkitResolveLocalFileSystemURL(DOMString url,
++    [CallWith=ScriptState, RuntimeEnabled=FileSystem] void webkitResolveLocalFileSystemURL(DOMString url,
+             EntryCallback successCallback, optional ErrorCallback? errorCallback = null);
+ };
+diff --git a/third_party/blink/renderer/modules/indexeddb/global_indexed_db.h b/third_party/blink/renderer/modules/indexeddb/global_indexed_db.h
+index 9c31062..3186cf1 100644
+--- a/third_party/blink/renderer/modules/indexeddb/global_indexed_db.h
++++ b/third_party/blink/renderer/modules/indexeddb/global_indexed_db.h
+@@ -5,6 +5,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_INDEXEDDB_GLOBAL_INDEXED_DB_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_INDEXEDDB_GLOBAL_INDEXED_DB_H_
+ 
++#include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/supplementable.h"
+ 
+@@ -13,8 +14,9 @@
+ class ExecutionContext;
+ class IDBFactory;
+ 
+-class GlobalIndexedDB final : public GarbageCollected<GlobalIndexedDB>,
+-                              public Supplement<ExecutionContext> {
++class MODULES_EXPORT GlobalIndexedDB final
++    : public GarbageCollected<GlobalIndexedDB>,
++      public Supplement<ExecutionContext> {
+  public:
+   static const char kSupplementName[];
+   static GlobalIndexedDB& From(ExecutionContext&);
+diff --git a/third_party/blink/renderer/modules/indexeddb/idb_factory.cc b/third_party/blink/renderer/modules/indexeddb/idb_factory.cc
+index 46b57e66..c9a397e 100644
+--- a/third_party/blink/renderer/modules/indexeddb/idb_factory.cc
++++ b/third_party/blink/renderer/modules/indexeddb/idb_factory.cc
+@@ -58,7 +58,9 @@
+ #include "third_party/blink/renderer/modules/indexeddb/idb_factory_client.h"
+ #include "third_party/blink/renderer/modules/indexeddb/idb_key.h"
+ #include "third_party/blink/renderer/modules/indexeddb/shared_idb_database_connection.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+@@ -73,6 +75,9 @@
+ static const char kPermissionDeniedErrorMessage[] =
+     "The user denied permission to access the database.";
+ 
++static const char kStorageDisabledInWorldMessage[] =
++    "IndexedDB is disabled in this isolated world.";
++
+ IDBFactory::IDBFactory(ExecutionContext* context)
+     : ExecutionContextLifecycleObserver(context), remote_(context) {}
+ IDBFactory::~IDBFactory() = default;
+@@ -88,6 +93,24 @@
+   return true;
+ }
+ 
++// Returns false after throwing a SecurityError if script running in
++// `script_state` may not use IndexedDB in `context`.
++static bool CheckIndexedDBAccess(ScriptState* script_state,
++                                 ExecutionContext* context,
++                                 ExceptionState& exception_state) {
++  CHECK(context->IsContextThread());
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kStorageDisabledInWorldMessage);
++    return false;
++  }
++  if (!context->GetSecurityOrigin()->CanAccessDatabase()) {
++    exception_state.ThrowSecurityError(
++        "access to the Indexed Database API is denied in this context.");
++    return false;
++  }
++  return true;
++}
++
+ void IDBFactory::Trace(Visitor* visitor) const {
+   ScriptWrappable::Trace(visitor);
+   ExecutionContextLifecycleObserver::Trace(visitor);
+@@ -120,6 +143,23 @@
+   return nullptr;
+ }
+ 
++ExecutionContext* IDBFactory::GetContextForOpenOrDelete(
++    ScriptState* script_state,
++    ExceptionState& exception_state) {
++  ExecutionContext* context = GetValidContext(script_state);
++  if (!context) {
++    // TODO(crbug.com/1473972): throw exception?
++    return nullptr;
++  }
++  if (!CheckIndexedDBAccess(script_state, context, exception_state)) {
++    return nullptr;
++  }
++  if (context->GetSecurityOrigin()->IsLocal()) {
++    UseCounter::Count(context, WebFeature::kFileAccessedDatabase);
++  }
++  return context;
++}
++
+ HeapMojoRemote<mojom::blink::IDBFactory>& IDBFactory::GetRemote() {
+   // The remote will get disconnected when the associated bucket is deleted. In
+   // this case we need to re-bind.
+@@ -148,10 +188,10 @@
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
+   ExecutionContext* context = GetValidContext(script_state);
+-  auto* resolver =
+-      MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<IDBDatabaseInfo>>>(
+-          script_state, exception_state.GetContext());
+   if (!context) {
++    auto* resolver = MakeGarbageCollected<
++        ScriptPromiseResolver<IDLSequence<IDBDatabaseInfo>>>(
++        script_state, exception_state.GetContext());
+     resolver->Reject();
+     return resolver->Promise();
+   }
+@@ -159,15 +199,13 @@
+   // The BlinkIDL definition for GetDatabaseInfo() already has a [Measure]
+   // attribute, so the kIndexedDBRead use counter must be explicitly updated.
+   UseCounter::Count(context, WebFeature::kIndexedDBRead);
+-  CHECK(context->IsContextThread());
+-
+-  if (!context->GetSecurityOrigin()->CanAccessDatabase()) {
+-    exception_state.ThrowSecurityError(
+-        "Access to the IndexedDB API is denied in this context.");
+-    resolver->Reject();
+-    return resolver->Promise();
++  if (!CheckIndexedDBAccess(script_state, context, exception_state)) {
++    return EmptyPromise();
+   }
+ 
++  auto* resolver =
++      MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<IDBDatabaseInfo>>>(
++          script_state, exception_state.GetContext());
+   AllowIndexedDB(BindOnce(&IDBFactory::GetDatabaseInfoImpl,
+                           WrapPersistent(weak_factory_.GetWeakCell()),
+                           WrapPersistent(resolver)));
+@@ -276,21 +314,11 @@
+   IDBRequest::AsyncTraceState metrics(IDBRequest::TypeForMetrics::kFactoryOpen);
+   DCHECK(version >= 1 || version == IDBDatabaseMetadata::kNoVersion);
+ 
+-  ExecutionContext* context = GetValidContext(script_state);
++  ExecutionContext* context =
++      GetContextForOpenOrDelete(script_state, exception_state);
+   if (!context) {
+-    // TODO(crbug.com/1473972): throw exception?
+     return nullptr;
+   }
+-  DCHECK(context->IsContextThread());
+-  if (!context->GetSecurityOrigin()->CanAccessDatabase()) {
+-    exception_state.ThrowSecurityError(
+-        "access to the Indexed Database API is denied in this context.");
+-    return nullptr;
+-  }
+-
+-  if (context->GetSecurityOrigin()->IsLocal()) {
+-    UseCounter::Count(context, WebFeature::kFileAccessedDatabase);
+-  }
+ 
+   int64_t transaction_id = IDBDatabase::NextTransactionId();
+ 
+@@ -454,20 +482,11 @@
+   IDBRequest::AsyncTraceState metrics(
+       IDBRequest::TypeForMetrics::kFactoryDeleteDatabase);
+ 
+-  ExecutionContext* context = GetValidContext(script_state);
++  ExecutionContext* context =
++      GetContextForOpenOrDelete(script_state, exception_state);
+   if (!context) {
+-    // TODO(crbug.com/1473972): throw exception?
+     return nullptr;
+   }
+-  DCHECK(context->IsContextThread());
+-  if (!context->GetSecurityOrigin()->CanAccessDatabase()) {
+-    exception_state.ThrowSecurityError(
+-        "access to the Indexed Database API is denied in this context.");
+-    return nullptr;
+-  }
+-  if (context->GetSecurityOrigin()->IsLocal()) {
+-    UseCounter::Count(context, WebFeature::kFileAccessedDatabase);
+-  }
+ 
+   auto* request = MakeGarbageCollected<IDBOpenDBRequest>(
+       script_state, this, name,
+diff --git a/third_party/blink/renderer/modules/indexeddb/idb_factory.h b/third_party/blink/renderer/modules/indexeddb/idb_factory.h
+index 0188ce1..9752f08 100644
+--- a/third_party/blink/renderer/modules/indexeddb/idb_factory.h
++++ b/third_party/blink/renderer/modules/indexeddb/idb_factory.h
+@@ -120,6 +120,12 @@
+ 
+   ExecutionContext* GetValidContext(ScriptState* script_state);
+ 
++  // Returns the context for an open or delete request made from
++  // `script_state`. Returns nullptr if the context is no longer valid, or
++  // after throwing a SecurityError if `script_state` may not use IndexedDB.
++  ExecutionContext* GetContextForOpenOrDelete(ScriptState* script_state,
++                                              ExceptionState& exception_state);
++
+   // Initializes and returns the mojo pipe to the back end.
+   HeapMojoRemote<mojom::blink::IDBFactory>& GetRemote();
+ 
+diff --git a/third_party/blink/renderer/modules/quota/deprecated_storage_quota.cc b/third_party/blink/renderer/modules/quota/deprecated_storage_quota.cc
+index f40ebb4..1620a48 100644
+--- a/third_party/blink/renderer/modules/quota/deprecated_storage_quota.cc
++++ b/third_party/blink/renderer/modules/quota/deprecated_storage_quota.cc
+@@ -45,6 +45,7 @@
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/modules/quota/dom_error.h"
+ #include "third_party/blink/renderer/modules/quota/quota_utils.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+@@ -133,6 +134,12 @@
+   // attribute, so the kQuotaRead use counter must be explicitly updated.
+   UseCounter::Count(execution_context, WebFeature::kQuotaRead);
+ 
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    EnqueueStorageErrorCallback(script_state, error_callback,
++                                DOMExceptionCode::kSecurityError);
++    return;
++  }
++
+   const SecurityOrigin* security_origin =
+       execution_context->GetSecurityOrigin();
+   if (security_origin->IsOpaque()) {
+@@ -160,6 +167,12 @@
+   // attribute, so the kQuotaRead use counter must be explicitly updated.
+   UseCounter::Count(execution_context, WebFeature::kQuotaRead);
+ 
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    EnqueueStorageErrorCallback(script_state, error_callback,
++                                DOMExceptionCode::kSecurityError);
++    return;
++  }
++
+   auto callback =
+       BindOnce(&RequestStorageQuotaCallback, WrapPersistent(success_callback),
+                WrapPersistent(error_callback), new_quota_in_bytes);
+diff --git a/third_party/blink/renderer/modules/quota/storage_manager.cc b/third_party/blink/renderer/modules/quota/storage_manager.cc
+index ef1c723a..fee1533c 100644
+--- a/third_party/blink/renderer/modules/quota/storage_manager.cc
++++ b/third_party/blink/renderer/modules/quota/storage_manager.cc
+@@ -21,6 +21,8 @@
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/modules/permissions/permission_utils.h"
+ #include "third_party/blink/renderer/modules/quota/quota_utils.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/bindings/v8_throw_exception.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+@@ -40,6 +42,8 @@
+ const char kGenericErrorMessage[] =
+     "Internal error when calculating storage usage.";
+ const char kAbortErrorMessage[] = "The operation was aborted due to shutdown.";
++const char kStorageDisabledInWorldMessage[] =
++    "Storage manager access is disabled in this isolated world.";
+ 
+ void QueryStorageUsageAndQuotaCallback(
+     ScriptPromiseResolver<StorageEstimate>* resolver,
+@@ -95,6 +99,23 @@
+   resolver->Resolve(estimate);
+ }
+ 
++// Returns false after throwing if script running in `script_state` may not use
++// the StorageManager API in `execution_context`.
++bool CheckStorageManagerAccess(ScriptState* script_state,
++                               ExecutionContext* execution_context,
++                               ExceptionState& exception_state) {
++  DCHECK(execution_context->IsSecureContext());  // [SecureContext] in IDL
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kStorageDisabledInWorldMessage);
++    return false;
++  }
++  if (execution_context->GetSecurityOrigin()->IsOpaque()) {
++    exception_state.ThrowTypeError(kUniqueOriginErrorMessage);
++    return false;
++  }
++  return true;
++}
++
+ }  // namespace
+ 
+ StorageManager::StorageManager(ExecutionContext* execution_context)
+@@ -106,9 +127,7 @@
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
+   LocalDOMWindow* window = LocalDOMWindow::From(script_state);
+-  DCHECK(window->IsSecureContext());  // [SecureContext] in IDL
+-  if (window->GetSecurityOrigin()->IsOpaque()) {
+-    exception_state.ThrowTypeError(kUniqueOriginErrorMessage);
++  if (!CheckStorageManagerAccess(script_state, window, exception_state)) {
+     return EmptyPromise();
+   }
+ 
+@@ -128,11 +147,8 @@
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
+-  DCHECK(execution_context->IsSecureContext());  // [SecureContext] in IDL
+-  const SecurityOrigin* security_origin =
+-      execution_context->GetSecurityOrigin();
+-  if (security_origin->IsOpaque()) {
+-    exception_state.ThrowTypeError(kUniqueOriginErrorMessage);
++  if (!CheckStorageManagerAccess(script_state, execution_context,
++                                 exception_state)) {
+     return EmptyPromise();
+   }
+ 
+@@ -140,7 +156,7 @@
+       script_state, exception_state.GetContext());
+   auto promise = resolver->Promise();
+ 
+-  GetPermissionService(ExecutionContext::From(script_state))
++  GetPermissionService(execution_context)
+       ->HasPermission(
+           CreatePermissionDescriptor(PermissionName::PERSISTENT_STORAGE),
+           BindOnce(&StorageManager::PermissionRequestComplete,
+@@ -152,16 +168,13 @@
+     ScriptState* script_state,
+     ExceptionState& exception_state) {
+   ExecutionContext* execution_context = ExecutionContext::From(script_state);
+-  DCHECK(execution_context->IsSecureContext());  // [SecureContext] in IDL
+ 
+   // The BlinkIDL definition for estimate() already has a [MeasureAs] attribute,
+   // so the kQuotaRead use counter must be explicitly updated.
+   UseCounter::Count(execution_context, WebFeature::kQuotaRead);
+ 
+-  const SecurityOrigin* security_origin =
+-      execution_context->GetSecurityOrigin();
+-  if (security_origin->IsOpaque()) {
+-    exception_state.ThrowTypeError(kUniqueOriginErrorMessage);
++  if (!CheckStorageManagerAccess(script_state, execution_context,
++                                 exception_state)) {
+     return EmptyPromise();
+   }
+ 
 diff --git a/third_party/blink/renderer/modules/storage/BUILD.gn b/third_party/blink/renderer/modules/storage/BUILD.gn
 index def668aa1..c249901 100644
 --- a/third_party/blink/renderer/modules/storage/BUILD.gn
@@ -403,3 +2230,410 @@ index 54e5c98..27bc856a9 100644
 +  [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage sessionStorage;
  };
  Window includes WindowSessionStorage;
+diff --git a/third_party/blink/renderer/modules/storage_access/document_storage_access.cc b/third_party/blink/renderer/modules/storage_access/document_storage_access.cc
+index 5cc0c76..8b1f3d9 100644
+--- a/third_party/blink/renderer/modules/storage_access/document_storage_access.cc
++++ b/third_party/blink/renderer/modules/storage_access/document_storage_access.cc
+@@ -18,6 +18,8 @@
+ #include "third_party/blink/renderer/core/loader/cookie_jar.h"
+ #include "third_party/blink/renderer/core/page/page.h"
+ #include "third_party/blink/renderer/modules/storage_access/storage_access_handle.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
+ 
+ namespace blink {
+ 
+@@ -160,6 +162,20 @@
+                           DOMExceptionCode::kSecurityError,
+                           DocumentStorageAccess::kNoAccessRequested));
+   }
++  const bool requests_ungated_access =
++      storage_access_types->all() || storage_access_types->cookies() ||
++      storage_access_types->locks() ||
++      storage_access_types->createObjectURL() ||
++      storage_access_types->revokeObjectURL() ||
++      storage_access_types->broadcastChannel();
++  if (!requests_ungated_access &&
++      script_state->World().IsRestrictedIsolatedWorld()) {
++    return ScriptPromise<StorageAccessHandle>::RejectWithDOMException(
++        script_state,
++        MakeGarbageCollected<DOMException>(
++            DOMExceptionCode::kSecurityError,
++            StorageAccessHandle::kStorageDisabledInIsolatedWorld));
++  }
+   return RequestStorageAccessImpl(
+       script_state,
+       /*request_unpartitioned_cookie_access=*/storage_access_types->all() ||
+@@ -174,7 +190,7 @@
+             DCHECK(storage_access_types);
+             DCHECK(resolver);
+             resolver->Resolve(MakeGarbageCollected<StorageAccessHandle>(
+-                *window, storage_access_types));
++                *window, storage_access_types, resolver->GetScriptState()));
+           },
+           WrapWeakPersistent(GetSupplementable()->domWindow()),
+           WrapPersistent(storage_access_types)));
+diff --git a/third_party/blink/renderer/modules/storage_access/storage_access_handle.cc b/third_party/blink/renderer/modules/storage_access/storage_access_handle.cc
+index 9d7f8c4..4c5f9e7 100644
+--- a/third_party/blink/renderer/modules/storage_access/storage_access_handle.cc
++++ b/third_party/blink/renderer/modules/storage_access/storage_access_handle.cc
+@@ -14,7 +14,9 @@
+ #include "third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.h"
+ #include "third_party/blink/renderer/modules/file_system_access/storage_manager_file_system_access.h"
+ #include "third_party/blink/renderer/modules/storage_access/global_storage_access_handle.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
+ 
+ namespace blink {
+ 
+@@ -73,6 +75,10 @@
+     "Shared Worker was not requested when storage access handle was "
+     "initialized.";
+ 
++// static
++const char StorageAccessHandle::kStorageDisabledInIsolatedWorld[] =
++    "Storage access is disabled in this isolated world.";
++
+ namespace {
+ 
+ void EstimateImplAfterRemoteEstimate(
+@@ -104,9 +110,16 @@
+ 
+ StorageAccessHandle::StorageAccessHandle(
+     LocalDOMWindow& window,
+-    const StorageAccessTypes* storage_access_types)
++    const StorageAccessTypes* storage_access_types,
++    const ScriptState* script_state)
+     : Supplement<LocalDOMWindow>(window),
+       storage_access_types_(storage_access_types) {
++  // Skip request-time use counters and preemptive IPCs for storage-gated
++  // capabilities when the requesting world cannot access storage; ungated
++  // capabilities still record request-time counters and preempt IPCs normally.
++  CHECK(script_state);
++  const bool can_access_storage =
++      !script_state->World().IsRestrictedIsolatedWorld();
+   window.CountUse(
+       WebFeature::kStorageAccessAPI_requestStorageAccess_BeyondCookies);
+   if (storage_access_types_->all()) {
+@@ -118,17 +131,17 @@
+         WebFeature::
+             kStorageAccessAPI_requestStorageAccess_BeyondCookies_cookies);
+   }
+-  if (storage_access_types_->sessionStorage()) {
++  if (can_access_storage && storage_access_types_->sessionStorage()) {
+     window.CountUse(
+         WebFeature::
+             kStorageAccessAPI_requestStorageAccess_BeyondCookies_sessionStorage);
+   }
+-  if (storage_access_types_->localStorage()) {
++  if (can_access_storage && storage_access_types_->localStorage()) {
+     window.CountUse(
+         WebFeature::
+             kStorageAccessAPI_requestStorageAccess_BeyondCookies_localStorage);
+   }
+-  if (storage_access_types_->indexedDB()) {
++  if (can_access_storage && storage_access_types_->indexedDB()) {
+     window.CountUse(
+         WebFeature::
+             kStorageAccessAPI_requestStorageAccess_BeyondCookies_indexedDB);
+@@ -137,17 +150,17 @@
+     window.CountUse(
+         WebFeature::kStorageAccessAPI_requestStorageAccess_BeyondCookies_locks);
+   }
+-  if (storage_access_types_->caches()) {
++  if (can_access_storage && storage_access_types_->caches()) {
+     window.CountUse(
+         WebFeature::
+             kStorageAccessAPI_requestStorageAccess_BeyondCookies_caches);
+   }
+-  if (storage_access_types_->getDirectory()) {
++  if (can_access_storage && storage_access_types_->getDirectory()) {
+     window.CountUse(
+         WebFeature::
+             kStorageAccessAPI_requestStorageAccess_BeyondCookies_getDirectory);
+   }
+-  if (storage_access_types_->estimate()) {
++  if (can_access_storage && storage_access_types_->estimate()) {
+     window.CountUse(
+         WebFeature::
+             kStorageAccessAPI_requestStorageAccess_BeyondCookies_estimate);
+@@ -167,7 +180,7 @@
+         WebFeature::
+             kStorageAccessAPI_requestStorageAccess_BeyondCookies_BroadcastChannel);
+   }
+-  if (storage_access_types_->sharedWorker()) {
++  if (can_access_storage && storage_access_types_->sharedWorker()) {
+     window.CountUse(
+         WebFeature::
+             kStorageAccessAPI_requestStorageAccess_BeyondCookies_SharedWorker);
+@@ -176,38 +189,45 @@
+   // we should preempt the IPC we know we will need (and let local/session
+   // storage have a chance to load from disk if needed) to ensure the latency of
+   // synchronous methods stays low.
+-  if (storage_access_types_->all() || storage_access_types_->sessionStorage()) {
++  if (can_access_storage && (storage_access_types_->all() ||
++                             storage_access_types_->sessionStorage())) {
+     GlobalStorageAccessHandle::From(window).GetSessionStorageArea();
+   }
+-  if (storage_access_types_->all() || storage_access_types_->localStorage()) {
++  if (can_access_storage &&
++      (storage_access_types_->all() || storage_access_types_->localStorage())) {
+     GlobalStorageAccessHandle::From(window).GetLocalStorageArea();
+   }
+-  if (storage_access_types_->all() || storage_access_types_->indexedDB()) {
++  if (can_access_storage &&
++      (storage_access_types_->all() || storage_access_types_->indexedDB())) {
+     GlobalStorageAccessHandle::From(window).GetIDBFactory();
+   }
+   if (storage_access_types_->all() || storage_access_types_->locks()) {
+     GlobalStorageAccessHandle::From(window).GetLockManager();
+   }
+-  if (storage_access_types_->all() || storage_access_types_->caches()) {
++  if (can_access_storage &&
++      (storage_access_types_->all() || storage_access_types_->caches())) {
+     GlobalStorageAccessHandle::From(window).GetCacheStorage();
+   }
+-  if (storage_access_types_->all() || storage_access_types_->getDirectory()) {
++  if (can_access_storage &&
++      (storage_access_types_->all() || storage_access_types_->getDirectory())) {
+     GlobalStorageAccessHandle::From(window).GetRemote();
+   }
+-  if (storage_access_types_->all() || storage_access_types_->estimate()) {
++  if (can_access_storage &&
++      (storage_access_types_->all() || storage_access_types_->estimate())) {
+     GlobalStorageAccessHandle::From(window).GetRemote();
+   }
+   if (storage_access_types_->all() ||
+       storage_access_types_->createObjectURL() ||
+       storage_access_types_->revokeObjectURL() ||
+-      storage_access_types_->sharedWorker()) {
++      (can_access_storage && storage_access_types_->sharedWorker())) {
+     GlobalStorageAccessHandle::From(window).GetPublicURLManager();
+   }
+   if (storage_access_types_->all() ||
+       storage_access_types_->broadcastChannel()) {
+     GlobalStorageAccessHandle::From(window).GetBroadcastChannelProvider();
+   }
+-  if (storage_access_types_->all() || storage_access_types_->sharedWorker()) {
++  if (can_access_storage &&
++      (storage_access_types_->all() || storage_access_types_->sharedWorker())) {
+     GlobalStorageAccessHandle::From(window).GetSharedWorkerConnector();
+   }
+ }
+@@ -219,12 +239,17 @@
+ }
+ 
+ StorageArea* StorageAccessHandle::sessionStorage(
++    ScriptState* script_state,
+     ExceptionState& exception_state) const {
+   if (!storage_access_types_->all() &&
+       !storage_access_types_->sessionStorage()) {
+     exception_state.ThrowSecurityError(kSessionStorageNotRequested);
+     return nullptr;
+   }
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kStorageDisabledInIsolatedWorld);
++    return nullptr;
++  }
+   LocalDOMWindow* window = GetSupplementable();
+   window->CountUse(
+       WebFeature::
+@@ -245,11 +270,16 @@
+ }
+ 
+ StorageArea* StorageAccessHandle::localStorage(
++    ScriptState* script_state,
+     ExceptionState& exception_state) const {
+   if (!storage_access_types_->all() && !storage_access_types_->localStorage()) {
+     exception_state.ThrowSecurityError(kLocalStorageNotRequested);
+     return nullptr;
+   }
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kStorageDisabledInIsolatedWorld);
++    return nullptr;
++  }
+   LocalDOMWindow* window = GetSupplementable();
+   window->CountUse(
+       WebFeature::
+@@ -270,11 +300,16 @@
+ }
+ 
+ IDBFactory* StorageAccessHandle::indexedDB(
++    ScriptState* script_state,
+     ExceptionState& exception_state) const {
+   if (!storage_access_types_->all() && !storage_access_types_->indexedDB()) {
+     exception_state.ThrowSecurityError(kIndexedDBNotRequested);
+     return nullptr;
+   }
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kStorageDisabledInIsolatedWorld);
++    return nullptr;
++  }
+   GetSupplementable()->CountUse(
+       WebFeature::
+           kStorageAccessAPI_requestStorageAccess_BeyondCookies_indexedDB_Use);
+@@ -293,11 +328,16 @@
+ }
+ 
+ CacheStorage* StorageAccessHandle::caches(
++    ScriptState* script_state,
+     ExceptionState& exception_state) const {
+   if (!storage_access_types_->all() && !storage_access_types_->caches()) {
+     exception_state.ThrowSecurityError(kCachesNotRequested);
+     return nullptr;
+   }
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kStorageDisabledInIsolatedWorld);
++    return nullptr;
++  }
+   GetSupplementable()->CountUse(
+       WebFeature::
+           kStorageAccessAPI_requestStorageAccess_BeyondCookies_caches_Use);
+@@ -317,6 +357,19 @@
+                                       kGetDirectoryNotRequested);
+     return promise;
+   }
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    if (!script_state->ContextIsValid()) {
++      exception_state.ThrowSecurityError(kStorageDisabledInIsolatedWorld);
++      return EmptyPromise();
++    }
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<FileSystemDirectoryHandle>>(
++            script_state, exception_state.GetContext());
++    auto promise = resolver->Promise();
++    resolver->RejectWithSecurityError(kStorageDisabledInIsolatedWorld,
++                                      kStorageDisabledInIsolatedWorld);
++    return promise;
++  }
+   GetSupplementable()->CountUse(
+       WebFeature::
+           kStorageAccessAPI_requestStorageAccess_BeyondCookies_getDirectory_Use);
+@@ -343,14 +396,31 @@
+ ScriptPromise<StorageEstimate> StorageAccessHandle::estimate(
+     ScriptState* script_state,
+     ExceptionState& exception_state) const {
+-  auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<StorageEstimate>>(
+-      script_state, exception_state.GetContext());
+-  auto promise = resolver->Promise();
+   if (!storage_access_types_->all() && !storage_access_types_->estimate()) {
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<StorageEstimate>>(
++            script_state, exception_state.GetContext());
++    auto promise = resolver->Promise();
+     resolver->RejectWithSecurityError(kEstimateNotRequested,
+                                       kEstimateNotRequested);
+     return promise;
+   }
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    if (!script_state->ContextIsValid()) {
++      exception_state.ThrowSecurityError(kStorageDisabledInIsolatedWorld);
++      return EmptyPromise();
++    }
++    auto* resolver =
++        MakeGarbageCollected<ScriptPromiseResolver<StorageEstimate>>(
++            script_state, exception_state.GetContext());
++    auto promise = resolver->Promise();
++    resolver->RejectWithSecurityError(kStorageDisabledInIsolatedWorld,
++                                      kStorageDisabledInIsolatedWorld);
++    return promise;
++  }
++  auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<StorageEstimate>>(
++      script_state, exception_state.GetContext());
++  auto promise = resolver->Promise();
+   GetSupplementable()->CountUse(
+       WebFeature::
+           kStorageAccessAPI_requestStorageAccess_BeyondCookies_estimate_Use);
+@@ -435,10 +505,15 @@
+ }
+ 
+ blink::SharedWorker* StorageAccessHandle::SharedWorker(
+-    ExecutionContext* context,
++    ScriptState* script_state,
+     const V8UnionTrustedScriptURLOrUSVString* url,
+     const V8UnionSharedWorkerOptionsOrString* name_or_options,
+     ExceptionState& exception_state) const {
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kStorageDisabledInIsolatedWorld);
++    return nullptr;
++  }
++  ExecutionContext* context = ExecutionContext::From(script_state);
+   String compliant_url = TrustedTypesCheckForScriptURL(
+       url, context, trusted_types_names::kStorageAccessHandle,
+       trusted_types_names::kSharedWorker, exception_state);
+@@ -465,7 +540,7 @@
+   GetSupplementable()->CountUse(
+       WebFeature::
+           kStorageAccessAPI_requestStorageAccess_BeyondCookies_SharedWorker_Use);
+-  return SharedWorker::Create(PassKey(), context, compliant_url,
++  return SharedWorker::Create(PassKey(), script_state, compliant_url,
+                               name_or_options, exception_state,
+                               public_url_manager, &shared_worker_connector);
+ }
+diff --git a/third_party/blink/renderer/modules/storage_access/storage_access_handle.h b/third_party/blink/renderer/modules/storage_access/storage_access_handle.h
+index b12b51e..dc3e2f3 100644
+--- a/third_party/blink/renderer/modules/storage_access/storage_access_handle.h
++++ b/third_party/blink/renderer/modules/storage_access/storage_access_handle.h
+@@ -48,16 +48,22 @@
+   static const char kRevokeObjectURLNotRequested[];
+   static const char kBroadcastChannelNotRequested[];
+   static const char kSharedWorkerNotRequested[];
++  static const char kStorageDisabledInIsolatedWorld[];
+ 
+   explicit StorageAccessHandle(LocalDOMWindow& window,
+-                               const StorageAccessTypes* storage_access_types);
++                               const StorageAccessTypes* storage_access_types,
++                               const ScriptState* script_state);
+   void Trace(Visitor* visitor) const override;
+ 
+-  StorageArea* sessionStorage(ExceptionState& exception_state) const;
+-  StorageArea* localStorage(ExceptionState& exception_state) const;
+-  IDBFactory* indexedDB(ExceptionState& exception_state) const;
++  StorageArea* sessionStorage(ScriptState* script_state,
++                              ExceptionState& exception_state) const;
++  StorageArea* localStorage(ScriptState* script_state,
++                            ExceptionState& exception_state) const;
++  IDBFactory* indexedDB(ScriptState* script_state,
++                        ExceptionState& exception_state) const;
+   LockManager* locks(ExceptionState& exception_state) const;
+-  CacheStorage* caches(ExceptionState& exception_state) const;
++  CacheStorage* caches(ScriptState* script_state,
++                       ExceptionState& exception_state) const;
+   ScriptPromise<FileSystemDirectoryHandle> getDirectory(
+       ScriptState* script_state,
+       ExceptionState& exception_state) const;
+@@ -72,7 +78,7 @@
+       const String& name,
+       ExceptionState& exception_state) const;
+   blink::SharedWorker* SharedWorker(
+-      ExecutionContext* context,
++      ScriptState* script_state,
+       const V8UnionTrustedScriptURLOrUSVString* url,
+       const V8UnionSharedWorkerOptionsOrString* name_or_options,
+       ExceptionState& exception_state) const;
+diff --git a/third_party/blink/renderer/modules/storage_access/storage_access_handle.idl b/third_party/blink/renderer/modules/storage_access/storage_access_handle.idl
+index 7fcd7f2e..f43d9ed 100644
+--- a/third_party/blink/renderer/modules/storage_access/storage_access_handle.idl
++++ b/third_party/blink/renderer/modules/storage_access/storage_access_handle.idl
+@@ -3,15 +3,15 @@
+ // found in the LICENSE file.
+ 
+ interface StorageAccessHandle {
+-    [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage sessionStorage;
+-    [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage localStorage;
+-    [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute IDBFactory indexedDB;
++    [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage sessionStorage;
++    [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage localStorage;
++    [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute IDBFactory indexedDB;
+     [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute LockManager locks;
+-    [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute CacheStorage caches;
++    [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute CacheStorage caches;
+     [CallWith=ScriptState, LogActivity, RaisesException] Promise<FileSystemDirectoryHandle> getDirectory();
+     [CallWith=ScriptState, LogActivity, RaisesException] Promise<StorageEstimate> estimate();
+     [LogActivity, RaisesException] DOMString createObjectURL(Blob blob);
+     [LogActivity, RaisesException] void revokeObjectURL(DOMString url);
+     [CallWith=ExecutionContext, LogActivity, RaisesException] BroadcastChannel BroadcastChannel(DOMString name);
+-    [CallWith=ExecutionContext, LogActivity, RaisesException] SharedWorker SharedWorker((USVString or TrustedScriptURL) scriptURL, optional (DOMString or SharedWorkerOptions) options = {});
++    [CallWith=ScriptState, LogActivity, RaisesException] SharedWorker SharedWorker((USVString or TrustedScriptURL) scriptURL, optional (DOMString or SharedWorkerOptions) options = {});
+ };
