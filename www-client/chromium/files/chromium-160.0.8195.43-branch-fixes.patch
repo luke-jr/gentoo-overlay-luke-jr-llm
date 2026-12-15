@@ -1,10 +1,10 @@
 Chromium 160.0.8195.43 + the later changes of its release branch, up to
-007195a58581e92b01fb32a9da7ecdd66edb59b1 (refs/branch-heads/8195@{#1721}), for the
+b070d975cd42eeb991b81096f00013ac44903337 (refs/branch-heads/8195@{#1722}), for the
 160.0.8195.43 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.43.patch). The newest change it carries is
-8195@{#1721}.
+8195@{#1722}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..007195a58581 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..b070d975cd42 and the
 dependencies whose DEPS revision changed: ANGLE 05f69c23a93d..69076251d8de (under
 third_party/angle/), third_party/devtools-frontend/src 270fa6a37f4e..c6d236e9e13b (under
 third_party/devtools-frontend/src/), Skia 2fda9ea557ef..86f7e513a939 (under
@@ -43,6 +43,7 @@ Commits contributing to it (oldest first):
   2be507920ade [M160] Blink: Guard PageAnimator::ServiceScriptedAnimations against re-entry (8195@{#1716})
   55bc155de985 [M160] [DevTools] Do not pause on breakpoints while script is forbidden (8195@{#1717})
   007195a58581 [M160] Eagerly retarget scroll snap event targets against the scroller scope (8195@{#1721})
+  b070d975cd42 [M160] Fix errors in FileReader::ThrottlingController when file reading fails (8195@{#1722})
 Dependency commits of those rolls that touch kept files:
   22a0e8ebc559 [M160] Metal: Obscure dynamic indices with opaque uniform XOR (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/ir/src/output/msl.rs, src/compiler/translator/ir/src/output/spirv.rs, src/compiler/translator/ir/src/output/wgsl.rs, src/compiler/translator/ir/src/transform/add_driver_uniforms.rs, src/compiler/translator/msl/DriverUniformMetal.cpp, src/compiler/translator/msl/DriverUniformMetal.h, src/compiler/translator/msl/TranslatorMSL.cpp, src/libANGLE/renderer/metal/ContextMtl.h, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   bb12ba2598c3 [M160] Metal: Use extract_bits to obscure indirect indices on AMD (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/msl/EmitMetal.cpp, src/compiler/translator/msl/ProgramPrelude.cpp, src/compiler/translator/msl/ProgramPrelude.h, src/compiler/translator/msl/TranslatorMSL.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
@@ -57,7 +58,7 @@ Dependency commits of those rolls that touch kept files:
   0270a46d728e Version 16.0.141.27 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.43 tree; every patched file is byte-identical to its
-version at 007195a58581 (or ANGLE's 69076251d8de) (or third_party/devtools-frontend/src's
+version at b070d975cd42 (or ANGLE's 69076251d8de) (or third_party/devtools-frontend/src's
 c6d236e9e13b) (or Skia's 86f7e513a939) (or V8's 0270a46d728e).
 
 Apply with git apply.
@@ -2374,6 +2375,88 @@ index 2a42b02..8470d82 100644
    Member<ExecutionContext> context_;
  };
  
+diff --git a/third_party/blink/renderer/core/fileapi/file_reader.cc b/third_party/blink/renderer/core/fileapi/file_reader.cc
+index 352cd58..a055c82 100644
+--- a/third_party/blink/renderer/core/fileapi/file_reader.cc
++++ b/third_party/blink/renderer/core/fileapi/file_reader.cc
+@@ -115,7 +115,7 @@
+     if (!controller)
+       return;
+ 
+-    controller->FinishReader(reader, next_step);
++    controller->FinishReader(next_step);
+     reader->async_task_context()->Cancel();
+   }
+ 
+@@ -131,13 +131,6 @@
+ 
+  private:
+   void PushReader(FileReader* reader) {
+-    if (pending_readers_.empty() &&
+-        running_readers_.size() < max_running_readers_) {
+-      reader->ExecutePendingRead();
+-      DCHECK(!running_readers_.Contains(reader));
+-      running_readers_.insert(reader);
+-      return;
+-    }
+     pending_readers_.push_back(reader);
+     ExecuteReaders();
+   }
+@@ -159,7 +152,7 @@
+     return kDoNotRunPendingReaders;
+   }
+ 
+-  void FinishReader(FileReader* reader, FinishReaderType next_step) {
++  void FinishReader(FinishReaderType next_step) {
+     if (next_step == kRunPendingReaders)
+       ExecuteReaders();
+   }
+@@ -174,7 +167,7 @@
+         return;
+       FileReader* reader = pending_readers_.TakeFirst();
+       reader->ExecutePendingRead();
+-      running_readers_.insert(reader);
++      CHECK(running_readers_.insert(reader).is_new_entry);
+     }
+   }
+ 
+diff --git a/third_party/blink/renderer/core/fileapi/file_reader_loader.cc b/third_party/blink/renderer/core/fileapi/file_reader_loader.cc
+index 995427c..f29dd629 100644
+--- a/third_party/blink/renderer/core/fileapi/file_reader_loader.cc
++++ b/third_party/blink/renderer/core/fileapi/file_reader_loader.cc
+@@ -95,7 +95,14 @@
+   mojo::ScopedDataPipeProducerHandle producer_handle;
+   MojoResult rv = CreateDataPipe(&options, producer_handle, consumer_handle_);
+   if (rv != MOJO_RESULT_OK) {
+-    Failed(FileErrorCode::kNotReadableErr, FailureType::kMojoPipeCreation);
++    auto fail = BindOnce(&FileReaderLoader::Failed, WrapWeakPersistent(this),
++                         FileErrorCode::kNotReadableErr,
++                         FailureType::kMojoPipeCreation);
++    if (IsSyncLoad()) {
++      std::move(fail).Run();
++    } else {
++      task_runner_->PostTask(FROM_HERE, std::move(fail));
++    }
+     return;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/fileapi/file_reader_loader.h b/third_party/blink/renderer/core/fileapi/file_reader_loader.h
+index 6ed8ab9..ec291965 100644
+--- a/third_party/blink/renderer/core/fileapi/file_reader_loader.h
++++ b/third_party/blink/renderer/core/fileapi/file_reader_loader.h
+@@ -67,8 +67,12 @@
+                    scoped_refptr<base::SingleThreadTaskRunner>);
+   ~FileReaderLoader() override;
+ 
++  // Any failures will be reported asynchronously.
+   void Start(scoped_refptr<BlobDataHandle>);
++
++  // Failures and successes on `FileReaderClient` will execute synchronously.
+   void StartSync(scoped_refptr<BlobDataHandle>);
++
+   void Cancel();
+ 
+   // Returns the total bytes received. Bytes ignored by m_rawData won't be
 diff --git a/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.cc b/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.cc
 index 0d64a50d..0ad58ca 100644
 --- a/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.cc
