@@ -1,10 +1,10 @@
 Chromium 160.0.8195.43 + the later changes of its release branch, up to
-8ab6c750c60ef1a677361b21ebaa87a7137a08c9 (refs/branch-heads/8195@{#1714}), for the
+2be507920ade3404068dc14bd5f049e5df21ea87 (refs/branch-heads/8195@{#1716}), for the
 160.0.8195.43 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.43.patch). The newest change it carries is
-8195@{#1714}.
+8195@{#1716}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..8ab6c750c60e and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..2be507920ade and the
 dependencies whose DEPS revision changed: ANGLE 05f69c23a93d..69076251d8de (under
 third_party/angle/), third_party/devtools-frontend/src 270fa6a37f4e..c6d236e9e13b (under
 third_party/devtools-frontend/src/), Skia 2fda9ea557ef..86f7e513a939 (under
@@ -39,6 +39,8 @@ Commits contributing to it (oldest first):
   53e9c5dc5b7d [M160] HttpCache::Transaction: fail partial validation after Read (8195@{#1712})
   29ea11a13bcc [M160] Blink: Defer re-entrant video frame callback execution (8195@{#1713})
   8ab6c750c60e [M160] Reland "Forbid WebContents destruction during dialog cancel and Mac BuildMenu" (8195@{#1714})
+  a62a487f6532 [M160] Blink: Defer re-entrant frame request callback execution (8195@{#1715})
+  2be507920ade [M160] Blink: Guard PageAnimator::ServiceScriptedAnimations against re-entry (8195@{#1716})
 Dependency commits of those rolls that touch kept files:
   22a0e8ebc559 [M160] Metal: Obscure dynamic indices with opaque uniform XOR (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/ir/src/output/msl.rs, src/compiler/translator/ir/src/output/spirv.rs, src/compiler/translator/ir/src/output/wgsl.rs, src/compiler/translator/ir/src/transform/add_driver_uniforms.rs, src/compiler/translator/msl/DriverUniformMetal.cpp, src/compiler/translator/msl/DriverUniformMetal.h, src/compiler/translator/msl/TranslatorMSL.cpp, src/libANGLE/renderer/metal/ContextMtl.h, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   bb12ba2598c3 [M160] Metal: Use extract_bits to obscure indirect indices on AMD (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/msl/EmitMetal.cpp, src/compiler/translator/msl/ProgramPrelude.cpp, src/compiler/translator/msl/ProgramPrelude.h, src/compiler/translator/msl/TranslatorMSL.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
@@ -53,7 +55,7 @@ Dependency commits of those rolls that touch kept files:
   0270a46d728e Version 16.0.141.27 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.43 tree; every patched file is byte-identical to its
-version at 8ab6c750c60e (or ANGLE's 69076251d8de) (or third_party/devtools-frontend/src's
+version at 2be507920ade (or ANGLE's 69076251d8de) (or third_party/devtools-frontend/src's
 c6d236e9e13b) (or Skia's 86f7e513a939) (or V8's 0270a46d728e).
 
 Apply with git apply.
@@ -2028,6 +2030,23 @@ index 1860d76..92784bb1 100644
    bool is_restricted = false;
  
    // Associates an isolated world with human-readable name which is useful for
+diff --git a/third_party/blink/renderer/core/animation_frame/worker_animation_frame_provider.cc b/third_party/blink/renderer/core/animation_frame/worker_animation_frame_provider.cc
+index 6cbc619..eac1062 100644
+--- a/third_party/blink/renderer/core/animation_frame/worker_animation_frame_provider.cc
++++ b/third_party/blink/renderer/core/animation_frame/worker_animation_frame_provider.cc
+@@ -119,6 +119,12 @@
+     double time = Performance::ClampTimeResolution(
+         relative_time, context->CrossOriginIsolatedCapability());
+     callback_collection_.ExecuteFrameCallbacks(time, time);
++    // A re-entrant BeginFrame (from a nested run loop inside a callback) uses
++    // up the pending frame request without running any callbacks, so request
++    // another frame for whatever is still queued.
++    if (callback_collection_.HasFrameCallback()) {
++      begin_frame_provider_->RequestBeginFrame();
++    }
+   }
+   begin_frame_provider_->FinishBeginFrame(args);
+ }
 diff --git a/third_party/blink/renderer/core/display_lock/display_lock_context.cc b/third_party/blink/renderer/core/display_lock/display_lock_context.cc
 index 9fc166e..3f18708ba 100644
 --- a/third_party/blink/renderer/core/display_lock/display_lock_context.cc
@@ -2262,6 +2281,97 @@ index 39028f34..674f578 100644
  }
  
  std::optional<Document::TopLayerReason> Document::IsScheduledForTopLayerRemoval(
+diff --git a/third_party/blink/renderer/core/dom/frame_request_callback_collection.cc b/third_party/blink/renderer/core/dom/frame_request_callback_collection.cc
+index 1b6f2302..864a4f99 100644
+--- a/third_party/blink/renderer/core/dom/frame_request_callback_collection.cc
++++ b/third_party/blink/renderer/core/dom/frame_request_callback_collection.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/dom/frame_request_callback_collection.h"
+ 
++#include "base/auto_reset.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/core/inspector/inspector_trace_events.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+@@ -48,9 +49,10 @@
+ 
+   for (wtf_size_t i = 0; i < callbacks.size(); ++i) {
+     if (callbacks[i]->Id() == id) {
+-      callbacks[i]->async_task_context()->Cancel();
+-      probe::BreakableLocation(context_, "cancelAnimationFrame");
++      FrameCallback* callback = callbacks[i].Get();
+       callbacks.EraseAt(i);
++      callback->async_task_context()->Cancel();
++      probe::BreakableLocation(context_, "cancelAnimationFrame");
+       DEVTOOLS_TIMELINE_TRACE_EVENT_INSTANT(
+           "CancelAnimationFrame", inspector_animation_frame_event::Data,
+           context_.Get(), id);
+@@ -59,13 +61,13 @@
+   }
+   for (const auto& callback : callbacks_to_invoke) {
+     if (callback->Id() == id) {
++      callback->SetIsCancelled(/*is_cancelled=*/true);
+       callback->async_task_context()->Cancel();
+       probe::BreakableLocation(context_, "cancelAnimationFrame");
+       DEVTOOLS_TIMELINE_TRACE_EVENT_INSTANT(
+           "CancelAnimationFrame", inspector_animation_frame_event::Data,
+           context_.Get(), id);
+-      callback->SetIsCancelled(true);
+-      // will be removed at the end of ExecuteCallbacks()
++      // Will be removed at the end of ExecuteFrameCallbacks().
+       return;
+     }
+   }
+@@ -76,6 +78,14 @@
+     double high_res_now_ms_legacy) {
+   TRACE_EVENT0("blink",
+                "FrameRequestCallbackCollection::ExecuteFrameCallbacks");
++  // A callback can spin a nested run loop that re-enters here. Running pending
++  // callbacks now would put them ahead of the rest of the current frame's
++  // callbacks, so leave them queued for the next call instead.
++  if (is_executing_frame_callbacks_) {
++    return;
++  }
++  base::AutoReset<bool> executing(&is_executing_frame_callbacks_,
++                                  /*new_value=*/true);
+   ExecutionContext::ScopedRequestAnimationFrameStatus scoped_raf_status(
+       context_);
+ 
+diff --git a/third_party/blink/renderer/core/dom/frame_request_callback_collection.h b/third_party/blink/renderer/core/dom/frame_request_callback_collection.h
+index 2a42b02..8470d82 100644
+--- a/third_party/blink/renderer/core/dom/frame_request_callback_collection.h
++++ b/third_party/blink/renderer/core/dom/frame_request_callback_collection.h
+@@ -81,6 +81,9 @@
+ 
+   CallbackId RegisterFrameCallback(FrameCallback*, FrameCallbackType type);
+   void CancelFrameCallback(CallbackId, FrameCallbackType type);
++  // Runs the pending callbacks. A re-entrant call (from a nested run loop
++  // inside a callback) returns early and leaves pending callbacks queued, so
++  // the caller must make sure another frame gets requested for them.
+   void ExecuteFrameCallbacks(double high_res_now_ms,
+                              double high_res_now_ms_legacy);
+ 
+@@ -101,7 +104,7 @@
+                                  double high_res_now_ms_legacy);
+ 
+   CallbackList frame_callbacks_;
+-  // only non-empty while inside ExecuteCallbacks.
++  // Only non-empty while inside ExecuteFrameCallbacks.
+   CallbackList callbacks_to_invoke_;
+ 
+   CallbackId next_callback_id_ = 0;
+@@ -111,6 +114,11 @@
+ 
+   CallbackId next_internal_callback_id_ = 0;
+ 
++  // True while `ExecuteFrameCallbacks()` is on the stack. Tracked separately
++  // from `callbacks_to_invoke_`, which is already empty again by the time
++  // `internal_callbacks_to_invoke_` runs.
++  bool is_executing_frame_callbacks_ = false;
++
+   Member<ExecutionContext> context_;
+ };
+ 
 diff --git a/third_party/blink/renderer/core/layout/block_child_iterator.cc b/third_party/blink/renderer/core/layout/block_child_iterator.cc
 index 24ffec6..dc79f5ee9 100644
 --- a/third_party/blink/renderer/core/layout/block_child_iterator.cc
@@ -2565,6 +2675,132 @@ index dedf276..b647d12 100644
      const_cast<ConstraintSpace&>(
          cached_layout_result->GetConstraintSpaceForCaching())
          .ReplaceTableRowData(*new_space.TableData(), new_space.TableRowIndex());
+diff --git a/third_party/blink/renderer/core/page/build.gni b/third_party/blink/renderer/core/page/build.gni
+index 55bf206..d149d27 100644
+--- a/third_party/blink/renderer/core/page/build.gni
++++ b/third_party/blink/renderer/core/page/build.gni
+@@ -103,6 +103,7 @@
+   "drag_image_test.cc",
+   "focus_controller_test.cc",
+   "focusgroup_controller_test.cc",
++  "page_animator_test.cc",
+   "page_popup_client_test.cc",
+   "page_test.cc",
+   "plugin_data_test.cc",
+diff --git a/third_party/blink/renderer/core/page/page_animator.cc b/third_party/blink/renderer/core/page/page_animator.cc
+index 5b1e903c..4f79de8 100644
+--- a/third_party/blink/renderer/core/page/page_animator.cc
++++ b/third_party/blink/renderer/core/page/page_animator.cc
+@@ -4,17 +4,21 @@
+ 
+ #include "third_party/blink/renderer/core/page/page_animator.h"
+ 
++#include <utility>
++
+ #include "base/auto_reset.h"
+ #include "base/time/time.h"
+ #include "cc/animation/animation_host.h"
+ #include "third_party/blink/renderer/core/animation/document_animations.h"
+ #include "third_party/blink/renderer/core/animation/document_timeline.h"
+ #include "third_party/blink/renderer/core/css/css_value.h"
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/document_lifecycle.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/dom/scripted_animation_controller.h"
+ #include "third_party/blink/renderer/core/event_interface_names.h"
+ #include "third_party/blink/renderer/core/event_type_names.h"
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+@@ -66,10 +70,7 @@
+ 
+ }  // namespace
+ 
+-PageAnimator::PageAnimator(Page& page)
+-    : page_(page),
+-      servicing_animations_(false),
+-      updating_layout_and_style_for_painting_(false) {}
++PageAnimator::PageAnimator(Page& page) : page_(page) {}
+ 
+ void PageAnimator::Trace(Visitor* visitor) const {
+   visitor->Trace(page_);
+@@ -77,6 +78,11 @@
+ 
+ void PageAnimator::ServiceScriptedAnimations(
+     base::TimeTicks monotonic_animation_start_time) {
++  if (servicing_animations_) {
++    has_deferred_service_scripted_animations_ = true;
++    return;
++  }
++
+   base::AutoReset<bool> servicing(&servicing_animations_, true);
+ 
+   // Once we are inside a frame's lifecycle, the AnimationClock should hold its
+@@ -117,6 +123,7 @@
+   SyncScrollAttemptHeuristic heuristic(page_->MainFrame());
+   ServiceScriptedAnimations(monotonic_animation_start_time, controllers);
+   page_->GetValidationMessageClient().LayoutOverlay();
++  MaybeScheduleDeferredAnimations();
+ }
+ 
+ void PageAnimator::ServiceScriptedAnimations(
+@@ -374,6 +381,9 @@
+ }
+ 
+ void PageAnimator::PostAnimate() {
++  if (servicing_animations_) {
++    return;
++  }
+   // If we don't have an imminently incoming frame, we need to let the
+   // AnimationClock update its own time to properly service out-of-lifecycle
+   // events such as setInterval (see https://crbug.com/995806). This isn't a
+@@ -389,6 +399,21 @@
+   next_frame_has_pending_raf_ = false;
+ }
+ 
++void PageAnimator::MaybeScheduleDeferredAnimations() {
++  if (!has_deferred_service_scripted_animations_) {
++    return;
++  }
++  has_deferred_service_scripted_animations_ = false;
++  for (const auto& [document, can_throttle] :
++       GetAllDocuments(page_->MainFrame())) {
++    if (can_throttle || document->domWindow()->IsContextFrozenOrPaused()) {
++      continue;
++    }
++    document->View()->ScheduleAnimation(
++        cc::BeginMainFrameReason::kServiceScriptedAnimations);
++  }
++}
++
+ void PageAnimator::SetHasCanvasInvalidation() {
+   has_canvas_invalidation_ = true;
+ }
+diff --git a/third_party/blink/renderer/core/page/page_animator.h b/third_party/blink/renderer/core/page/page_animator.h
+index 36a5f907..7594c11 100644
+--- a/third_party/blink/renderer/core/page/page_animator.h
++++ b/third_party/blink/renderer/core/page/page_animator.h
+@@ -77,9 +77,17 @@
+   void ReportFrameAnimations(cc::AnimationHost* animation_host);
+ 
+  private:
++  // Schedules a follow-up animation frame for each non-throttled, active
++  // document if a re-entrant `ServiceScriptedAnimations()` call was deferred.
++  void MaybeScheduleDeferredAnimations();
++
+   Member<Page> page_;
+-  bool servicing_animations_;
+-  bool updating_layout_and_style_for_painting_;
++  bool servicing_animations_ = false;
++  // True if a re-entrant `ServiceScriptedAnimations()` call was deferred while
++  // `servicing_animations_` was true and a follow-up frame should be scheduled
++  // once outer servicing finishes.
++  bool has_deferred_service_scripted_animations_ = false;
++  bool updating_layout_and_style_for_painting_ = false;
+   bool suppress_frame_requests_workaround_for704763_only_ = false;
+   AnimationClock animation_clock_;
+ 
 diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
 index 31ad308c..f19b3d26 100644
 --- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
