@@ -1,0 +1,405 @@
+Chromium 160.0.8195.43 + the later changes of its release branch, up to
+2fbe03973ba10fa91a81b52e5e12a84598c23a1b (refs/branch-heads/8195@{#1656}), for the
+160.0.8195.43 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.11-to-160.0.8195.43.patch). The newest change it carries is
+8195@{#1656}.
+
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..2fbe03973ba1 (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.43
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 160.0.8195.43 tag are not tags yet),
+the DEPS files and the stamp files stay at 160.0.8195.43.
+
+Commits contributing to it (oldest first):
+  517dfbd461aa [M160] CHECK that break-token children in BlockChildIterator are still attached (8195@{#1654})
+  5e5a61007413 [M160] Avoid layout side effects in PrepareForLayout and LayoutLine (8195@{#1655})
+  2fbe03973ba1 [M160] [Blink] Block DOM Storage access in restricted isolated worlds (8195@{#1656})
+
+Checked: applies to the 160.0.8195.43 tree; every patched file is byte-identical to its
+version at 2fbe03973ba1.
+
+Apply with git apply.
+
+diff --git a/third_party/blink/renderer/core/layout/block_child_iterator.cc b/third_party/blink/renderer/core/layout/block_child_iterator.cc
+index 24ffec6..dc79f5ee9 100644
+--- a/third_party/blink/renderer/core/layout/block_child_iterator.cc
++++ b/third_party/blink/renderer/core/layout/block_child_iterator.cc
+@@ -126,16 +126,6 @@
+     current_child_idx = child_idx_;
+   }
+ 
+-  // Layout of a preceding sibling may have triggered removal of a
+-  // later sibling. Container query evaluations may trigger such
+-  // removals. As long as we just walk the node siblings, we're
+-  // fine, but if the later sibling was among the incoming
+-  // child break tokens, we now have a problem (but hopefully an
+-  // impossible scenario)
+-#if DCHECK_IS_ON()
+-  if (const LayoutBox* box = current_child.GetLayoutBox())
+-    DCHECK(box->IsInDetachedNonDomTree() || box->Parent());
+-#endif
+   return Entry(current_child, current_child_break_token, current_child_idx);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/layout/block_child_iterator.h b/third_party/blink/renderer/core/layout/block_child_iterator.h
+index 18cf88a..15cac073 100644
+--- a/third_party/blink/renderer/core/layout/block_child_iterator.h
++++ b/third_party/blink/renderer/core/layout/block_child_iterator.h
+@@ -7,9 +7,11 @@
+ 
+ #include <optional>
+ 
++#include "base/check.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/layout/block_node.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_break_token.h"
++#include "third_party/blink/renderer/core/layout/layout_box.h"
+ 
+ namespace blink {
+ 
+@@ -70,7 +72,18 @@
+   Entry(const BlockNode& block_node,
+         const BreakToken* token,
+         std::optional<wtf_size_t> index = std::nullopt)
+-      : block_node(block_node), token(token), index(index) {}
++      : block_node(block_node), token(token), index(index) {
++    // Layout of a preceding sibling may have triggered removal of a later
++    // sibling (e.g. via container query evaluations), or stale cached fragments
++    // may hold a break token for a removed box. As long as we just walk live
++    // node siblings, we're fine, so keep this a DCHECK on the non-fragmented
++    // hot path and only release-CHECK when resuming from a break token.
++    if (token) {
++      CHECK(block_node.GetLayoutBox()->Parent());
++    } else if (block_node) {
++      DCHECK(block_node.GetLayoutBox()->Parent());
++    }
++  }
+   explicit Entry(const InlineBreakToken* token, bool is_unstarted_ifc = false)
+       : token(token), is_unstarted_ifc(is_unstarted_ifc) {}
+ 
+diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
+index c0d3b4d..6e4595d56 100644
+--- a/third_party/blink/renderer/core/layout/block_node.cc
++++ b/third_party/blink/renderer/core/layout/block_node.cc
+@@ -483,7 +483,8 @@
+        cache_status == LayoutCacheStatus::kNeedsSimplifiedLayout) &&
+       needed_layout &&
+       constraint_space.CacheSlot() == LayoutResultCacheSlot::kLayout &&
+-      box_->HasBrokenSpine() && !ChildLayoutBlockedByDisplayLock()) {
++      box_->HasBrokenSpine() && !ChildLayoutBlockedByDisplayLock() &&
++      !DisableLayoutSideEffectsScope::IsDisabled()) {
+     // If we're not guaranteed to discard the old fragment (which we're only
+     // guaranteed to do if we have decided to perform full layout), we need to
+     // clone the result to pick the most recent fragments from the LayoutBox
+@@ -850,6 +851,7 @@
+ 
+ void BlockNode::SealScrollMarkerGroupForLayout() const {
+   DCHECK(box_->IsScrollMarkerGroup());
++  DCHECK(!DisableLayoutSideEffectsScope::IsDisabled());
+ 
+   // A scroll-marker-group is usually a box sibling of its originating scroller
+   // element (except if this is the root node, in which case it's a child of its
+@@ -866,6 +868,16 @@
+ }
+ 
+ void BlockNode::PrepareForLayout() const {
++  // TODO(layout-dev) Can UpdateMarkerTextIfNeeded call be moved
++  // somewhere else? List items need up-to-date markers before layout.
++  if (IsListItem()) {
++    To<LayoutListItem>(box_.Get())->UpdateMarkerTextIfNeeded();
++  }
++
++  if (DisableLayoutSideEffectsScope::IsDisabled()) {
++    return;
++  }
++
+   auto* block = DynamicTo<LayoutBlock>(box_.Get());
+   if (block && block->IsScrollContainer()) {
+     DCHECK(block->GetScrollableArea());
+@@ -897,11 +909,6 @@
+       PopulateScrollMarkerGroup(BlockNode(scroller_box));
+     }
+   }
+-
+-  // TODO(layoutng) Can UpdateMarkerTextIfNeeded call be moved
+-  // somewhere else? List items need up-to-date markers before layout.
+-  if (IsListItem())
+-    To<LayoutListItem>(box_.Get())->UpdateMarkerTextIfNeeded();
+ }
+ 
+ void BlockNode::FinishLayout(
+@@ -1469,6 +1476,7 @@
+ 
+ void BlockNode::PopulateScrollMarkerGroup(const BlockNode& scroller) const {
+   DCHECK(box_->IsScrollMarkerGroup());
++  DCHECK(!DisableLayoutSideEffectsScope::IsDisabled());
+   LayoutBox* scroller_box = scroller.GetLayoutBox();
+ 
+   StyleEngine::AttachScrollMarkersScope scope(GetDocument().GetStyleEngine());
+@@ -1504,6 +1512,7 @@
+ }
+ 
+ void BlockNode::HandleScrollMarkerGroup() const {
++  DCHECK(!DisableLayoutSideEffectsScope::IsDisabled());
+   BlockNode group_node = GetScrollMarkerGroup();
+   if (!group_node) {
+     return;
+diff --git a/third_party/blink/renderer/core/layout/column_layout_algorithm.cc b/third_party/blink/renderer/core/layout/column_layout_algorithm.cc
+index d5ba463..1e222a45 100644
+--- a/third_party/blink/renderer/core/layout/column_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/column_layout_algorithm.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/core/layout/column_layout_algorithm.h"
+ 
+ #include <algorithm>
++#include <optional>
+ 
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/dom/column_pseudo_element.h"
+@@ -12,6 +13,7 @@
+ #include "third_party/blink/renderer/core/layout/block_layout_algorithm_utils.h"
+ #include "third_party/blink/renderer/core/layout/column_spanner_path.h"
+ #include "third_party/blink/renderer/core/layout/constraint_space_builder.h"
++#include "third_party/blink/renderer/core/layout/disable_layout_side_effects_scope.h"
+ #include "third_party/blink/renderer/core/layout/fragmentation_utils.h"
+ #include "third_party/blink/renderer/core/layout/fragmented_oof_container.h"
+ #include "third_party/blink/renderer/core/layout/geometry/fragment_geometry.h"
+@@ -1360,8 +1362,12 @@
+   }
+ 
+   Element* element = To<Element>(Node().EnclosingDOMNode());
+-  StyleEngine::AttachScrollMarkersScope scope(
+-      Node().GetDocument().GetStyleEngine());
++  const bool should_update_column_pseudos =
++      !DisableLayoutSideEffectsScope::IsDisabled();
++  std::optional<StyleEngine::AttachScrollMarkersScope> scope;
++  if (should_update_column_pseudos) {
++    scope.emplace(Node().GetDocument().GetStyleEngine());
++  }
+ 
+   wtf_size_t num_columns = 0u;
+   if (IsBreakInside(next_column_token)) {
+@@ -1385,21 +1391,23 @@
+                                 /*margins=*/BoxStrut());
+     PropagateBaselineFromChild(column, result_with_offset.offset.block_offset);
+ 
+-    // Create a ::column pseudo-element, and, if needed, also a
+-    // ::column::scroll-marker pseudo-element child of ::column.
+     LogicalRect column_logical_rect(result_with_offset.offset, column_size);
+-    const WritingModeConverter converter(
+-        GetConstraintSpace().GetWritingDirection(),
+-        LogicalSize(ChildAvailableSize().inline_size,
+-                    remaining_content_block_size_));
+-    ColumnPseudoElement* column_pseudo =
+-        element->GetOrCreateColumnPseudoElementIfNeeded(
+-            num_columns, converter.ToPhysical(column_logical_rect));
+-    num_columns += column_pseudo != nullptr;
+-    if (column_pseudo &&
+-        column_pseudo->GetComputedStyle()->GetScrollSnapAlign() !=
+-            cc::ScrollSnapAlign()) {
+-      container_builder_.AddSnapAreaForColumn(column_pseudo);
++    if (should_update_column_pseudos) {
++      // Create a ::column pseudo-element, and, if needed, also a
++      // ::column::scroll-marker pseudo-element child of ::column.
++      const WritingModeConverter converter(
++          GetConstraintSpace().GetWritingDirection(),
++          LogicalSize(ChildAvailableSize().inline_size,
++                      remaining_content_block_size_));
++      ColumnPseudoElement* column_pseudo =
++          element->GetOrCreateColumnPseudoElementIfNeeded(
++              num_columns, converter.ToPhysical(column_logical_rect));
++      num_columns += column_pseudo != nullptr;
++      if (column_pseudo &&
++          column_pseudo->GetComputedStyle()->GetScrollSnapAlign() !=
++              cc::ScrollSnapAlign()) {
++        container_builder_.AddSnapAreaForColumn(column_pseudo);
++      }
+     }
+ 
+     if (gap_accumulator_) {
+@@ -1431,7 +1439,8 @@
+   // If there were superfluous ::column pseudo-elements from the previous pass,
+   // remove the superfluous ones. This happens when the number of columns
+   // decreases.
+-  if (!result->GetPhysicalFragment().GetBreakToken()) {
++  if (should_update_column_pseudos &&
++      !result->GetPhysicalFragment().GetBreakToken()) {
+     element->ClearColumnPseudoElements(num_columns);
+   }
+ 
+diff --git a/third_party/blink/renderer/core/layout/layout_box_hot.cc b/third_party/blink/renderer/core/layout/layout_box_hot.cc
+index dedf276..b647d12 100644
+--- a/third_party/blink/renderer/core/layout/layout_box_hot.cc
++++ b/third_party/blink/renderer/core/layout/layout_box_hot.cc
+@@ -493,7 +493,7 @@
+   // Optimization: TableConstraintSpaceData can be large, and it is shared
+   // between all the rows in a table. Make constraint space table data for
+   // reused row fragment be identical to the one used by other row fragments.
+-  if (IsTableRow()) {
++  if (IsTableRow() && !DisableLayoutSideEffectsScope::IsDisabled()) {
+     const_cast<ConstraintSpace&>(
+         cached_layout_result->GetConstraintSpaceForCaching())
+         .ReplaceTableRowData(*new_space.TableData(), new_space.TableRowIndex());
+diff --git a/third_party/blink/renderer/modules/storage/BUILD.gn b/third_party/blink/renderer/modules/storage/BUILD.gn
+index def668aa1..c249901 100644
+--- a/third_party/blink/renderer/modules/storage/BUILD.gn
++++ b/third_party/blink/renderer/modules/storage/BUILD.gn
+@@ -31,6 +31,7 @@
+   testonly = true
+   sources = [
+     "cached_storage_area_test.cc",
++    "dom_window_storage_test.cc",
+     "storage_area_map_test.cc",
+     "storage_controller_test.cc",
+     "storage_namespace_test.cc",
+diff --git a/third_party/blink/renderer/modules/storage/dom_window_storage.cc b/third_party/blink/renderer/modules/storage/dom_window_storage.cc
+index 23e1819..199711c 100644
+--- a/third_party/blink/renderer/modules/storage/dom_window_storage.cc
++++ b/third_party/blink/renderer/modules/storage/dom_window_storage.cc
+@@ -16,11 +16,20 @@
+ #include "third_party/blink/renderer/modules/storage/storage_area.h"
+ #include "third_party/blink/renderer/modules/storage/storage_controller.h"
+ #include "third_party/blink/renderer/modules/storage/storage_namespace.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
++#include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ 
+ namespace blink {
+ 
++namespace {
++
++constexpr char kStorageDisabledInWorldMessage[] =
++    "Storage is disabled in this isolated world.";
++
++}  // namespace
++
+ DOMWindowStorage::DOMWindowStorage(LocalDOMWindow& window)
+     : Supplement<LocalDOMWindow>(window) {}
+ 
+@@ -45,14 +54,24 @@
+ }
+ 
+ // static
+-StorageArea* DOMWindowStorage::sessionStorage(LocalDOMWindow& window,
++StorageArea* DOMWindowStorage::sessionStorage(ScriptState* script_state,
++                                              LocalDOMWindow& window,
+                                               ExceptionState& exception_state) {
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kStorageDisabledInWorldMessage);
++    return nullptr;
++  }
+   return From(window).sessionStorage(exception_state);
+ }
+ 
+ // static
+-StorageArea* DOMWindowStorage::localStorage(LocalDOMWindow& window,
++StorageArea* DOMWindowStorage::localStorage(ScriptState* script_state,
++                                            LocalDOMWindow& window,
+                                             ExceptionState& exception_state) {
++  if (script_state->World().IsRestrictedIsolatedWorld()) {
++    exception_state.ThrowSecurityError(kStorageDisabledInWorldMessage);
++    return nullptr;
++  }
+   return From(window).localStorage(exception_state);
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/storage/dom_window_storage.h b/third_party/blink/renderer/modules/storage/dom_window_storage.h
+index 68f930b..dcbed45e 100644
+--- a/third_party/blink/renderer/modules/storage/dom_window_storage.h
++++ b/third_party/blink/renderer/modules/storage/dom_window_storage.h
+@@ -14,6 +14,7 @@
+ 
+ class ExceptionState;
+ class LocalDOMWindow;
++class ScriptState;
+ class StorageArea;
+ 
+ class DOMWindowStorage final : public GarbageCollected<DOMWindowStorage>,
+@@ -22,8 +23,12 @@
+   static const char kSupplementName[];
+ 
+   static DOMWindowStorage& From(LocalDOMWindow&);
+-  static StorageArea* sessionStorage(LocalDOMWindow&, ExceptionState&);
+-  static StorageArea* localStorage(LocalDOMWindow&, ExceptionState&);
++  static StorageArea* sessionStorage(ScriptState*,
++                                     LocalDOMWindow&,
++                                     ExceptionState&);
++  static StorageArea* localStorage(ScriptState*,
++                                   LocalDOMWindow&,
++                                   ExceptionState&);
+ 
+   explicit DOMWindowStorage(LocalDOMWindow&);
+ 
+diff --git a/third_party/blink/renderer/modules/storage/storage_event.cc b/third_party/blink/renderer/modules/storage/storage_event.cc
+index ce5062c5..4eb1f8e 100644
+--- a/third_party/blink/renderer/modules/storage/storage_event.cc
++++ b/third_party/blink/renderer/modules/storage/storage_event.cc
+@@ -28,6 +28,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_storage_event_init.h"
+ #include "third_party/blink/renderer/modules/event_modules.h"
+ #include "third_party/blink/renderer/modules/storage/storage_area.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ 
+ namespace blink {
+ 
+@@ -106,6 +107,12 @@
+   return event_interface_names::kStorageEvent;
+ }
+ 
++bool StorageEvent::CanBeDispatchedInWorld(const DOMWrapperWorld& world) const {
++  // Restricted isolated worlds never see StorageEvents, preventing both payload
++  // reads and obtaining a `Storage` object via `storageArea`.
++  return !world.IsRestrictedIsolatedWorld();
++}
++
+ void StorageEvent::Trace(Visitor* visitor) const {
+   visitor->Trace(storage_area_);
+   Event::Trace(visitor);
+diff --git a/third_party/blink/renderer/modules/storage/storage_event.h b/third_party/blink/renderer/modules/storage/storage_event.h
+index d5dea5b5..1c99c3b1 100644
+--- a/third_party/blink/renderer/modules/storage/storage_event.h
++++ b/third_party/blink/renderer/modules/storage/storage_event.h
+@@ -32,6 +32,7 @@
+ 
+ namespace blink {
+ 
++class DOMWrapperWorld;
+ class StorageArea;
+ class StorageEventInit;
+ 
+@@ -80,6 +81,7 @@
+   //     in DOMString urlArg, StorageArea storageAreaArg);
+ 
+   const AtomicString& InterfaceName() const override;
++  bool CanBeDispatchedInWorld(const DOMWrapperWorld&) const override;
+ 
+   void Trace(Visitor*) const override;
+ 
+diff --git a/third_party/blink/renderer/modules/storage/window_local_storage.idl b/third_party/blink/renderer/modules/storage/window_local_storage.idl
+index 3fd590d..5c10c17a 100644
+--- a/third_party/blink/renderer/modules/storage/window_local_storage.idl
++++ b/third_party/blink/renderer/modules/storage/window_local_storage.idl
+@@ -6,6 +6,6 @@
+ [
+     ImplementedAs=DOMWindowStorage
+ ] interface mixin WindowLocalStorage {
+-  [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage localStorage;
++  [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage localStorage;
+ };
+ Window includes WindowLocalStorage;
+diff --git a/third_party/blink/renderer/modules/storage/window_session_storage.idl b/third_party/blink/renderer/modules/storage/window_session_storage.idl
+index 54e5c98..27bc856a9 100644
+--- a/third_party/blink/renderer/modules/storage/window_session_storage.idl
++++ b/third_party/blink/renderer/modules/storage/window_session_storage.idl
+@@ -6,6 +6,6 @@
+ [
+     ImplementedAs=DOMWindowStorage
+ ] interface mixin WindowSessionStorage {
+-  [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage sessionStorage;
++  [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage sessionStorage;
+ };
+ Window includes WindowSessionStorage;
