@@ -1,10 +1,10 @@
 Chromium 160.0.8195.43 + the later changes of its release branch, up to
-b277e393f191984d41219df865ca84fe63ed88cd (refs/branch-heads/8195@{#1742}), for the
+5e260f5509f05150a902a071e3f38d8fabd4a74b (refs/branch-heads/8195@{#1744}), for the
 160.0.8195.43 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.43.patch). The newest change it carries is
-8195@{#1742}.
+8195@{#1744}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..b277e393f191 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..5e260f5509f0 and the
 dependencies whose DEPS revision changed: ANGLE 05f69c23a93d..69076251d8de (under
 third_party/angle/), Dawn 1b57879c0ea1..483bcc46f074 (under third_party/dawn/),
 third_party/devtools-frontend/src 270fa6a37f4e..bdaddeea1247 (under third_party/devtools-
@@ -59,6 +59,8 @@ Commits contributing to it (oldest first):
   38af51c6eb66 Roll commits from side projects in M160 (Skia 86f7e513a939..db632cd64365, 8195@{#1739})
   aae1b7a365e2 [M160] [animation-trigger] Preserve pending compositor cancel on trigger sync (8195@{#1740})
   b277e393f191 [M160] [gpu] Always request ANGLETextureSharing for WebGPU on Dawn's GL backend (8195@{#1742})
+  1a07a4ceab34 [M160] [FileChooser] Disable kFileChooserMinWindowSize by default (8195@{#1743})
+  5e260f5509f0 [M160] [DOM] Notify all frames sharing an origin on document.domain change (8195@{#1744})
 Dependency commits of those rolls that touch kept files:
   22a0e8ebc559 [M160] Metal: Obscure dynamic indices with opaque uniform XOR (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/ir/src/output/msl.rs, src/compiler/translator/ir/src/output/spirv.rs, src/compiler/translator/ir/src/output/wgsl.rs, src/compiler/translator/ir/src/transform/add_driver_uniforms.rs, src/compiler/translator/msl/DriverUniformMetal.cpp, src/compiler/translator/msl/DriverUniformMetal.h, src/compiler/translator/msl/TranslatorMSL.cpp, src/libANGLE/renderer/metal/ContextMtl.h, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   bb12ba2598c3 [M160] Metal: Use extract_bits to obscure indirect indices on AMD (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/msl/EmitMetal.cpp, src/compiler/translator/msl/ProgramPrelude.cpp, src/compiler/translator/msl/ProgramPrelude.h, src/compiler/translator/msl/TranslatorMSL.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
@@ -76,7 +78,7 @@ Dependency commits of those rolls that touch kept files:
   0270a46d728e Version 16.0.141.27 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.43 tree; every patched file is byte-identical to its
-version at b277e393f191 (or ANGLE's 69076251d8de) (or Dawn's 483bcc46f074) (or
+version at 5e260f5509f0 (or ANGLE's 69076251d8de) (or Dawn's 483bcc46f074) (or
 third_party/devtools-frontend/src's bdaddeea1247) (or Skia's db632cd64365) (or V8's
 0270a46d728e).
 
@@ -1855,6 +1857,19 @@ index 8be842d..17b621cc 100644
    virtual void CancelDialogs(WebContents* web_contents,
                               bool reset_state) = 0;
  
+diff --git a/content/public/common/content_features.cc b/content/public/common/content_features.cc
+index fbba8921..33066a9 100644
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -508,7 +508,7 @@
+ 
+ // Enforces a minimum top-level window size for file chooser dialogs to mitigate
+ // UI occlusion spoofing (see crbug.com/479258455).
+-BASE_FEATURE(kFileChooserMinWindowSize, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kFileChooserMinWindowSize, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // This is a kill switch for focusing the RenderWidgetHostViewAndroid on
+ // ActionDown on every touch sequence if not focused already, please see
 diff --git a/gpu/BUILD.gn b/gpu/BUILD.gn
 index d3e3504..52b52b10 100644
 --- a/gpu/BUILD.gn
@@ -2813,10 +2828,171 @@ index b16d566..8ebe5c9 100644
        Element*,
        HeapHashSet<Member<DisplayLockContext>>* contexts_with_top_layer =
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
-index 39028f34..674f578 100644
+index 39028f34..007b5ad 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
-@@ -8912,6 +8912,15 @@
+@@ -7130,6 +7130,24 @@
+              : String();
+ }
+ 
++namespace {
++struct FrameOriginState {
++  DISALLOW_NEW();
++
++  void Trace(Visitor* visitor) const { visitor->Trace(frame); }
++
++  Member<LocalFrame> frame;
++  bool was_cross_origin_to_main;
++  bool was_cross_origin_to_parent;
++};
++}  // namespace
++
++}  // namespace blink
++
++WTF_ALLOW_CLEAR_UNUSED_SLOTS_WITH_MEM_FUNCTIONS(blink::FrameOriginState)
++
++namespace blink {
++
+ void Document::setDomain(const String& raw_domain,
+                          ExceptionState& exception_state) {
+   UseCounter::Count(*this, WebFeature::kDocumentSetDomain);
+@@ -7222,59 +7240,91 @@
+                       dom_window_->GetSecurityOrigin()->Port() == 0
+                           ? WebFeature::kDocumentDomainSetWithDefaultPort
+                           : WebFeature::kDocumentDomainSetWithNonDefaultPort);
+-    bool was_cross_origin_to_nearest_main_frame =
+-        GetFrame()->IsCrossOriginToNearestMainFrame();
+-    bool was_cross_origin_to_parent_frame =
+-        GetFrame()->IsCrossOriginToParentOrOuterDocument();
+     SecurityOrigin* security_origin = dom_window_->GetMutableSecurityOrigin();
++
++    // Changing document.domain mutates a SecurityOrigin that may be shared with
++    // other frames (e.g., about:blank or document.open-aliased documents)
++    // within the current page or related pages. Snapshot pre-mutation
++    // cross-origin status for frames whose own, parent's, or nearest main
++    // frame's SecurityOrigin matches `security_origin`, so only frames whose
++    // status changed are invalidated.
++    auto get_security_origin = [](const Frame* frame) -> const SecurityOrigin* {
++      const SecurityContext* security_context =
++          frame ? frame->GetSecurityContext() : nullptr;
++      return security_context ? security_context->GetSecurityOrigin() : nullptr;
++    };
++    HeapVector<FrameOriginState, 16> frames;
++    auto collect_page_frames = [&](Page* page) {
++      if (!page) {
++        return;
++      }
++      const SecurityOrigin* main_origin =
++          get_security_origin(page->MainFrame());
++      if (!main_origin) {
++        return;
++      }
++      for (Frame* frame = page->MainFrame(); frame;
++           frame = frame->Tree().TraverseNext()) {
++        auto* local_frame = DynamicTo<LocalFrame>(frame);
++        if (!local_frame || !local_frame->DomWindow()) {
++          continue;
++        }
++        const SecurityOrigin* own_origin = get_security_origin(local_frame);
++        const Frame* parent = local_frame->Tree().Parent();
++        const SecurityOrigin* parent_origin = get_security_origin(parent);
++        if (!own_origin || (parent && !parent_origin)) {
++          continue;
++        }
++        if (own_origin != security_origin && main_origin != security_origin &&
++            parent_origin != security_origin) {
++          continue;
++        }
++        frames.push_back(FrameOriginState{
++            local_frame,
++            local_frame->IsCrossOriginToNearestMainFrame(),
++            local_frame->IsCrossOriginToParentOrOuterDocument(),
++        });
++      }
++    };
++    if (Page* current_page = GetFrame()->GetPage()) {
++      collect_page_frames(current_page);
++      for (Page* related_page : current_page->RelatedPages()) {
++        collect_page_frames(related_page);
++      }
++    }
++
+     security_origin->SetDomainFromDOM(new_domain);
+     if (security_origin->aliased_by_document_open()) {
+       UseCounter::Count(*this,
+                         WebFeature::kDocumentOpenAliasedOriginDocumentDomain);
+     }
+ 
+-    bool is_cross_origin_to_nearest_main_frame =
+-        GetFrame()->IsCrossOriginToNearestMainFrame();
+-    if (FrameScheduler* frame_scheduler = GetFrame()->GetFrameScheduler()) {
+-      frame_scheduler->SetCrossOriginToNearestMainFrame(
+-          is_cross_origin_to_nearest_main_frame);
+-    }
+-    if (View() && (was_cross_origin_to_nearest_main_frame !=
+-                   is_cross_origin_to_nearest_main_frame)) {
+-      View()->CrossOriginToNearestMainFrameChanged();
+-    }
+-    if (GetFrame()->IsMainFrame()) {
+-      // Notify descendants if their cross-origin-to-main-frame status changed.
+-      // TODO(pdr): This will notify even if
+-      // |Frame::IsCrossOriginToNearestMainFrame| is the same. Track whether
+-      // each child was cross-origin to main before and after changing the
+-      // domain, and only notify the changed ones.
+-      for (Frame* child = GetFrame()->Tree().FirstChild(); child;
+-           child = child->Tree().TraverseNext(GetFrame())) {
+-        auto* child_local_frame = DynamicTo<LocalFrame>(child);
+-        if (child_local_frame && child_local_frame->View())
+-          child_local_frame->View()->CrossOriginToNearestMainFrameChanged();
++    // None of the notifications or security origin updates below can run script
++    // or detach frames, and `Member<LocalFrame>` keeps the snapshotted frames
++    // alive across the loop.
++    for (const auto& [frame, was_cross_origin_to_main,
++                      was_cross_origin_to_parent] : frames) {
++      bool is_cross_origin_to_main = frame->IsCrossOriginToNearestMainFrame();
++      if (was_cross_origin_to_main != is_cross_origin_to_main) {
++        if (FrameScheduler* frame_scheduler = frame->GetFrameScheduler()) {
++          frame_scheduler->SetCrossOriginToNearestMainFrame(
++              is_cross_origin_to_main);
++        }
++        if (LocalFrameView* view = frame->View()) {
++          view->CrossOriginToNearestMainFrameChanged();
++        }
++      }
++      if (LocalFrameView* view = frame->View();
++          view && was_cross_origin_to_parent !=
++                      frame->IsCrossOriginToParentOrOuterDocument()) {
++        view->CrossOriginToParentFrameChanged();
++      }
++      if (frame->DomWindow() &&
++          frame->DomWindow()->GetSecurityOrigin() == security_origin) {
++        frame->DomWindow()->GetScriptController().UpdateSecurityOrigin(
++            security_origin);
+       }
+     }
+-
+-    if (View() && was_cross_origin_to_parent_frame !=
+-                      GetFrame()->IsCrossOriginToParentOrOuterDocument()) {
+-      View()->CrossOriginToParentFrameChanged();
+-    }
+-    // Notify all child frames if their cross-origin-to-parent status changed.
+-    // TODO(pdr): This will notify even if
+-    // |Frame::IsCrossOriginToParentOrOuterDocument| is the same. Track whether
+-    // each child was cross-origin-to-parent before and after changing the
+-    // domain, and only notify the changed ones.
+-    for (Frame* child = GetFrame()->Tree().FirstChild(); child;
+-         child = child->Tree().NextSibling()) {
+-      auto* child_local_frame = DynamicTo<LocalFrame>(child);
+-      if (child_local_frame && child_local_frame->View())
+-        child_local_frame->View()->CrossOriginToParentFrameChanged();
+-    }
+-
+-    dom_window_->GetScriptController().UpdateSecurityOrigin(
+-        dom_window_->GetSecurityOrigin());
+   }
+ }
+ 
+@@ -8912,6 +8962,15 @@
    if (!element->IsInTopLayer()) {
      return;
    }
@@ -2832,7 +3008,7 @@ index 39028f34..674f578 100644
    wtf_size_t position = top_layer_elements_.Find(element);
    DCHECK_NE(position, kNotFound);
    top_layer_elements_.EraseAt(position);
-@@ -8930,16 +8939,6 @@
+@@ -8930,16 +8989,6 @@
    }
  
    probe::TopLayerElementsChanged(this);
