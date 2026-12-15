@@ -1,0 +1,500 @@
+Chromium 160.0.8195.47 + the later changes of its release branch, up to
+05979fe3d24fea4f222bae1c89b835b3f8bffc3b (refs/branch-heads/8195@{#1762}), for the
+160.0.8195.47 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.11-to-160.0.8195.47.patch). The newest change it carries is
+8195@{#1762}.
+
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.47..05979fe3d24f (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.47
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 160.0.8195.47 tag are not tags yet),
+the DEPS files and the stamp files stay at 160.0.8195.47.
+
+Commits contributing to it (oldest first):
+  b13ac87462f6 [M160] [ContextualTasks] Fix teardown crash on submit (8195@{#1760})
+  05979fe3d24f [M160] Retarget Event.target while default event handlers run (8195@{#1762})
+
+Checked: applies to the 160.0.8195.47 tree; every patched file is byte-identical to its
+version at 05979fe3d24f.
+
+Apply with git apply.
+
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+index c259856..9338b68 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+@@ -1171,6 +1171,9 @@
+     contextual_search::ContextUploadStatus context_upload_status,
+     const std::optional<contextual_search::ContextUploadErrorType>&
+         error_type) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   if (contextual_search::IsTerminalContextStatus(context_upload_status)) {
+     pending_context_uploads_.erase(context_token);
+     if (context_upload_status ==
+@@ -1204,6 +1207,9 @@
+ void ContextualTasksWebContentsUserData::OnTaskUpdated(
+     const ContextualTask& task,
+     ContextualTasksService::TriggerSource source) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   auto* page_state =
+       PageSearchState::GetForPage(GetWebContents().GetPrimaryPage());
+   if (!page_state || !page_state->synced_thread_title.has_value()) {
+@@ -1246,6 +1252,9 @@
+ void ContextualTasksWebContentsUserData::OnTaskDisassociatedFromTab(
+     const base::Uuid& task_id,
+     SessionID tab_id) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   if (GetEffectiveTaskId() != task_id) {
+     return;
+   }
+@@ -1297,8 +1306,30 @@
+   }
+ }
+ 
++void ContextualTasksWebContentsUserData::WebContentsDestroyed() {
++  // Invalidate WeakPtrs and abandon any pending submit before
++  // `SupportsUserData::~SupportsUserData()` destroys sibling user data in
++  // arbitrary order.
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  pending_submit_.reset();
++  query_contextualizer_.reset();
++  if (auto* session_handle = GetExistingContextualSessionHandle()) {
++    session_handle->CancelAllPendingTabContextCaptures();
++  }
++  ObserveContextController(nullptr);
++  contextual_tasks_service_observation_.Reset();
++  session_changed_subscription_ = {};
++  tab_context_subscription_ = {};
++  subscribed_session_handle_ = nullptr;
++  input_state_subscription_ = {};
++  subscribed_model_ = nullptr;
++}
++
+ void ContextualTasksWebContentsUserData::HandleOnSubmitQueryRequest(
+     std::string_view query_text) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   auto& page_state = GetPrimaryPageSearchState();
+   page_state.is_zero_state = false;
+   page_state.has_known_page_state = true;
+@@ -1447,6 +1478,10 @@
+   return tabs;
+ }
+ 
++bool ContextualTasksWebContentsUserData::IsWebContentsBeingDestroyed() const {
++  return !web_contents() || web_contents()->IsBeingDestroyed();
++}
++
+ void ContextualTasksWebContentsUserData::OnSubmitQueryContextualized() {
+   if (!pending_submit_.has_value()) {
+     return;
+@@ -1456,6 +1491,10 @@
+ }
+ 
+ void ContextualTasksWebContentsUserData::MaybeFinishPendingSubmit() {
++  if (IsWebContentsBeingDestroyed()) {
++    pending_submit_.reset();
++    return;
++  }
+   if (!pending_submit_.has_value() || !pending_submit_->contextualized) {
+     return;
+   }
+@@ -1521,7 +1560,8 @@
+ }
+ 
+ void ContextualTasksWebContentsUserData::OnPageContextIneligible() {
+-  if (!pending_submit_.has_value() || !GetIsProtectedPageErrorEnabled()) {
++  if (IsWebContentsBeingDestroyed() || !pending_submit_.has_value() ||
++      !GetIsProtectedPageErrorEnabled()) {
+     return;
+   }
+   auto* browser = GetBrowserWindowInterface();
+@@ -2013,7 +2053,7 @@
+ 
+ void ContextualTasksWebContentsUserData::OnInputStateChanged(
+     const omnibox::InputState& state) {
+-  if (!subscribed_model_) {
++  if (!subscribed_model_ || IsWebContentsBeingDestroyed()) {
+     return;
+   }
+ 
+@@ -2059,6 +2099,10 @@
+ 
+ void ContextualTasksWebContentsUserData::OnSessionChanged(
+     contextual_search::ContextualSearchSessionHandle* session_handle) {
++  if (IsWebContentsBeingDestroyed()) {
++    MaybeRefreshTabContextSubscription(nullptr);
++    return;
++  }
+   if (MaybeRefreshTabContextSubscription(session_handle)) {
+     UpdateContextLibraryInputState();
+   }
+@@ -2092,7 +2136,7 @@
+   // Defer intermediate updates while adding an implicit tab (before
+   // `implicit_tab_` records its token) or performing multi-step session clears
+   // ahead of `ClearFiles()`.
+-  if (defer_tab_context_updates_) {
++  if (defer_tab_context_updates_ || IsWebContentsBeingDestroyed()) {
+     return;
+   }
+   UpdateContextLibraryInputState();
+@@ -2277,6 +2321,9 @@
+ 
+ contextual_search::ContextualSearchSessionHandle*
+ ContextualTasksWebContentsUserData::GetOrCreateContextualSessionHandle() {
++  if (IsWebContentsBeingDestroyed()) {
++    return nullptr;
++  }
+   content::WebContents* web_contents = &GetWebContents();
+   auto* helper = ContextualSearchWebContentsHelper::GetOrCreateForWebContents(
+       web_contents);
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+index b4aa0c0d..43b629d 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+@@ -262,6 +262,7 @@
+   void RenderFrameHostChanged(content::RenderFrameHost* old_host,
+                               content::RenderFrameHost* new_host) override;
+   void RenderFrameDeleted(content::RenderFrameHost* render_frame_host) override;
++  void WebContentsDestroyed() override;
+ 
+   void HandleOnSubmitQueryRequest(std::string_view query_text = {});
+   void HandleOpenLinkInSidePanelMode(std::string_view url);
+@@ -455,6 +456,10 @@
+   // Returns the delayed tabs in `session_handle` to upload on submit.
+   std::vector<int32_t> GetPendingDelayedTabs(
+       contextual_search::ContextualSearchSessionHandle& session_handle);
++  // Returns true once the `WebContents` begins teardown (`IsBeingDestroyed()`)
++  // or after `WebContentsObserver::ResetWebContents()` clears `web_contents()`
++  // ahead of `SupportsUserData::~SupportsUserData()`.
++  bool IsWebContentsBeingDestroyed() const;
+   // Marks `pending_submit_` as contextualized once `query_contextualizer_`
+   // finishes and attempts to complete the submission.
+   void OnSubmitQueryContextualized();
+diff --git a/third_party/blink/renderer/core/dom/build.gni b/third_party/blink/renderer/core/dom/build.gni
+index ad7eae40c..695dce1c 100644
+--- a/third_party/blink/renderer/core/dom/build.gni
++++ b/third_party/blink/renderer/core/dom/build.gni
+@@ -329,6 +329,7 @@
+   "dom_node_ids_test.cc",
+   "element_data_cache_test.cc",
+   "element_test.cc",
++  "events/event_dispatcher_test.cc",
+   "events/event_path_test.cc",
+   "events/event_target_test.cc",
+   "events/listener_leak_test.cc",
+diff --git a/third_party/blink/renderer/core/dom/events/event.cc b/third_party/blink/renderer/core/dom/events/event.cc
+index fbbe9cd1..4dce4ce 100644
+--- a/third_party/blink/renderer/core/dom/events/event.cc
++++ b/third_party/blink/renderer/core/dom/events/event.cc
+@@ -109,7 +109,8 @@
+       legacy_did_listeners_throw_flag_(false),
+       fire_only_capture_listeners_at_target_(false),
+       fire_only_non_capture_listeners_at_target_(false),
+-      copy_event_path_from_underlying_event_(false) {}
++      copy_event_path_from_underlying_event_(false),
++      is_in_dispatch_post_process_(false) {}
+ 
+ Event::Event(const AtomicString& event_type,
+              const EventInit* initializer,
+@@ -270,7 +271,9 @@
+     prevent_default_called_on_uncancelable_event_ = true;
+ }
+ 
+-EventTarget* Event::target() const {
++namespace {
++
++EventTarget* ResolvePseudoElementTarget(EventTarget* target) {
+   // Pseudo-elements must never be exposed to script, but `target_` can be one
+   // while script can observe this event. For example, while default event
+   // handlers run, `target_` is a pseudo-element with activation behavior (see
+@@ -279,7 +282,7 @@
+   // Also, the targets of coalesced and predicted pointer events are set to the
+   // raw dispatch node. Expose the originating element instead, or null if the
+   // pseudo-element is no longer connected (e.g. it has been disposed).
+-  Node* node = target_ ? target_->ToNode() : nullptr;
++  Node* node = target ? target->ToNode() : nullptr;
+   if (auto* pseudo_element = DynamicTo<PseudoElement>(node)) {
+     if (!pseudo_element->isConnected()) {
+       return nullptr;
+@@ -290,7 +293,39 @@
+     return originating_element;
+   }
+   DCHECK(!node || !node->IsPseudoElement());
+-  return target_.Get();
++  return target;
++}
++
++}  // namespace
++
++EventTarget* Event::target() const {
++  return ResolvePseudoElementTarget(target_.Get());
++}
++
++EventTarget* Event::targetForBindings() const {
++  // While default event handlers and activation behavior run, `target_` is the
++  // raw dispatch node so that they can recognize it, and it is only retargeted
++  // at the end of EventDispatcher::DispatchEventPostProcess(). Script can run
++  // in between (e.g. a DOMActivate listener reading the target of a click
++  // event it kept), so expose what that final step will set (the target
++  // retargeted against the top of the event path, or null if that is in a
++  // shadow tree), to never expose nodes in shadow trees, including user-agent
++  // ones. A non-Node target means script dispatched this event to one from
++  // there, and its listeners see it unchanged.
++  if (is_in_dispatch_post_process_ && target_ && target_->ToNode()) {
++    CHECK(RuntimeEnabledFeatures::
++              RetargetEventTargetInDefaultEventHandlersEnabled());
++    CHECK(HasEventPath());
++    // The window event context can be missing only if a nested dispatch of
++    // this event from there returned early before EnsureWindowEventContext()
++    // (e.g. with an empty event path or an empty PointerEvent type).
++    if (!event_path_->HasWindowEventContext()) {
++      return nullptr;
++    }
++    return ResolvePseudoElementTarget(
++        event_path_->GetWindowEventContext().Target());
++  }
++  return target();
+ }
+ 
+ void Event::SetTarget(EventTarget* target) {
+diff --git a/third_party/blink/renderer/core/dom/events/event.h b/third_party/blink/renderer/core/dom/events/event.h
+index ce07e854..222f1f2 100644
+--- a/third_party/blink/renderer/core/dom/events/event.h
++++ b/third_party/blink/renderer/core/dom/events/event.h
+@@ -139,8 +139,16 @@
+   const AtomicString& type() const { return type_; }
+   void SetType(const AtomicString& type) { type_ = type; }
+ 
+-  // Web exposed target of the event. Can't be a pseudo-element.
++  // Target of the event. Never returns a PseudoElement (maps a connected
++  // PseudoElement to its ultimate originating element, or returns null if
++  // disconnected). While default event handlers run, this is the raw dispatch
++  // node, which internal handlers rely on; script must use targetForBindings().
+   EventTarget* target() const;
++
++  // Web-exposed target, for bindings (e.g. `target`, `srcElement`). Same as
++  // target(), except while EventDispatcher::DispatchEventPostProcess() runs;
++  // see the definition.
++  EventTarget* targetForBindings() const;
+   void SetTarget(EventTarget*);
+ 
+ 
+@@ -158,6 +166,11 @@
+   void SetCurrentTarget(EventTarget* current_target) {
+     current_target_ = current_target;
+   }
++  bool IsInDispatchPostProcess() const { return is_in_dispatch_post_process_; }
++  void SetIsInDispatchPostProcess(bool value) {
++    is_in_dispatch_post_process_ = value;
++  }
++
+   void SetInvocationTargetInShadowTree(bool is_in_shadow_tree) {
+     invocation_target_in_shadow_tree_ = is_in_shadow_tree;
+   }
+@@ -220,7 +233,7 @@
+ 
+   // IE Extensions
+   EventTarget* srcElement() const {
+-    return target();
++    return targetForBindings();
+   }  // MSIE extension - "the object that fired the event"
+ 
+   bool legacyReturnValue(ScriptState*) const;
+@@ -416,6 +429,11 @@
+   bool copy_event_path_from_underlying_event_ : 1;
+ 
+   bool invocation_target_in_shadow_tree_ : 1;
++
++  // True while EventDispatcher::DispatchEventPostProcess() runs, during which
++  // default event handlers and activation behavior run with `target_` not yet
++  // retargeted.
++  bool is_in_dispatch_post_process_ : 1;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/dom/events/event.idl b/third_party/blink/renderer/core/dom/events/event.idl
+index 11e459da..4d9153f 100644
+--- a/third_party/blink/renderer/core/dom/events/event.idl
++++ b/third_party/blink/renderer/core/dom/events/event.idl
+@@ -25,7 +25,7 @@
+ ] interface Event {
+     constructor(DOMString type, optional EventInit eventInitDict = {});
+     readonly attribute DOMString type;
+-    readonly attribute EventTarget? target;
++    [ImplementedAs=targetForBindings] readonly attribute EventTarget? target;
+     readonly attribute EventTarget? currentTarget;
+     [MeasureAs=EventComposedPath, CallWith=ScriptState] sequence<EventTarget> composedPath();
+ 
+diff --git a/third_party/blink/renderer/core/dom/events/event_dispatcher.cc b/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
+index 70565a4..95a2fed 100644
+--- a/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
++++ b/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
+@@ -75,6 +75,7 @@
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/keyboard_codes.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf.h"
+ #include "ui/events/keycodes/dom/keycode_converter.h"
+ namespace blink {
+@@ -114,6 +115,28 @@
+   return nullptr;
+ }
+ 
++// Sets Event::IsInDispatchPostProcess() for the lifetime of the scope, and
++// restores the previous value when it ends.
++class ScopedInDispatchPostProcess {
++  STACK_ALLOCATED();
++
++ public:
++  ScopedInDispatchPostProcess(Event& event, bool value)
++      : event_(event), previous_value_(event.IsInDispatchPostProcess()) {
++    event_.SetIsInDispatchPostProcess(value);
++  }
++  ScopedInDispatchPostProcess(const ScopedInDispatchPostProcess&) = delete;
++  ScopedInDispatchPostProcess& operator=(const ScopedInDispatchPostProcess&) =
++      delete;
++  ~ScopedInDispatchPostProcess() {
++    event_.SetIsInDispatchPostProcess(previous_value_);
++  }
++
++ private:
++  Event& event_;
++  const bool previous_value_;
++};
++
+ }  // namespace
+ 
+ DispatchEventResult EventDispatcher::DispatchEvent(Node& node, Event& event) {
+@@ -284,6 +307,11 @@
+   DCHECK(!EventDispatchForbiddenScope::IsEventDispatchForbidden());
+ #endif
+   DCHECK(event_->RawTarget());
++  // Script can re-dispatch `event_` from a default event handler of an outer
++  // dispatch of it (see DispatchEventPostProcess()), so this dispatch's
++  // listeners run with the state cleared, and the outer state is restored once
++  // this dispatch is done.
++  ScopedInDispatchPostProcess not_in_dispatch_post_process(*event_, false);
+   DEVTOOLS_TIMELINE_TRACE_EVENT("EventDispatch",
+                                 inspector_event_dispatch_event::Data, *event_,
+                                 document.GetAgent().isolate());
+@@ -407,6 +435,13 @@
+     Node* activation_target,
+     EventDispatchHandlingState* pre_dispatch_event_handler_result) {
+   event_->SetTarget(&EventPath::EventTargetRespectingTargetRules(*node_));
++  // Until `target_` is retargeted below, have Event::targetForBindings()
++  // return the value it will be set to, as script can run in between. After
++  // that, no script runs and targetForBindings() returns `target_` unchanged.
++  CHECK(!event_->IsInDispatchPostProcess());
++  ScopedInDispatchPostProcess in_dispatch_post_process(
++      *event_, RuntimeEnabledFeatures::
++                   RetargetEventTargetInDefaultEventHandlersEnabled());
+   // This is a continuation of
+   // https://dom.spec.whatwg.org/#concept-event-dispatch.
+ 
+@@ -593,12 +628,20 @@
+   }
+   // 16. If target's root is a shadow root, then set event's target attribute
+   // and event's relatedTarget to null.
+-  event_->SetTarget(event_->GetEventPath().GetWindowEventContext().Target());
++  // The window event context can be missing if a nested dispatch of `event_`
++  // from a default event handler returned early before
++  // EnsureWindowEventContext().
++  WindowEventContext* window_event_context =
++      event_->GetEventPath().HasWindowEventContext()
++          ? &event_->GetEventPath().GetWindowEventContext()
++          : nullptr;
++  event_->SetTarget(window_event_context ? window_event_context->Target()
++                                         : nullptr);
+   if (event_->IsTouchEvent() &&
+       RuntimeEnabledFeatures::RetargetTouchEventListsEnabled()) {
+-    if (TouchEventContext* touch_event_context = event_->GetEventPath()
+-                                                     .GetWindowEventContext()
+-                                                     .GetTouchEventContext()) {
++    if (TouchEventContext* touch_event_context =
++            window_event_context ? window_event_context->GetTouchEventContext()
++                                 : nullptr) {
+       touch_event_context->HandleLocalEvents(*event_);
+     } else if (!event_->RawTarget() && event_->isTrusted()) {
+       auto* touch_event = To<TouchEvent>(event_);
+@@ -610,9 +653,9 @@
+              RuntimeEnabledFeatures::
+                  RetargetEventsInPointerEventListsEnabled()) {
+     if (PointerEventContext* pointer_event_context =
+-            event_->GetEventPath()
+-                .GetWindowEventContext()
+-                .GetPointerEventContext()) {
++            window_event_context
++                ? window_event_context->GetPointerEventContext()
++                : nullptr) {
+       pointer_event_context->HandleLocalEvents(*event_);
+     }
+   }
+diff --git a/third_party/blink/renderer/core/dom/events/event_path.h b/third_party/blink/renderer/core/dom/events/event_path.h
+index a56021c..04329a9 100644
+--- a/third_party/blink/renderer/core/dom/events/event_path.h
++++ b/third_party/blink/renderer/core/dom/events/event_path.h
+@@ -97,6 +97,9 @@
+     return *window_event_context_;
+   }
+   void EnsureWindowEventContext();
++  bool HasWindowEventContext() const {
++    return static_cast<bool>(window_event_context_);
++  }
+ 
+   bool IsEmpty() const { return node_event_contexts_.empty(); }
+   wtf_size_t size() const { return node_event_contexts_.size(); }
+diff --git a/third_party/blink/renderer/core/events/mouse_event.cc b/third_party/blink/renderer/core/events/mouse_event.cc
+index 7f9b51bb..294d1cc 100644
+--- a/third_party/blink/renderer/core/events/mouse_event.cc
++++ b/third_party/blink/renderer/core/events/mouse_event.cc
+@@ -370,7 +370,8 @@
+       type() == event_type_names::kMouseleave)
+     return relatedTarget() ? relatedTarget()->ToNode() : nullptr;
+ 
+-  return RawTarget() ? RawTarget()->ToNode() : nullptr;
++  EventTarget* event_target = targetForBindings();
++  return event_target ? event_target->ToNode() : nullptr;
+ }
+ 
+ Node* MouseEvent::fromElement() const {
+@@ -380,7 +381,8 @@
+       type() != event_type_names::kMouseleave)
+     return relatedTarget() ? relatedTarget()->ToNode() : nullptr;
+ 
+-  return RawTarget() ? RawTarget()->ToNode() : nullptr;
++  EventTarget* event_target = targetForBindings();
++  return event_target ? event_target->ToNode() : nullptr;
+ }
+ 
+ void MouseEvent::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 20d0c93..c61a060 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5996,6 +5996,14 @@
+       status: "stable",
+     },
+     {
++      // Kill switch. If enabled, Event.target is retargeted against the
++      // document while default event handlers and activation behavior run, so
++      // that script run from there can't observe nodes in shadow trees.
++      // https://crbug.com/594581940. Added in M161, remove after M164.
++      name: "RetargetEventTargetInDefaultEventHandlers",
++      status: "stable",
++    },
++    {
+       // Prevent TouchEvent touch lists from leaking shadow DOM nodes after
+       // DOM mutations or post-dispatch.
+       // crbug.com/591913137
