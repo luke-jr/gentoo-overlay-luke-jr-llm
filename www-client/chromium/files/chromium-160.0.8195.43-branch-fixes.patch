@@ -1,10 +1,10 @@
 Chromium 160.0.8195.43 + the later changes of its release branch, up to
-e81ce8dcf64943ff8ce864f9379271d75d4eeb17 (refs/branch-heads/8195@{#1711}), for the
+8ab6c750c60ef1a677361b21ebaa87a7137a08c9 (refs/branch-heads/8195@{#1714}), for the
 160.0.8195.43 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.43.patch). The newest change it carries is
-8195@{#1711}.
+8195@{#1714}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..e81ce8dcf649 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..8ab6c750c60e and the
 dependencies whose DEPS revision changed: ANGLE 05f69c23a93d..69076251d8de (under
 third_party/angle/), third_party/devtools-frontend/src 270fa6a37f4e..c6d236e9e13b (under
 third_party/devtools-frontend/src/), Skia 2fda9ea557ef..86f7e513a939 (under
@@ -36,6 +36,9 @@ Commits contributing to it (oldest first):
   6ab361fbe799 [M160] [DisplayLock] Skip ::backdrop in top-layer tracking, CHECK Lock/Unlock (8195@{#1705})
   68fd790439b7 Roll commits from side projects in M160 (V8 6f4f468286bd..0270a46d728e, 8195@{#1709})
   e81ce8dcf649 [M160] Move SharedImageStub validation (8195@{#1711})
+  53e9c5dc5b7d [M160] HttpCache::Transaction: fail partial validation after Read (8195@{#1712})
+  29ea11a13bcc [M160] Blink: Defer re-entrant video frame callback execution (8195@{#1713})
+  8ab6c750c60e [M160] Reland "Forbid WebContents destruction during dialog cancel and Mac BuildMenu" (8195@{#1714})
 Dependency commits of those rolls that touch kept files:
   22a0e8ebc559 [M160] Metal: Obscure dynamic indices with opaque uniform XOR (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/ir/src/output/msl.rs, src/compiler/translator/ir/src/output/spirv.rs, src/compiler/translator/ir/src/output/wgsl.rs, src/compiler/translator/ir/src/transform/add_driver_uniforms.rs, src/compiler/translator/msl/DriverUniformMetal.cpp, src/compiler/translator/msl/DriverUniformMetal.h, src/compiler/translator/msl/TranslatorMSL.cpp, src/libANGLE/renderer/metal/ContextMtl.h, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   bb12ba2598c3 [M160] Metal: Use extract_bits to obscure indirect indices on AMD (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/msl/EmitMetal.cpp, src/compiler/translator/msl/ProgramPrelude.cpp, src/compiler/translator/msl/ProgramPrelude.h, src/compiler/translator/msl/TranslatorMSL.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
@@ -50,7 +53,7 @@ Dependency commits of those rolls that touch kept files:
   0270a46d728e Version 16.0.141.27 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.43 tree; every patched file is byte-identical to its
-version at e81ce8dcf649 (or ANGLE's 69076251d8de) (or third_party/devtools-frontend/src's
+version at 8ab6c750c60e (or ANGLE's 69076251d8de) (or third_party/devtools-frontend/src's
 c6d236e9e13b) (or Skia's 86f7e513a939) (or V8's 0270a46d728e).
 
 Apply with git apply.
@@ -1290,6 +1293,52 @@ index 90afe8d7..dffc9294 100644
    if (frame_tree_) {
      bool intercepted = false;
      devtools_instrumentation::WillStartDragging(
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index f3c2605..2765c34 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -288,6 +288,11 @@
+ 
+ namespace {
+ 
++// Killswitch for forbidding synchronous WebContents destruction while canceling
++// dialogs.
++BASE_FEATURE(kPreventWebContentsDestructionDuringDialogCancel,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // These values are persisted to logs. Entries should not be renumbered and
+ // numeric values should never be reused.
+ //
+@@ -2203,6 +2208,13 @@
+ void WebContentsImpl::CancelActiveAndPendingDialogs() {
+   OPTIONAL_TRACE_EVENT0("content",
+                         "WebContentsImpl::CancelActiveAndPendingDialogs");
++  // Callers keep using `this` after canceling dialogs (including guest
++  // dialogs), so `this` must not be destroyed synchronously here.
++  std::optional<base::AutoReset<bool>> scope;
++  if (base::FeatureList::IsEnabled(
++          kPreventWebContentsDestructionDuringDialogCancel)) {
++    scope.emplace(&prevent_destruction_, true);
++  }
+   CancelDialogManagerDialogs(/*reset_state=*/false);
+   if (browser_plugin_embedder_) {
+     browser_plugin_embedder_->CancelGuestDialogs();
+@@ -11702,6 +11714,15 @@
+   if (!delegate_) {
+     return;
+   }
++  // Callers (e.g. RenderFrameHostManager::CommitPending(),
++  // DidNavigateAnyFramePostCommit(), RenderViewTerminated()) keep using `this`
++  // and its FrameTree after canceling dialogs, so `this` must not be destroyed
++  // synchronously while calling out to the dialog manager.
++  std::optional<base::AutoReset<bool>> scope;
++  if (base::FeatureList::IsEnabled(
++          kPreventWebContentsDestructionDuringDialogCancel)) {
++    scope.emplace(&prevent_destruction_, true);
++  }
+   JavaScriptDialogManager* dialog_manager =
+       delegate_->GetJavaScriptDialogManager(this);
+   if (!dialog_manager) {
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
 index bf665abd..0950f625 100644
 --- a/content/public/browser/content_browser_client.cc
@@ -1330,6 +1379,18 @@ index de8fddb..2fa1be28 100644
    // Determines if a clipboard paste containing |data| of type |data_type| is
    // allowed in this renderer frame.  Possible data types supported for paste
    // are in the ClipboardHostImpl class.  Text based formats will use the
+diff --git a/content/public/browser/javascript_dialog_manager.h b/content/public/browser/javascript_dialog_manager.h
+index 8be842d..17b621cc 100644
+--- a/content/public/browser/javascript_dialog_manager.h
++++ b/content/public/browser/javascript_dialog_manager.h
+@@ -50,6 +50,7 @@
+ 
+   // Cancels all active and pending dialogs for the given WebContents. If
+   // |reset_state| is true, resets any saved state tied to |web_contents|.
++  // Implementations must not synchronously destroy `web_contents`.
+   virtual void CancelDialogs(WebContents* web_contents,
+                              bool reset_state) = 0;
+ 
 diff --git a/gpu/BUILD.gn b/gpu/BUILD.gn
 index d3e3504..bbea63f 100644
 --- a/gpu/BUILD.gn
@@ -1842,6 +1903,81 @@ index 0000000..d8f43bf
 +}  // namespace gpu
 +
 +#endif  // GPU_IPC_SERVICE_SHARED_IMAGE_STUB_VALIDATION_H_
+diff --git a/net/http/http_cache_transaction.cc b/net/http/http_cache_transaction.cc
+index 96195cc4..8697564 100644
+--- a/net/http/http_cache_transaction.cc
++++ b/net/http/http_cache_transaction.cc
+@@ -2452,7 +2452,7 @@
+ int HttpCache::Transaction::DoHeadersPhaseCannotProceed(int result) {
+   // If its the Start state machine and it cannot proceed due to a cache
+   // failure, restart this transaction.
+-  DCHECK(!reading_);
++  CHECK(!reading_);
+ 
+   entry_.reset();
+   new_entry_.reset();
+@@ -3135,6 +3135,14 @@
+         UpdateCacheEntryStatus(CacheEntryStatus::ENTRY_CANT_CONDITIONALIZE);
+       }
+       if (partial_) {
++        if (reading_) {
++          // Response headers were already returned to the caller, so do not
++          // restart the partial request or open another cache entry.
++          DoomPartialEntry(/*delete_object=*/true);
++          mode_ = NONE;
++          TransitionToState(STATE_NONE);
++          return ERR_CACHE_READ_FAILURE;
++        }
+         return DoRestartPartialRequest();
+       }
+       if (IsUsingURLFromNoVarySearchCache()) {
+@@ -3183,6 +3191,7 @@
+ // This should only be called once per request.
+ int HttpCache::Transaction::ValidateEntryHeadersAndContinue() {
+   DCHECK_EQ(mode_, READ_WRITE);
++  CHECK(!reading_);
+ 
+   if (!partial_->UpdateFromStoredHeaders(response_.headers.get(),
+                                          entry_->GetEntry(), truncated_,
+@@ -3272,6 +3281,7 @@
+   //  - make sure we have a matching request method
+   //  - watch out for cached responses that depend on authentication
+ 
++  vary_mismatch_ = false;
+   if (response_.vary_data.is_valid() &&
+       !response_.vary_data.MatchesRequest(request_->extra_headers,
+                                           *response_.headers.get())) {
+@@ -3898,7 +3908,7 @@
+   }
+ 
+   if (restart) {
+-    DCHECK(!reading_);
++    CHECK(!reading_);
+     DCHECK(!network_trans_.get());
+ 
+     // Since we are going to add this to a new entry, not recording histograms
+@@ -3987,6 +3997,7 @@
+ 
+ int HttpCache::Transaction::DoRestartPartialRequest() {
+   // The stored data cannot be used. Get rid of it and restart this request.
++  CHECK(!reading_);
+   net_log_.AddEvent(NetLogEventType::HTTP_CACHE_RESTART_PARTIAL_REQUEST);
+ 
+   ResetPartialState(!range_requested_);
+diff --git a/net/http/http_cache_transaction.h b/net/http/http_cache_transaction.h
+index bfd85145..29ca067 100644
+--- a/net/http/http_cache_transaction.h
++++ b/net/http/http_cache_transaction.h
+@@ -566,7 +566,8 @@
+ 
+   // Restarts this transaction after deleting the cached data. It is meant to
+   // be used when the current request cannot be fulfilled due to conflicts
+-  // between the byte range request and the cached entry.
++  // between the byte range request and the cached entry. Must only be called
++  // before response headers have been returned (`!reading_`).
+   int DoRestartPartialRequest();
+ 
+   // Resets the relevant internal state to remove traces of internal processing
 diff --git a/third_party/blink/public/platform/web_isolated_world_info.h b/third_party/blink/public/platform/web_isolated_world_info.h
 index 1860d76..92784bb1 100644
 --- a/third_party/blink/public/platform/web_isolated_world_info.h
@@ -3980,6 +4116,145 @@ index 7fcd7f2e..f43d9ed 100644
 -    [CallWith=ExecutionContext, LogActivity, RaisesException] SharedWorker SharedWorker((USVString or TrustedScriptURL) scriptURL, optional (DOMString or SharedWorkerOptions) options = {});
 +    [CallWith=ScriptState, LogActivity, RaisesException] SharedWorker SharedWorker((USVString or TrustedScriptURL) scriptURL, optional (DOMString or SharedWorkerOptions) options = {});
  };
+diff --git a/third_party/blink/renderer/modules/video_rvfc/video_frame_callback_requester_impl.cc b/third_party/blink/renderer/modules/video_rvfc/video_frame_callback_requester_impl.cc
+index 791665c4..df0692e2 100644
+--- a/third_party/blink/renderer/modules/video_rvfc/video_frame_callback_requester_impl.cc
++++ b/third_party/blink/renderer/modules/video_rvfc/video_frame_callback_requester_impl.cc
+@@ -97,10 +97,11 @@
+   // pending ScheduleVideoFrameCallbacksExecution are cancelled.
+   weak_factory_.Invalidate();
+ 
+-  // If the HTMLVideoElement changes sources, we need to reset this flag.
++  // If the HTMLVideoElement changes sources, we need to reset these flags.
+   // This allows the first frame of the new media player (requested in
+   // OnWebMediaPlayerCreated()) to restart the rVFC loop.
+   pending_execution_ = false;
++  deferred_execution_ = false;
+ 
+   // If we don't reset |last_presented_frames_|, the first frame from video B
+   // will appear stale, if we switched away from video A after exactly 1
+@@ -278,6 +279,17 @@
+                "has_callbacks", !callback_collection_->IsEmpty());
+   pending_execution_ = false;
+ 
++  // Do not re-enter callback execution during a nested run loop. Defer
++  // rescheduling until the outer call finishes without advancing
++  // `last_presented_frames_`, so pending callbacks run on the next frame
++  // instead of stalling after the one-shot player request has fired.
++  if (callback_collection_->IsExecuting()) {
++    if (!callback_collection_->IsEmpty()) {
++      deferred_execution_ = true;
++    }
++    return;
++  }
++
+   // Callbacks could have been canceled from the time we scheduled their
+   // execution.
+   // We could also be executing a leftover callback scheduled through the
+@@ -302,6 +314,11 @@
+     ExecuteVideoFrameCallbacks(high_res_now_ms, std::move(metadata));
+   }
+ 
++  const bool has_deferred_execution = std::exchange(deferred_execution_, false);
++  if (callback_collection_->IsEmpty()) {
++    return;
++  }
++
+   // If the video's frame rate is relatively close to the screen's refresh rate
+   // (or brower's current frame rate), schedule ourselves immediately.
+   // Otherwise, jittering and thread hopping means that the call to
+@@ -310,8 +327,8 @@
+   // Also check |consecutive_stale_frames_| to make sure we don't schedule
+   // executions when paused, or in other scenarios where potentially scheduling
+   // extra rendering steps would be wasteful.
+-  if (is_hfr && !callback_collection_->IsEmpty() &&
+-      consecutive_stale_frames_ < 2) {
++  const bool should_auto_reschedule = is_hfr && consecutive_stale_frames_ < 2;
++  if (has_deferred_execution || should_auto_reschedule) {
+     ScheduleExecution();
+   }
+ }
+diff --git a/third_party/blink/renderer/modules/video_rvfc/video_frame_callback_requester_impl.h b/third_party/blink/renderer/modules/video_rvfc/video_frame_callback_requester_impl.h
+index 0894457..cdb8287 100644
+--- a/third_party/blink/renderer/modules/video_rvfc/video_frame_callback_requester_impl.h
++++ b/third_party/blink/renderer/modules/video_rvfc/video_frame_callback_requester_impl.h
+@@ -100,6 +100,13 @@
+   // ExecuteFrameCallbacks() in the next rendering steps.
+   bool pending_execution_ = false;
+ 
++  // TODO(crbug.com/594478933): Remove this once the underlying page pausability
++  // issues are fixed.
++  // Tracks whether a re-entrant `OnExecution()` call was skipped while
++  // callbacks were executing so execution is rescheduled once the outer call
++  // finishes. Reset in `OnWebMediaPlayerCleared()`.
++  bool deferred_execution_ = false;
++
+   // The value of the |metadata->presented_frames| field the last time called
+   // ExecuteFrameCallbacks. Used to determine whether or not a new frame was
+   // presented since we last executed the frame callbacks.
+diff --git a/third_party/blink/renderer/modules/video_rvfc/video_frame_request_callback_collection.cc b/third_party/blink/renderer/modules/video_rvfc/video_frame_request_callback_collection.cc
+index 87c27b5b..c3af9f9 100644
+--- a/third_party/blink/renderer/modules/video_rvfc/video_frame_request_callback_collection.cc
++++ b/third_party/blink/renderer/modules/video_rvfc/video_frame_request_callback_collection.cc
+@@ -43,9 +43,16 @@
+ void VideoFrameRequestCallbackCollection::ExecuteFrameCallbacks(
+     double high_res_now_ms,
+     const VideoFrameCallbackMetadata* metadata) {
++  // TODO(crbug.com/594478933): Remove this once the underlying page pausability
++  // issues are fixed.
++  // Ignore re-entrant invocations so outer iteration stays valid and callbacks
++  // registered during execution remain queued for the next frame.
++  if (!callbacks_to_invoke_.empty()) {
++    return;
++  }
++
+   // First, generate a list of callbacks to consider. Callbacks registered from
+   // this point on are considered only for the "next" frame, not this one.
+-  DCHECK(callbacks_to_invoke_.empty());
+   std::swap(callbacks_to_invoke_, frame_callbacks_);
+ 
+   for (const auto& callback : callbacks_to_invoke_) {
+@@ -57,7 +64,7 @@
+     if (context_->IsContextDestroyed())
+       break;
+ 
+-    // Another requestAnimationFrame callback already cancelled this one.
++    // Another requestVideoFrameCallback callback already cancelled this one.
+     if (callback->IsCancelled())
+       continue;
+ 
+diff --git a/third_party/blink/renderer/modules/video_rvfc/video_frame_request_callback_collection.h b/third_party/blink/renderer/modules/video_rvfc/video_frame_request_callback_collection.h
+index f366ca6..afdb253d 100644
+--- a/third_party/blink/renderer/modules/video_rvfc/video_frame_request_callback_collection.h
++++ b/third_party/blink/renderer/modules/video_rvfc/video_frame_request_callback_collection.h
+@@ -82,12 +82,17 @@
+   // collection, or noop if the ID isn't registered.
+   void CancelFrameCallback(CallbackId);
+ 
+-  // Invokes all callbacks with the provided information.
++  // Invokes all callbacks with the provided information. Re-entrant calls
++  // return early so callbacks registered during execution stay pending for the
++  // next call and the outer iteration stays valid.
+   void ExecuteFrameCallbacks(double high_res_now_ms,
+                              const VideoFrameCallbackMetadata*);
+ 
+   bool IsEmpty() const { return !frame_callbacks_.size(); }
+ 
++  // Returns whether `ExecuteFrameCallbacks()` is currently running.
++  bool IsExecuting() const { return !callbacks_to_invoke_.empty(); }
++
+   void Trace(Visitor*) const;
+   const char* GetHumanReadableName() const override {
+     return "VideoFrameRequestCallbackCollection";
+@@ -97,7 +102,7 @@
+   using CallbackList = HeapVector<Member<VideoFrameCallback>>;
+ 
+   CallbackList frame_callbacks_;
+-  // only non-empty while inside ExecuteCallbacks.
++  // Only non-empty while inside ExecuteFrameCallbacks.
+   CallbackList callbacks_to_invoke_;
+ 
+   CallbackId next_callback_id_ = 0;
 diff --git a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
 index e07fcb6..1388bba 100644
 --- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
