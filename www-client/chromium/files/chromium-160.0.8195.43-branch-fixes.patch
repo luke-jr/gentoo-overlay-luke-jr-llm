@@ -1,10 +1,10 @@
 Chromium 160.0.8195.43 + the later changes of its release branch, up to
-2be507920ade3404068dc14bd5f049e5df21ea87 (refs/branch-heads/8195@{#1716}), for the
+007195a58581e92b01fb32a9da7ecdd66edb59b1 (refs/branch-heads/8195@{#1721}), for the
 160.0.8195.43 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.43.patch). The newest change it carries is
-8195@{#1716}.
+8195@{#1721}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..2be507920ade and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..007195a58581 and the
 dependencies whose DEPS revision changed: ANGLE 05f69c23a93d..69076251d8de (under
 third_party/angle/), third_party/devtools-frontend/src 270fa6a37f4e..c6d236e9e13b (under
 third_party/devtools-frontend/src/), Skia 2fda9ea557ef..86f7e513a939 (under
@@ -41,6 +41,8 @@ Commits contributing to it (oldest first):
   8ab6c750c60e [M160] Reland "Forbid WebContents destruction during dialog cancel and Mac BuildMenu" (8195@{#1714})
   a62a487f6532 [M160] Blink: Defer re-entrant frame request callback execution (8195@{#1715})
   2be507920ade [M160] Blink: Guard PageAnimator::ServiceScriptedAnimations against re-entry (8195@{#1716})
+  55bc155de985 [M160] [DevTools] Do not pause on breakpoints while script is forbidden (8195@{#1717})
+  007195a58581 [M160] Eagerly retarget scroll snap event targets against the scroller scope (8195@{#1721})
 Dependency commits of those rolls that touch kept files:
   22a0e8ebc559 [M160] Metal: Obscure dynamic indices with opaque uniform XOR (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/ir/src/output/msl.rs, src/compiler/translator/ir/src/output/spirv.rs, src/compiler/translator/ir/src/output/wgsl.rs, src/compiler/translator/ir/src/transform/add_driver_uniforms.rs, src/compiler/translator/msl/DriverUniformMetal.cpp, src/compiler/translator/msl/DriverUniformMetal.h, src/compiler/translator/msl/TranslatorMSL.cpp, src/libANGLE/renderer/metal/ContextMtl.h, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   bb12ba2598c3 [M160] Metal: Use extract_bits to obscure indirect indices on AMD (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/msl/EmitMetal.cpp, src/compiler/translator/msl/ProgramPrelude.cpp, src/compiler/translator/msl/ProgramPrelude.h, src/compiler/translator/msl/TranslatorMSL.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
@@ -55,7 +57,7 @@ Dependency commits of those rolls that touch kept files:
   0270a46d728e Version 16.0.141.27 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.43 tree; every patched file is byte-identical to its
-version at 2be507920ade (or ANGLE's 69076251d8de) (or third_party/devtools-frontend/src's
+version at 007195a58581 (or ANGLE's 69076251d8de) (or third_party/devtools-frontend/src's
 c6d236e9e13b) (or Skia's 86f7e513a939) (or V8's 0270a46d728e).
 
 Apply with git apply.
@@ -2372,6 +2374,129 @@ index 2a42b02..8470d82 100644
    Member<ExecutionContext> context_;
  };
  
+diff --git a/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.cc b/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.cc
+index 0d64a50d..0ad58ca 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.cc
+@@ -49,6 +49,7 @@
+ #include "third_party/blink/renderer/core/inspector/resolve_node.h"
+ #include "third_party/blink/renderer/core/inspector/v8_inspector_string.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
++#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+ #include "third_party/inspector_protocol/crdtp/json.h"
+ using crdtp::SpanFrom;
+@@ -554,8 +555,12 @@
+   // removal of pseudo-elements during style recalc) are not caused by script,
+   // and the lifecycle code is not prepared for script to run in the middle of
+   // it. Pausing here would let the debugger client run arbitrary script (e.g.
+-  // via Runtime.evaluate) while style/layout state is inconsistent.
+-  if (!target->GetDocument().Lifecycle().StateAllowsTreeMutations()) {
++  // via Runtime.evaluate) while style/layout state is inconsistent. Likewise,
++  // do not pause for mutations made while script is forbidden, e.g. during an
++  // atomic move (Node::moveBefore()).
++  if (!target->GetDocument().Lifecycle().StateAllowsTreeMutations() ||
++      ScriptForbiddenScope::IsScriptForbidden() ||
++      target->GetDocument().StatePreservingAtomicMoveInProgress()) {
+     return;
+   }
+   std::unique_ptr<protocol::DictionaryValue> description =
+@@ -590,12 +595,23 @@
+   description->setString("type", DomTypeName(breakpoint_type));
+   std::vector<uint8_t> json;
+   ConvertCBORToJSON(SpanFrom(description->Serialize()), &json);
+-  V8Session()->breakProgram(
++  BreakProgram(
+       ToV8InspectorStringView(
+           v8_inspector::protocol::Debugger::API::Paused::ReasonEnum::DOM),
+       v8_inspector::StringView(json.data(), json.size()));
+ }
+ 
++void InspectorDOMDebuggerAgent::BreakProgram(
++    const v8_inspector::StringView& reason,
++    const v8_inspector::StringView& details) {
++  // A synchronous pause can run script (e.g. while building Debugger.paused
++  // or via Runtime.evaluate from the client), which is not allowed here.
++  if (ScriptForbiddenScope::IsScriptForbidden()) {
++    return;
++  }
++  V8Session()->breakProgram(reason, details);
++}
++
+ bool InspectorDOMDebuggerAgent::HasBreakpoint(Node* node, int type) const {
+   if (!dom_agent_->Enabled())
+     return false;
+@@ -643,10 +659,11 @@
+   v8_inspector::StringView json_view(json.data(), json.size());
+   auto listener = ToV8InspectorStringView(
+       v8_inspector::protocol::Debugger::API::Paused::ReasonEnum::EventListener);
+-  if (synchronous)
+-    V8Session()->breakProgram(listener, json_view);
+-  else
++  if (synchronous) {
++    BreakProgram(listener, json_view);
++  } else {
+     V8Session()->schedulePauseOnNextStatement(listener, json_view);
++  }
+ }
+ 
+ std::unique_ptr<protocol::DictionaryValue>
+@@ -733,7 +750,7 @@
+   event_data->setString("url", url);
+   std::vector<uint8_t> json;
+   ConvertCBORToJSON(SpanFrom(event_data->Serialize()), &json);
+-  V8Session()->breakProgram(
++  BreakProgram(
+       ToV8InspectorStringView(
+           v8_inspector::protocol::Debugger::API::Paused::ReasonEnum::XHR),
+       v8_inspector::StringView(json.data(), json.size()));
+@@ -807,7 +824,7 @@
+   auto listener = ToV8InspectorStringView(
+       v8_inspector::protocol::Debugger::API::Paused::ReasonEnum::CSPViolation);
+ 
+-  V8Session()->breakProgram(listener, json_view);
++  BreakProgram(listener, json_view);
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.h b/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.h
+index d58b16c..f3544f2 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.h
++++ b/third_party/blink/renderer/core/inspector/inspector_dom_debugger_agent.h
+@@ -134,6 +134,10 @@
+       InspectorDOMAgent::IncludeWhitespaceEnum include_whitespace,
+       V8EventListenerInfoList* listeners);
+   void CancelNativeBreakpoint();
++
++  // Pauses synchronously unless script is forbidden at this point.
++  void BreakProgram(const v8_inspector::StringView& reason,
++                    const v8_inspector::StringView& details);
+   void PauseOnNativeEventIfNeeded(
+       std::unique_ptr<protocol::DictionaryValue> event_data,
+       bool synchronous);
+diff --git a/third_party/blink/renderer/core/inspector/inspector_event_breakpoints_agent.cc b/third_party/blink/renderer/core/inspector/inspector_event_breakpoints_agent.cc
+index c850751..ca89552 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_event_breakpoints_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_event_breakpoints_agent.cc
+@@ -7,6 +7,7 @@
+ #include "third_party/blink/renderer/core/inspector/protocol/debugger.h"
+ #include "third_party/blink/renderer/core/inspector/v8_inspector_string.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
++#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+ #include "third_party/inspector_protocol/crdtp/json.h"
+ 
+ namespace blink {
+@@ -210,6 +211,10 @@
+ 
+ void InspectorEventBreakpointsAgent::TriggerSyncBreakpoint(
+     const protocol::DictionaryValue& breakpoint_data) {
++  // A synchronous pause can run script, which is not allowed here.
++  if (ScriptForbiddenScope::IsScriptForbidden()) {
++    return;
++  }
+   std::vector<uint8_t> json = JsonFromDictionary(breakpoint_data);
+   V8Session()->breakProgram(
+       ToV8InspectorStringView(v8_inspector::protocol::Debugger::API::Paused::
 diff --git a/third_party/blink/renderer/core/layout/block_child_iterator.cc b/third_party/blink/renderer/core/layout/block_child_iterator.cc
 index 24ffec6..dc79f5ee9 100644
 --- a/third_party/blink/renderer/core/layout/block_child_iterator.cc
@@ -2801,6 +2926,30 @@ index 36a5f907..7594c11 100644
    bool suppress_frame_requests_workaround_for704763_only_ = false;
    AnimationClock animation_clock_;
  
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
+index 63dae93..5764257a 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
+@@ -78,6 +78,7 @@
+ #include "third_party/blink/renderer/core/dom/node.h"
+ #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/dom/tree_scope.h"
+ #include "third_party/blink/renderer/core/editing/frame_selection.h"
+ #include "third_party/blink/renderer/core/editing/markers/document_marker_controller.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+@@ -3568,9 +3569,9 @@
+     return nullptr;
+   }
+   if (PseudoElement* pseudo_element = DynamicTo<PseudoElement>(element)) {
+-    return &pseudo_element->UltimateOriginatingElement();
++    element = &pseudo_element->UltimateOriginatingElement();
+   }
+-  return element;
++  return &EventTargetNode()->GetTreeScope().Retarget(*element);
+ }
+ 
+ Element* PaintLayerScrollableArea::GetSnappedQueryTargetAlongAxis(
 diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
 index 31ad308c..f19b3d26 100644
 --- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
