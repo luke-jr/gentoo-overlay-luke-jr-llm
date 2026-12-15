@@ -1,10 +1,10 @@
 Chromium 160.0.8195.43 + the later changes of its release branch, up to
-5e260f5509f05150a902a071e3f38d8fabd4a74b (refs/branch-heads/8195@{#1744}), for the
+e6ce4e5cb8d8f715c52776953aa3114aa63d97ca (refs/branch-heads/8195@{#1745}), for the
 160.0.8195.43 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.43.patch). The newest change it carries is
-8195@{#1744}.
+8195@{#1745}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..5e260f5509f0 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..e6ce4e5cb8d8 and the
 dependencies whose DEPS revision changed: ANGLE 05f69c23a93d..69076251d8de (under
 third_party/angle/), Dawn 1b57879c0ea1..483bcc46f074 (under third_party/dawn/),
 third_party/devtools-frontend/src 270fa6a37f4e..bdaddeea1247 (under third_party/devtools-
@@ -61,6 +61,7 @@ Commits contributing to it (oldest first):
   b277e393f191 [M160] [gpu] Always request ANGLETextureSharing for WebGPU on Dawn's GL backend (8195@{#1742})
   1a07a4ceab34 [M160] [FileChooser] Disable kFileChooserMinWindowSize by default (8195@{#1743})
   5e260f5509f0 [M160] [DOM] Notify all frames sharing an origin on document.domain change (8195@{#1744})
+  e6ce4e5cb8d8 [M160] [IndexedDB] Use a bounded 64-bit counter for IDBDatabase::NextTransactionId (8195@{#1745})
 Dependency commits of those rolls that touch kept files:
   22a0e8ebc559 [M160] Metal: Obscure dynamic indices with opaque uniform XOR (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/ir/src/output/msl.rs, src/compiler/translator/ir/src/output/spirv.rs, src/compiler/translator/ir/src/output/wgsl.rs, src/compiler/translator/ir/src/transform/add_driver_uniforms.rs, src/compiler/translator/msl/DriverUniformMetal.cpp, src/compiler/translator/msl/DriverUniformMetal.h, src/compiler/translator/msl/TranslatorMSL.cpp, src/libANGLE/renderer/metal/ContextMtl.h, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   bb12ba2598c3 [M160] Metal: Use extract_bits to obscure indirect indices on AMD (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/msl/EmitMetal.cpp, src/compiler/translator/msl/ProgramPrelude.cpp, src/compiler/translator/msl/ProgramPrelude.h, src/compiler/translator/msl/TranslatorMSL.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
@@ -78,7 +79,7 @@ Dependency commits of those rolls that touch kept files:
   0270a46d728e Version 16.0.141.27 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.43 tree; every patched file is byte-identical to its
-version at 5e260f5509f0 (or ANGLE's 69076251d8de) (or Dawn's 483bcc46f074) (or
+version at e6ce4e5cb8d8 (or ANGLE's 69076251d8de) (or Dawn's 483bcc46f074) (or
 third_party/devtools-frontend/src's bdaddeea1247) (or Skia's db632cd64365) (or V8's
 0270a46d728e).
 
@@ -4517,6 +4518,153 @@ index 9c31062..3186cf1 100644
   public:
    static const char kSupplementName[];
    static GlobalIndexedDB& From(ExecutionContext&);
+diff --git a/third_party/blink/renderer/modules/indexeddb/idb_database.cc b/third_party/blink/renderer/modules/indexeddb/idb_database.cc
+index e1d4607d..fd19e55 100644
+--- a/third_party/blink/renderer/modules/indexeddb/idb_database.cc
++++ b/third_party/blink/renderer/modules/indexeddb/idb_database.cc
+@@ -25,16 +25,20 @@
+ 
+ #include "third_party/blink/renderer/modules/indexeddb/idb_database.h"
+ 
+-#include <limits>
++#include <stdint.h>
++
++#include <atomic>
+ #include <memory>
+ #include <optional>
+ #include <utility>
+ 
+-#include "base/atomic_sequence_num.h"
+ #include "base/byte_size.h"
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/feature_list.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/numerics/safe_conversions.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink.h"
+ #include "third_party/blink/public/mojom/indexeddb/indexeddb.mojom-blink.h"
+@@ -63,6 +67,7 @@
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/wtf/assertions.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
++#include "third_party/blink/renderer/platform/wtf/hash_traits.h"
+ #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+ 
+ namespace blink {
+@@ -208,11 +213,16 @@
+ }
+ 
+ int64_t IDBDatabase::NextTransactionId() {
+-  // Starts at 1, unlike AtomicSequenceNumber.
+-  // Only keep a 32-bit counter to allow ports to use the other 32
+-  // bits of the id.
+-  static base::AtomicSequenceNumber current_transaction_id;
+-  return current_transaction_id.GetNext() + 1;
++  static_assert(!IsValidTransactionId(HashTraits<int64_t>::EmptyValue()));
++  static_assert(!IsValidTransactionId(HashTraits<int64_t>::DeletedValue()));
++  // Valid IDs are strictly positive signed 64-bit integers ([1, INT64_MAX]),
++  // excluding HashTraits<int64_t> empty (0) and deleted (-1) sentinels and
++  // leaving a large guard band against wrap.
++  static std::atomic<uint64_t> next_transaction_id{1};
++  const uint64_t next_id =
++      next_transaction_id.fetch_add(1, std::memory_order_relaxed);
++  CHECK_GE(next_id, 1u);
++  return base::checked_cast<int64_t>(next_id);
+ }
+ 
+ void IDBDatabase::SetMetadata(const IDBDatabaseMetadata& metadata) {
+@@ -226,11 +236,12 @@
+ void IDBDatabase::TransactionCreated(IDBTransaction* transaction) {
+   TRACE_EVENT0("IndexedDB", "IDBDatabase::TransactionCreated");
+   DCHECK(transaction);
+-  DCHECK(!transactions_.Contains(transaction->Id()));
+-  transactions_.insert(transaction->Id(), transaction);
++  const int64_t transaction_id = transaction->Id();
++  CHECK(IsValidTransactionId(transaction_id));
++  CHECK(transactions_.insert(transaction_id, transaction).is_new_entry);
+ 
+   if (shared_connection_) {
+-    shared_connection_->RegisterTransaction(transaction->Id(), this);
++    shared_connection_->RegisterTransaction(transaction_id, this);
+   }
+ 
+   // Log a histogram when the number of active transactions becomes unusually
+@@ -268,12 +279,15 @@
+ 
+ void IDBDatabase::TransactionFinished(const IDBTransaction* transaction) {
+   DCHECK(transaction);
+-  DCHECK(transactions_.Contains(transaction->Id()));
+-  DCHECK_EQ(transactions_.at(transaction->Id()), transaction);
+-  transactions_.erase(transaction->Id());
++  const int64_t transaction_id = transaction->Id();
++  CHECK(IsValidTransactionId(transaction_id));
++  auto it = transactions_.find(transaction_id);
++  CHECK(it != transactions_.end());
++  DCHECK_EQ(it->value, transaction);
++  transactions_.erase(it);
+ 
+   if (shared_connection_) {
+-    shared_connection_->UnregisterTransaction(transaction->Id());
++    shared_connection_->UnregisterTransaction(transaction_id);
+   }
+ 
+   TransactionWillFinish(transaction);
+@@ -316,7 +330,10 @@
+ void IDBDatabase::Abort(int64_t transaction_id,
+                         mojom::blink::IDBException code,
+                         const String& message) {
+-  DCHECK(transactions_.Contains(transaction_id));
++  CHECK(IsValidTransactionId(transaction_id));
++  auto it = transactions_.find(transaction_id);
++  CHECK(it != transactions_.end());
++  IDBTransaction* transaction = it->value;
+   DOMException* dom_exception;
+   if (code == mojom::blink::IDBException::kQuotaError &&
+       RuntimeEnabledFeatures::QuotaExceededErrorUpdateEnabled()) {
+@@ -325,12 +342,14 @@
+     dom_exception = MakeGarbageCollected<DOMException>(
+         static_cast<DOMExceptionCode>(code), message);
+   }
+-  transactions_.at(transaction_id)->OnAbort(dom_exception);
++  transaction->OnAbort(dom_exception);
+ }
+ 
+ void IDBDatabase::Complete(int64_t transaction_id) {
+-  DCHECK(transactions_.Contains(transaction_id));
+-  transactions_.at(transaction_id)->OnComplete();
++  CHECK(IsValidTransactionId(transaction_id));
++  auto it = transactions_.find(transaction_id);
++  CHECK(it != transactions_.end());
++  it->value->OnComplete();
+ }
+ 
+ DOMStringList* IDBDatabase::objectStoreNames() const {
+diff --git a/third_party/blink/renderer/modules/indexeddb/idb_database.h b/third_party/blink/renderer/modules/indexeddb/idb_database.h
+index 0aa71f6..0c5d875 100644
+--- a/third_party/blink/renderer/modules/indexeddb/idb_database.h
++++ b/third_party/blink/renderer/modules/indexeddb/idb_database.h
+@@ -26,6 +26,8 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_INDEXEDDB_IDB_DATABASE_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_INDEXEDDB_IDB_DATABASE_H_
+ 
++#include <stdint.h>
++
+ #include <memory>
+ 
+ #include "base/byte_size.h"
+@@ -161,6 +163,10 @@
+   void RevertObjectStoreMetadata(
+       scoped_refptr<IDBObjectStoreMetadata> old_metadata);
+ 
++  static constexpr bool IsValidTransactionId(int64_t transaction_id) {
++    return transaction_id > 0;
++  }
++
+   static int64_t NextTransactionId();
+ 
+   static const char kIndexDeletedErrorMessage[];
 diff --git a/third_party/blink/renderer/modules/indexeddb/idb_factory.cc b/third_party/blink/renderer/modules/indexeddb/idb_factory.cc
 index 46b57e66..c9a397e 100644
 --- a/third_party/blink/renderer/modules/indexeddb/idb_factory.cc
@@ -4689,6 +4837,64 @@ index 0188ce1..9752f08 100644
    // Initializes and returns the mojo pipe to the back end.
    HeapMojoRemote<mojom::blink::IDBFactory>& GetRemote();
  
+diff --git a/third_party/blink/renderer/modules/indexeddb/shared_idb_database_connection.cc b/third_party/blink/renderer/modules/indexeddb/shared_idb_database_connection.cc
+index 3ee434a..bb9afc4 100644
+--- a/third_party/blink/renderer/modules/indexeddb/shared_idb_database_connection.cc
++++ b/third_party/blink/renderer/modules/indexeddb/shared_idb_database_connection.cc
+@@ -5,6 +5,8 @@
+ #include "third_party/blink/renderer/modules/indexeddb/shared_idb_database_connection.h"
+ 
+ #include "base/byte_size.h"
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+@@ -26,6 +28,7 @@
+       callbacks_receiver_(this, context),
+       metadata_(metadata),
+       open_request_transaction_id_(open_request_transaction_id) {
++  CHECK(IDBDatabase::IsValidTransactionId(open_request_transaction_id_));
+   if (base::FeatureList::IsEnabled(
+           features::kIDBDatabaseExternalMemoryAccounting)) {
+     if (v8::Isolate* isolate = v8::Isolate::TryGetCurrent()) {
+@@ -81,14 +84,16 @@
+ void SharedIDBDatabaseConnection::RegisterTransaction(int64_t transaction_id,
+                                                       IDBDatabase* frontend) {
+   DCHECK(frontend);
+-  DCHECK(!transaction_map_.Contains(transaction_id));
+-  transaction_map_.insert(transaction_id, frontend);
++  CHECK(IDBDatabase::IsValidTransactionId(transaction_id));
++  CHECK(transaction_map_.insert(transaction_id, frontend).is_new_entry);
+ }
+ 
+ void SharedIDBDatabaseConnection::UnregisterTransaction(
+     int64_t transaction_id) {
+-  DCHECK(transaction_map_.Contains(transaction_id));
+-  transaction_map_.erase(transaction_id);
++  CHECK(IDBDatabase::IsValidTransactionId(transaction_id));
++  auto it = transaction_map_.find(transaction_id);
++  CHECK(it != transaction_map_.end());
++  transaction_map_.erase(it);
+ }
+ 
+ void SharedIDBDatabaseConnection::DecrementPendingSharingCount() {
+@@ -134,6 +139,7 @@
+ void SharedIDBDatabaseConnection::Abort(int64_t transaction_id,
+                                         mojom::blink::IDBException code,
+                                         const String& message) {
++  CHECK(IDBDatabase::IsValidTransactionId(transaction_id));
+   auto it = transaction_map_.find(transaction_id);
+   if (it != transaction_map_.end()) {
+     IDBDatabase* frontend = it->value;
+@@ -142,6 +148,7 @@
+ }
+ 
+ void SharedIDBDatabaseConnection::Complete(int64_t transaction_id) {
++  CHECK(IDBDatabase::IsValidTransactionId(transaction_id));
+   auto it = transaction_map_.find(transaction_id);
+   if (it != transaction_map_.end()) {
+     IDBDatabase* frontend = it->value;
 diff --git a/third_party/blink/renderer/modules/quota/deprecated_storage_quota.cc b/third_party/blink/renderer/modules/quota/deprecated_storage_quota.cc
 index f40ebb4..1620a48 100644
 --- a/third_party/blink/renderer/modules/quota/deprecated_storage_quota.cc
