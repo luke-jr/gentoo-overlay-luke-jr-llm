@@ -197,16 +197,16 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.43 tag, up to #1681 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.43 tag, up to #1686 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), tab restore reading a closed window's tab groups after removing the window entry
-# (crbugs 585798277, 579214222; merged to 159), and float layout and initial-letter boxes
-# using stale inline items (crbug 590287812; merged to 159).
+# (crbugs 585798277, 579214222; merged to 159), and the inotify FilePathWatcher's recursive
+# watch maps going out of sync (crbug 589455408; merged to 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.43-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-tab-restore-focused-group-whole-window.patch
-	chromium-160-layout-float-initial-letter-stale-items.patch
+	chromium-160-base-inotify-recursive-watch-maps.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
