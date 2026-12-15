@@ -1,10 +1,10 @@
 Chromium 160.0.8195.43 + the later changes of its release branch, up to
-40bfc9825654952771089f5cb8c5330579737dd0 (refs/branch-heads/8195@{#1686}), for the
+52b0e57680ddacbb871ebc55a7fdf71d71fdf466 (refs/branch-heads/8195@{#1689}), for the
 160.0.8195.43 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.43.patch). The newest change it carries is
-8195@{#1686}.
+8195@{#1689}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..40bfc9825654 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.43..52b0e57680dd and the
 dependency whose DEPS revision changed: ANGLE 05f69c23a93d..69076251d8de (under
 third_party/angle/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
 (filter.py --branch-fixes, against the 160.0.8195.43 tree's files): left out are files not
@@ -24,6 +24,8 @@ Commits contributing to it (oldest first):
   68c6909958ed Roll commits from side projects in M160 (ANGLE 05f69c23a93d..69076251d8de, 8195@{#1681})
   dd87fd2a3d85 [M160] [layout] Guard float layout and initial-letter against stale items (8195@{#1685})
   40bfc9825654 [M160] Prerender: Post No-Vary-Search hint resume asynchronously (8195@{#1686})
+  69f582b03223 [M160] [//base] Keep inotify recursive watch maps in sync (8195@{#1687})
+  52b0e57680dd [M160] [Blink] Preserve resolve FBO draw buffer in DrawingBuffer (8195@{#1689})
 Dependency commits of those rolls that touch kept files:
   22a0e8ebc559 [M160] Metal: Obscure dynamic indices with opaque uniform XOR (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/ir/src/output/msl.rs, src/compiler/translator/ir/src/output/spirv.rs, src/compiler/translator/ir/src/output/wgsl.rs, src/compiler/translator/ir/src/transform/add_driver_uniforms.rs, src/compiler/translator/msl/DriverUniformMetal.cpp, src/compiler/translator/msl/DriverUniformMetal.h, src/compiler/translator/msl/TranslatorMSL.cpp, src/libANGLE/renderer/metal/ContextMtl.h, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   bb12ba2598c3 [M160] Metal: Use extract_bits to obscure indirect indices on AMD (ANGLE: include/GLSLANG/ShaderLang.h, include/platform/autogen/FeaturesMtl_autogen.h, include/platform/mtl_features.json, src/compiler/translator/msl/EmitMetal.cpp, src/compiler/translator/msl/ProgramPrelude.cpp, src/compiler/translator/msl/ProgramPrelude.h, src/compiler/translator/msl/TranslatorMSL.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
@@ -31,10 +33,65 @@ Dependency commits of those rolls that touch kept files:
   69076251d8de [M160] Translator: Disallow non-const indexing of structs with samplers (ANGLE: src/compiler/translator/ParseContext.cpp)
 
 Checked: applies to the 160.0.8195.43 tree; every patched file is byte-identical to its
-version at 40bfc9825654 (or ANGLE's 69076251d8de).
+version at 52b0e57680dd (or ANGLE's 69076251d8de).
 
 Apply with git apply.
 
+diff --git a/base/files/file_path_watcher_inotify.cc b/base/files/file_path_watcher_inotify.cc
+index 054558b..8570407 100644
+--- a/base/files/file_path_watcher_inotify.cc
++++ b/base/files/file_path_watcher_inotify.cc
+@@ -738,10 +738,17 @@
+     return true;
+   }
+ 
+-  const FilePath& changed_dir =
++  // Copy the path, since the loop below erases entries of
++  // `recursive_paths_by_watch_`.
++  const FilePath changed_dir =
+       contains_fired_watch ? changed_dir_it->second : target_;
+ 
+-  auto start_it = recursive_watches_by_path_.upper_bound(changed_dir);
++  // Search from "`changed_dir`/": siblings such as "`changed_dir`-1" sort
++  // between `changed_dir` and its children and would end the loop early. Strip
++  // trailing separators first so a path like "/path//" does not skip children
++  // such as ".child" whose names sort before '/'.
++  auto start_it = recursive_watches_by_path_.upper_bound(
++      changed_dir.StripTrailingSeparators().AsEndingWithSeparator());
+   auto end_it = start_it;
+   for (; end_it != recursive_watches_by_path_.end(); ++end_it) {
+     const FilePath& cur_path = end_it->first;
+@@ -819,14 +826,6 @@
+       if (watch == InotifyReader::kWatchLimitExceeded) {
+         return false;
+       }
+-
+-      // The `watch` returned by inotify already exists. This is actually an
+-      // update operation.
+-      auto it = recursive_paths_by_watch_.find(watch);
+-      if (it != recursive_paths_by_watch_.end()) {
+-        recursive_watches_by_path_.erase(it->second);
+-        recursive_paths_by_watch_.erase(it);
+-      }
+       TrackWatchForRecursion(watch, current);
+     }
+   }
+@@ -843,7 +842,14 @@
+     return;
+   }
+ 
+-  DUMP_WILL_BE_CHECK(!recursive_paths_by_watch_.contains(watch));
++  // inotify returns the existing watch for a directory that was moved or
++  // renamed, so `watch` may still be tracked under the directory's old path.
++  // Drop that entry to keep the two maps in sync.
++  if (auto it = recursive_paths_by_watch_.find(watch);
++      it != recursive_paths_by_watch_.end()) {
++    recursive_watches_by_path_.erase(it->second);
++    recursive_paths_by_watch_.erase(it);
++  }
+   DUMP_WILL_BE_CHECK(!recursive_watches_by_path_.contains(path));
+   recursive_paths_by_watch_[watch] = path;
+   recursive_watches_by_path_[path] = watch;
 diff --git a/chrome/browser/actor/BUILD.gn b/chrome/browser/actor/BUILD.gn
 index 71198359..3920c289 100644
 --- a/chrome/browser/actor/BUILD.gn
@@ -2941,6 +2998,160 @@ index 7fcd7f2e..f43d9ed 100644
 -    [CallWith=ExecutionContext, LogActivity, RaisesException] SharedWorker SharedWorker((USVString or TrustedScriptURL) scriptURL, optional (DOMString or SharedWorkerOptions) options = {});
 +    [CallWith=ScriptState, LogActivity, RaisesException] SharedWorker SharedWorker((USVString or TrustedScriptURL) scriptURL, optional (DOMString or SharedWorkerOptions) options = {});
  };
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
+index e07fcb6..1388bba 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
+@@ -124,33 +124,6 @@
+   return TryAllocateSkData(data_size.value());
+ }
+ 
+-class ScopedDrawBuffer {
+-  STACK_ALLOCATED();
+-
+- public:
+-  explicit ScopedDrawBuffer(gpu::gles2::GLES2Interface* gl,
+-                            GLenum prev_draw_buffer,
+-                            GLenum new_draw_buffer)
+-      : gl_(gl),
+-        prev_draw_buffer_(prev_draw_buffer),
+-        new_draw_buffer_(new_draw_buffer) {
+-    if (prev_draw_buffer_ != new_draw_buffer_) {
+-      gl_->DrawBuffersEXT(1, &new_draw_buffer_);
+-    }
+-  }
+-
+-  ~ScopedDrawBuffer() {
+-    if (prev_draw_buffer_ != new_draw_buffer_) {
+-      gl_->DrawBuffersEXT(1, &prev_draw_buffer_);
+-    }
+-  }
+-
+- private:
+-  gpu::gles2::GLES2Interface* gl_;
+-  GLenum prev_draw_buffer_;
+-  GLenum new_draw_buffer_;
+-};
+-
+ bool IsBackgroundBufferDiscardEnabled() {
+   return base::FeatureList::IsEnabled(features::kWebGLDiscardBackBuffer) ||
+          base::FeatureList::IsEnabled(
+@@ -1601,24 +1574,30 @@
+   }
+   state_restorer_->SetFramebufferBindingDirty();
+ 
+-  GLenum prev_draw_buffer =
+-      draw_buffer_ == GL_BACK ? GL_COLOR_ATTACHMENT0 : draw_buffer_;
+-
+   // Clear the multisample FBO, but also clear the non-multisampled buffer if
+   // requested.
+   if (multisample_fbo_ && clear_option == kClearAllFBOs) {
++    // When explicit MSAA is enabled, `fbo_` is an internal FBO whose draw
++    // buffer is always GL_COLOR_ATTACHMENT0.
+     gl_->BindFramebuffer(GL_FRAMEBUFFER, fbo_);
+-    ScopedDrawBuffer scoped_draw_buffer(gl_, prev_draw_buffer,
+-                                        GL_COLOR_ATTACHMENT0);
+     gl_->Clear(GL_COLOR_BUFFER_BIT);
+   }
+ 
+   if (multisample_fbo_ || clear_option == kClearAllFBOs) {
+     gl_->BindFramebuffer(GL_FRAMEBUFFER,
+                          multisample_fbo_ ? multisample_fbo_ : fbo_);
+-    ScopedDrawBuffer scoped_draw_buffer(gl_, prev_draw_buffer,
+-                                        GL_COLOR_ATTACHMENT0);
++    // Temporarily set the default FBO's draw buffer to GL_COLOR_ATTACHMENT0
++    // for the clear, then restore it to its previous value.
++    GLenum prev_draw_buffer =
++        draw_buffer_ == GL_BACK ? GL_COLOR_ATTACHMENT0 : draw_buffer_;
++    if (prev_draw_buffer != GL_COLOR_ATTACHMENT0) {
++      constexpr GLenum kColorAttachment0 = GL_COLOR_ATTACHMENT0;
++      gl_->DrawBuffersEXT(1, &kColorAttachment0);
++    }
+     gl_->Clear(clear_mask);
++    if (prev_draw_buffer != GL_COLOR_ATTACHMENT0) {
++      gl_->DrawBuffersEXT(1, &prev_draw_buffer);
++    }
+   }
+   return true;
+ }
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test_helpers.h b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test_helpers.h
+index 7c02f7f5..247d2fd 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test_helpers.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test_helpers.h
+@@ -6,6 +6,7 @@
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_GPU_DRAWING_BUFFER_TEST_HELPERS_H_
+ 
+ #include <array>
++#include <utility>
+ 
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+@@ -22,6 +23,7 @@
+ #include "third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/extensions_3d_util.h"
+ #include "third_party/blink/renderer/platform/graphics/test/test_webgraphics_shared_image_interface_provider.h"
++#include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "ui/gl/gpu_preference.h"
+ 
+ namespace blink {
+@@ -155,6 +157,22 @@
+     }
+   }
+ 
++  void DrawBuffersEXT(GLsizei count, const GLenum* bufs) override {
++    if (count > 0) {
++      CHECK(bufs);
++      CHECK_NE(state_.draw_framebuffer_binding, 0u);
++      framebuffer_draw_buffer_.Set(state_.draw_framebuffer_binding, *bufs);
++    }
++  }
++
++  void Clear(GLbitfield mask) override {
++    if (mask & GL_COLOR_BUFFER_BIT) {
++      color_clear_draw_buffers_.emplace_back(
++          state_.draw_framebuffer_binding,
++          DrawBufferForFramebuffer(state_.draw_framebuffer_binding));
++    }
++  }
++
+   void BindRenderbuffer(GLenum target, GLuint renderbuffer) override {
+     state_.renderbuffer_binding = renderbuffer;
+   }
+@@ -437,6 +455,25 @@
+     return last_imported_shared_image_;
+   }
+ 
++  GLuint BoundDrawFramebuffer() const {
++    return state_.draw_framebuffer_binding;
++  }
++
++  GLenum DrawBufferForFramebuffer(GLuint fbo) const {
++    if (fbo == 0) {
++      return GL_NONE;
++    }
++    auto it = framebuffer_draw_buffer_.find(fbo);
++    return it != framebuffer_draw_buffer_.end() ? it->value
++                                                : GL_COLOR_ATTACHMENT0;
++  }
++
++  void ClearRecordedColorClears() { color_clear_draw_buffers_.clear(); }
++
++  const Vector<std::pair<GLuint, GLenum>>& ColorClearDrawBuffers() const {
++    return color_clear_draw_buffers_;
++  }
++
+  private:
+   // The target to use when binding a texture to a Chromium image.
+ #if BUILDFLAG(IS_MAC)
+@@ -482,6 +519,8 @@
+   HashMap<GLuint, gfx::Size> texture_sizes_;
+   HashMap<GLuint, gfx::Size> image_sizes_;
+   HashMap<GLuint, GLuint> image_to_texture_map_;
++  HashMap<GLuint, GLenum> framebuffer_draw_buffer_;
++  Vector<std::pair<GLuint, GLenum>> color_clear_draw_buffers_;
+   gpu::Mailbox last_imported_shared_image_;
+   bool context_lost_ = false;
+   GLenum framebuffer_status_ = GL_FRAMEBUFFER_COMPLETE;
 diff --git a/third_party/angle/include/GLSLANG/ShaderLang.h b/third_party/angle/include/GLSLANG/ShaderLang.h
 index 5b5b07e..eb7279d 100644
 --- a/third_party/angle/include/GLSLANG/ShaderLang.h
