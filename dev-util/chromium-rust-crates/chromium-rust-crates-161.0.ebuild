@@ -16,6 +16,7 @@ EAPI=8
 # - syn 2 and 3: src/gen/ (syn-internal-codegen)
 # - regex-syntax: src/unicode_tables/ (ucd-generate 0.3.1, as regex-cli runs it,
 #   from Unicode 16.0.0's UCD)
+#   (and regex-automata's src/util/unicode_data/perl_word.rs, the same table)
 # - unicode-ident: src/tables.rs (its generate tool, Unicode 18.0.0)
 # - unicode-width: src/gen/ (scripts/unicode.py, Unicode 18.0.0)
 # - rustfft: the SIMD prime-size butterflies (tools/gen_simd_butterflies)
@@ -751,6 +752,8 @@ src_install() {
 	_ins syn-v2 2.0.119 src/gen "${w}/syn-${SYN2_COMMIT}"/src/gen/*.rs
 	_ins syn-v3 3.0.10 src/gen "${w}/syn-${SYN3_COMMIT}"/src/gen/*.rs
 	_ins regex-syntax-v0_8 0.8.12 src/unicode_tables "${out}"/regex-syntax/src/unicode_tables/*.rs
+	# regex-cli writes the same table for regex-automata (src/util/unicode_data/perl_word.rs).
+	_ins regex-automata-v0_4 0.4.19 src/util/unicode_data "${out}/regex-syntax/src/unicode_tables/perl_word.rs"
 	_ins unicode-ident-v1 1.0.27 src "${w}/unicode-ident-${UNICODE_IDENT_COMMIT}/src/tables.rs"
 	_ins unicode-width-v0_2 0.2.3 src/gen "${w}/unicode-width-${UNICODE_WIDTH_COMMIT}"/src/gen/*.rs
 	for c in sse neon wasm_simd; do
