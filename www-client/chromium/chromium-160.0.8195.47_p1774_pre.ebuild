@@ -197,7 +197,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.47 tag, up to #1770 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.47 tag, up to #1774 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), and Background Fetch retrying non-GET requests as GET and checking stale response
 # headers (crbug 576203568; merged to 159).
