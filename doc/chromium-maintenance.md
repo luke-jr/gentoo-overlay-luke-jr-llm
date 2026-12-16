@@ -58,7 +58,8 @@ was added with (and 156 updated from .12 to .47).
     the Early Stable is upgraded to them for a Chromium they don't build.
   - The line-up (2026-12-15): Stable 159.0.8154.107 (`amd64`), which replaced
     159.0.8154.58 (2026-12-08; it had replaced 158.0.8127.107);
-    Early Stable 160.0.8195.19 (official, `~amd64`, Windows and Mac with .20, since 2026-12-09, and
+    Early Stable 160.0.8195.19 (official, `~amd64`, masked since 2026-12-15 for lacking 65 of
+    159.0.8154.107's security fixes, Windows and Mac with .20, since 2026-12-09, and
     the Linux Beta), which replaced 159.0.8154.59 (`159.0.8154.59_pre-r1`);
     the bleeding edge 160.0.8195.76_p1788_pre (`stable/fixes`; `beta/fixes` from 2026-12-02, before
     that `unstable/fixes`, and 160.0.8191.0, `canary`, until the branch point); no Beta until 161.
