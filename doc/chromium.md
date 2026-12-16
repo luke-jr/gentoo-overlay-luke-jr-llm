@@ -34,7 +34,7 @@ masked) keeps the previous set and its packages.
    builds, accept `~amd64` for `www-client/chromium` and the overlay packages they build with (their
    newer versions are `~amd64`). The Beta (`SLOT="beta"`) and the next major's builds before it (Canary: `SLOT="canary"`, Dev: `SLOT="unstable"`) have no keywords: accept them with `**`
    (e.g. `=www-client/chromium-161* **` in `package.accept_keywords`; there is no Beta while the Linux Beta is the Early Stable,
-   as 160.0.8195.19 is since 2026-12-09), and the same for the overlay package versions only they
+   as 160.0.8195.19 was from 2026-12-09 to 2026-12-16), and the same for the overlay package versions only they
    build with (none now: 160's, e.g. `gn-0.2658` and `dev-util/crubit-*_p20261126`, are `~amd64`
    since 160 became Early Stable; `emerge` names any it is missing; gn is one slot and 159 can't
    use 160's gn, so building 159 swaps gn back to 0.2616). Don't unmask `www-client/chromium`: since
