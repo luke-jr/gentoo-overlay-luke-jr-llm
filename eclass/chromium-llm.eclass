@@ -3714,6 +3714,12 @@ chromium_configure() {
 		gn_system_libraries+=( zstd )
 	fi
 
+	# 161 moved minizip out of third_party/zlib (whose unbundling covered it) into
+	# third_party/minizip, with its own unbundling shim: the system's (sys-libs/zlib[minizip]).
+	if [[ -f build/linux/unbundle/minizip.gn ]]; then
+		gn_system_libraries+=( minizip )
+	fi
+
 	build/linux/unbundle/replace_gn_files.py --system-libraries "${gn_system_libraries[@]}" ||
 		die "Failed to replace GN files for system libraries"
 
