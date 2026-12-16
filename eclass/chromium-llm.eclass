@@ -1469,6 +1469,13 @@ print(d["@polymer/polymer"], d["@webcomponents/shadycss"])' "${S}/third_party/po
 	ln -s "${devtools_ts}" "${S}/third_party/devtools-frontend/src/node_modules/typescript/lib/typescript.js" ||
 		die "Failed to symlink ${devtools_ts}"
 
+	# 161's DevTools has a prebuilt Lighthouse bundle for its stand-alone MCP server
+	# (front_end/third_party/lighthouse/lighthouse-devtools-mcp-bundle.js), which only for_agents/
+	# uses, a group outside the Chromium build (if (!build_with_chromium)): delete it, so that
+	# nothing can use it unnoticed (prebuilt JavaScript is a blob).
+	rm -f third_party/devtools-frontend/src/front_end/third_party/lighthouse/lighthouse-devtools-mcp-bundle.js ||
+		die
+
 	# Other generated files of npm packages (terser's library bundle, chromium-bidi's rollup
 	# plugins, ...): dev-util/chromium-node-modules builds them from their sources, as
 	# self-contained bundles, at the paths of the files they replace. The packages they include
