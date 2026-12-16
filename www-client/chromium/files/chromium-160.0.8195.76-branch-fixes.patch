@@ -1,10 +1,10 @@
 Chromium 160.0.8195.76 + the later changes of its release branch, up to
-2ee200b9a6f45db9e3bd22ecb697cfc281d38e79 (refs/branch-heads/8195@{#1812}), for the
-160.0.8195.76 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
-chromium-160.0.8195.11-to-160.0.8195.76.patch). The newest change it carries is
-8195@{#1812}.
+b59a8a6dc227a2b82005b61db184cf8abc07739d (refs/branch-heads/8195@{#1816}), for the
+160.0.8195.76 tree (the chromium-160.0.8195.41-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.41-to-160.0.8195.76.patch). The newest change it carries is
+8195@{#1816}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..2ee200b9a6f4 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..b59a8a6dc227 and the
 dependencies whose DEPS revision changed: Skia 76fcf8104f8e..4a436a9a2f2c (under
 third_party/skia/), V8 0270a46d728e..450c1cf7be67 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.76
@@ -31,6 +31,10 @@ Commits contributing to it (oldest first):
   063cc7658deb Roll commits from side projects in M160 (V8 0270a46d728e..450c1cf7be67, 8195@{#1810})
   d4d5a4090485 [M160] Avoid running script under ScriptForbiddenScope during navigation abort (8195@{#1811})
   2ee200b9a6f4 [M160] [Blink] Skip MarkContextChanged when ClearIfComposited is discarded (8195@{#1812})
+  84177528e5de [M160] Crash on IntersectionObserverController reentry (8195@{#1813})
+  fc80b9ceac1a [M160] Defer DevTools notification flushes during image source selection (8195@{#1814})
+  8e0d16eabe9f [M160] [Translate] Avoid sync list rebuild on blur IME (8195@{#1815})
+  b59a8a6dc227 [M160] [IntersectionObserver] Fix RemoveTrackedObservation CHECK during GC (8195@{#1816})
 Dependency commits of those rolls that touch kept files:
   66632e836a29 [M160] [ganesh] Always key stroke cap for closed shapes (Skia: src/gpu/ganesh/GrStyle.cpp, src/gpu/ganesh/GrStyle.h, src/gpu/ganesh/geometry/GrStyledShape.cpp, src/gpu/ganesh/geometry/GrStyledShape.h)
   4a436a9a2f2c [M160] [ganesh] Prevent OOB reads from SW clip mask subsets (Skia: src/gpu/ganesh/ClipStack.cpp, src/gpu/ganesh/effects/GrTextureEffect.cpp)
@@ -38,7 +42,7 @@ Dependency commits of those rolls that touch kept files:
   450c1cf7be67 Version 16.0.141.28 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.76 tree; every patched file is byte-identical to its
-version at 2ee200b9a6f4 (or Skia's 4a436a9a2f2c) (or V8's 450c1cf7be67).
+version at b59a8a6dc227 (or Skia's 4a436a9a2f2c) (or V8's 450c1cf7be67).
 
 Apply with git apply.
 
@@ -615,6 +619,95 @@ index 7ef31adf..3c7b03ae 100644
      }
    }
  
+diff --git a/chrome/browser/ui/views/translate/translate_language_search_view.cc b/chrome/browser/ui/views/translate/translate_language_search_view.cc
+index 01530a1..3205bef7 100644
+--- a/chrome/browser/ui/views/translate/translate_language_search_view.cc
++++ b/chrome/browser/ui/views/translate/translate_language_search_view.cc
+@@ -6,7 +6,10 @@
+ 
+ #include <algorithm>
+ 
++#include "base/functional/bind.h"
+ #include "base/i18n/string_search.h"
++#include "base/location.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "chrome/browser/ui/translate/translate_bubble_model.h"
+ #include "chrome/browser/ui/views/controls/hover_button.h"
+ #include "components/strings/grit/components_strings.h"
+@@ -138,6 +141,21 @@
+ void TranslateLanguageSearchView::ContentsChanged(
+     views::Textfield* sender,
+     const std::u16string& new_contents) {
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  if (last_query_ == new_contents) {
++    return;
++  }
++  // Defer rebuilding the language list if a focus change is in progress (e.g.,
++  // Textfield::OnBlur() committing an IME composition whose text changed), so
++  // child buttons on the focus-change call stack are not synchronously
++  // destroyed.
++  if (GetFocusManager() && GetFocusManager()->IsSettingFocusedView()) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&TranslateLanguageSearchView::UpdateLanguageList,
++                       weak_ptr_factory_.GetWeakPtr(), new_contents));
++    return;
++  }
+   UpdateLanguageList(new_contents);
+ }
+ 
+@@ -183,6 +201,12 @@
+ 
+ void TranslateLanguageSearchView::UpdateLanguageList(
+     const std::u16string& query) {
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  if (last_query_ == query) {
++    return;
++  }
++  last_query_ = query;
++
+   list_view_->RemoveAllChildViews();
+   // Render recent target languages at the top if the search box is empty.
+   if (!recent_target_codes_.empty() && query.empty()) {
+@@ -229,6 +253,8 @@
+ }
+ 
+ void TranslateLanguageSearchView::ClearLanguageList() {
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  last_query_.reset();
+   list_view_->RemoveAllChildViews();
+   list_view_->InvalidateLayout();
+ }
+diff --git a/chrome/browser/ui/views/translate/translate_language_search_view.h b/chrome/browser/ui/views/translate/translate_language_search_view.h
+index e855f9d..b9b880c 100644
+--- a/chrome/browser/ui/views/translate/translate_language_search_view.h
++++ b/chrome/browser/ui/views/translate/translate_language_search_view.h
+@@ -6,11 +6,13 @@
+ #define CHROME_BROWSER_UI_VIEWS_TRANSLATE_TRANSLATE_LANGUAGE_SEARCH_VIEW_H_
+ 
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/controls/textfield/textfield_controller.h"
+@@ -66,6 +68,11 @@
+   raw_ptr<views::Textfield> search_field_ = nullptr;
+   raw_ptr<views::ScrollView> scroll_view_ = nullptr;
+   raw_ptr<views::BoxLayoutView> list_view_ = nullptr;
++
++  // Last query rendered in `list_view_`, or `std::nullopt` when cleared.
++  std::optional<std::u16string> last_query_;
++
++  base::WeakPtrFactory<TranslateLanguageSearchView> weak_ptr_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_TRANSLATE_TRANSLATE_LANGUAGE_SEARCH_VIEW_H_
 diff --git a/components/omnibox/browser/test_omnibox_client.h b/components/omnibox/browser/test_omnibox_client.h
 index 5637024..0e6bbddc 100644
 --- a/components/omnibox/browser/test_omnibox_client.h
@@ -1342,11 +1435,165 @@ index 4d03ad22..9d6ef4e 100644
            if (func(frame_view)) {
              result = true;
            }
+diff --git a/third_party/blink/renderer/core/html/html_image_element.cc b/third_party/blink/renderer/core/html/html_image_element.cc
+index 2ef7b290..9ba9737 100644
+--- a/third_party/blink/renderer/core/html/html_image_element.cc
++++ b/third_party/blink/renderer/core/html/html_image_element.cc
+@@ -63,6 +63,7 @@
+ #include "third_party/blink/renderer/core/image_replacement/image_replacement.h"
+ #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
++#include "third_party/blink/renderer/core/inspector/devtools_session.h"
+ #include "third_party/blink/renderer/core/inspector/inspector_audits_issue.h"
+ #include "third_party/blink/renderer/core/layout/adjust_for_absolute_zoom.h"
+ #include "third_party/blink/renderer/core/layout/layout_block_flow.h"
+@@ -1175,6 +1176,12 @@
+   if (!GetDocument().IsActive())
+     return;
+ 
++  // Defer DevTools protocol notification flushes (e.g. triggered by srcset
++  // parse console warnings) until source selection completes so a synchronous
++  // InspectorCSSAgent flush cannot reallocate this element's attribute storage
++  // while FastGetAttribute() references are still in use.
++  DevToolsSession::DeferProtocolNotificationsScope defer_devtools_notifications;
++
+   HTMLSourceElement* old_source = source_;
+   ImageCandidate candidate = FindBestFitImageFromPictureParent();
+   if (candidate.IsEmpty()) {
+diff --git a/third_party/blink/renderer/core/inspector/devtools_session.cc b/third_party/blink/renderer/core/inspector/devtools_session.cc
+index 32ba9f94..2303d2c 100644
+--- a/third_party/blink/renderer/core/inspector/devtools_session.cc
++++ b/third_party/blink/renderer/core/inspector/devtools_session.cc
+@@ -112,6 +112,16 @@
+   }
+   return embedder_state;
+ }
++
++// Tracks the outermost active DeferProtocolNotificationsScope on the current
++// thread (or nullptr if none is active) so synchronous
++// FlushProtocolNotifications() calls can register their session to be flushed
++// once the outermost scope exits. Uses namespace-scope thread_local storage
++// because DevTools sessions can run on the main thread or worker threads, so
++// deferral state must be isolated per thread without heap allocation on the
++// uncontended path.
++constinit thread_local DevToolsSession::DeferProtocolNotificationsScope*
++    g_outermost_defer_scope = nullptr;
+ }  // namespace
+ 
+ // Created and stored in unique_ptr on UI.
+@@ -470,10 +480,45 @@
+   FlushProtocolNotifications();
+ }
+ 
++DevToolsSession::DeferProtocolNotificationsScope::
++    DeferProtocolNotificationsScope() {
++  if (!g_outermost_defer_scope) {
++    g_outermost_defer_scope = this;
++  }
++}
++
++DevToolsSession::DeferProtocolNotificationsScope::
++    ~DeferProtocolNotificationsScope() {
++  if (g_outermost_defer_scope == this) {
++    g_outermost_defer_scope = nullptr;
++    for (DevToolsSession* session : deferred_sessions_) {
++      session->FlushProtocolNotifications();
++    }
++  }
++}
++
++// static
++DevToolsSession::DeferProtocolNotificationsScope*
++DevToolsSession::DeferProtocolNotificationsScope::Current() {
++  return g_outermost_defer_scope;
++}
++
++void DevToolsSession::DeferProtocolNotificationsScope::DeferSession(
++    DevToolsSession* session) {
++  DCHECK(session);
++  if (deferred_sessions_.Find(session) == kNotFound) {
++    deferred_sessions_.push_back(session);
++  }
++}
++
+ void DevToolsSession::FlushProtocolNotifications() {
+   if (IsDetached()) {
+     return;
+   }
++  if (auto* scope = DeferProtocolNotificationsScope::Current()) {
++    scope->DeferSession(this);
++    return;
++  }
+   // Only a handful of commands can be interrupting, and these generally
+   // do not generate protocol notifications. However, flushing notifications
+   // while interrupting may cause some undesired consequences, in particular
+diff --git a/third_party/blink/renderer/core/inspector/devtools_session.h b/third_party/blink/renderer/core/inspector/devtools_session.h
+index 71ad76e8..c2422ee 100644
+--- a/third_party/blink/renderer/core/inspector/devtools_session.h
++++ b/third_party/blink/renderer/core/inspector/devtools_session.h
+@@ -98,6 +98,37 @@
+   // protocol::FrontendChannel implementation.
+   void FlushProtocolNotifications() override;
+ 
++  // Defers synchronous DevTools protocol notification flushes on the current
++  // thread until the outermost scope exits. Use this around synchronous DOM or
++  // style operations that may log console warnings or inspector issues while
++  // holding references into mutable storage (such as Element attribute vectors)
++  // that a re-entrant InspectorCSSAgent flush could reallocate.
++  //
++  // Scopes must be destroyed in strict LIFO order (e.g., do not destroy an
++  // outer scope early via std::optional::reset() while an inner scope is still
++  // alive, as that would flush deferred sessions prematurely).
++  class CORE_EXPORT DeferProtocolNotificationsScope {
++    STACK_ALLOCATED();
++
++   public:
++    DeferProtocolNotificationsScope();
++    DeferProtocolNotificationsScope(const DeferProtocolNotificationsScope&) =
++        delete;
++    DeferProtocolNotificationsScope& operator=(
++        const DeferProtocolNotificationsScope&) = delete;
++    ~DeferProtocolNotificationsScope();
++
++    // Returns the outermost active scope on the current thread, or nullptr.
++    static DeferProtocolNotificationsScope* Current();
++
++    // Queues `session` to be flushed when the outermost scope exits. `session`
++    // must be non-null and is retained until the outermost scope exits.
++    void DeferSession(DevToolsSession* session);
++
++   private:
++    HeapVector<Member<DevToolsSession>> deferred_sessions_;
++  };
++
+   // Core probes.
+   void DidStartProvisionalLoad(LocalFrame*);
+   void DidFailProvisionalLoad(LocalFrame*);
 diff --git a/third_party/blink/renderer/core/inspector/inspector_css_agent.cc b/third_party/blink/renderer/core/inspector/inspector_css_agent.cc
-index 44eef0b6..6e4b50ef 100644
+index 44eef0b6..5d14f50 100644
 --- a/third_party/blink/renderer/core/inspector/inspector_css_agent.cc
 +++ b/third_party/blink/renderer/core/inspector/inspector_css_agent.cc
-@@ -1551,10 +1551,21 @@
+@@ -127,6 +127,7 @@
+ #include "third_party/blink/renderer/core/html/html_document.h"
+ #include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
+ #include "third_party/blink/renderer/core/html/html_head_element.h"
++#include "third_party/blink/renderer/core/inspector/devtools_session.h"
+ #include "third_party/blink/renderer/core/inspector/identifiers_factory.h"
+ #include "third_party/blink/renderer/core/inspector/inspected_frames.h"
+ #include "third_party/blink/renderer/core/inspector/inspector_base_agent.h"
+@@ -869,8 +870,10 @@
+ }
+ 
+ void InspectorCSSAgent::FlushPendingProtocolNotifications() {
+-  if (!invalidated_documents_.size())
++  if (DevToolsSession::DeferProtocolNotificationsScope::Current() ||
++      !invalidated_documents_.size()) {
+     return;
++  }
+   HeapHashSet<Member<Document>> invalidated_documents;
+   invalidated_documents_.swap(invalidated_documents);
+   for (Document* document : invalidated_documents)
+@@ -1551,10 +1554,21 @@
  
    // The source text of mutable stylesheets needs to be updated
    // to sync the latest changes.
@@ -1372,7 +1619,7 @@ index 44eef0b6..6e4b50ef 100644
    }
  
    ghost_rules.PopulateSheetsWithAssertion(std::move(ghost_sheets));
-@@ -2261,11 +2272,6 @@
+@@ -2261,11 +2275,6 @@
    AtomicString counter_style_name = list_style_type_data->GetCounterStyleName();
  
    Document& document = element->GetDocument();
@@ -1384,7 +1631,7 @@ index 44eef0b6..6e4b50ef 100644
    auto result = std::make_unique<protocol::Array<protocol::CSS::CSSAtRule>>();
    HashSet<AtomicString> seen_names;
  
-@@ -2275,9 +2281,12 @@
+@@ -2275,9 +2284,12 @@
      }
      seen_names.insert(counter_style_name);
  
@@ -1399,7 +1646,7 @@ index 44eef0b6..6e4b50ef 100644
              [&counter_style_name](CSSCounterStyleRule& css_rule) {
                return css_rule.name() == counter_style_name;
              });
-@@ -4381,6 +4390,17 @@
+@@ -4381,6 +4393,17 @@
    return id;
  }
  
@@ -1432,6 +1679,138 @@ index 041180a..a2fd49a 100644
    InspectorStyleSheet* InspectorStyleSheetForRule(CSSStyleRule*);
  
    InspectorStyleSheet* CreateViaInspectorStyleSheet(Document*, bool);
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer.cc
+index 4eaeb7c8..911c265 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer.cc
+@@ -8,6 +8,7 @@
+ #include <cmath>
+ #include <limits>
+ 
++#include "base/check.h"
+ #include "base/numerics/clamped_math.h"
+ #include "base/time/time.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
+@@ -409,6 +410,13 @@
+   if (!observation)
+     return;
+ 
++  if (root()) {
++    if (auto* controller =
++            root()->GetDocument().GetIntersectionObserverController()) {
++      CHECK(!controller->IsComputingIntersections());
++    }
++  }
++
+   observation->Disconnect();
+   observations_.erase(observation);
+   active_observations_.erase(observation);
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc b/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc
+index bec4889..7f115ec6 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.h"
+ 
++#include "base/auto_reset.h"
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+@@ -112,6 +113,7 @@
+     pending_intersection_observers_.clear();
+     return;
+   }
++  CHECK(!computing_intersections_);
+   HeapVector<Member<IntersectionObserver>> intersection_observers_being_invoked;
+   for (auto& observer : pending_intersection_observers_) {
+     if (observer->GetDeliveryBehavior() == behavior)
+@@ -128,7 +130,7 @@
+   if (!GetExecutionContext()) {
+     return;
+   }
+-
++  CHECK(!computing_intersections_);
+   auto update = [&](IntersectionObserver& observer, const auto& observations) {
+     for (auto& observation : observations) {
+       needs_occlusion_tracking_ |= observer.trackVisibility();
+@@ -159,6 +161,9 @@
+   int64_t internal_observation_count = 0;
+   int64_t javascript_observation_count = 0;
+ 
++  CHECK(!computing_intersections_);
++  base::AutoReset<bool> reentry_guard(&computing_intersections_, true);
++
+   std::optional<LocalFrameMetricsAggregator::IterativeTimer> metrics_timer;
+   LocalFrameMetricsAggregator* metrics_aggregator =
+       frame_view.GetMetricsAggregator();
+@@ -195,6 +200,7 @@
+     return !observer->HasObservations() || !observer->root() ||
+            observer->root()->GetDocument().GetFrame() != &frame_view.GetFrame();
+   });
++
+   for (auto& observer : tracked_explicit_root_observers_) {
+     DCHECK(!observer->RootIsImplicit());
+     compute_observer_intersections(*observer, observer->Observations());
+@@ -248,6 +254,7 @@
+ 
+ void IntersectionObserverController::AddTrackedObserver(
+     IntersectionObserver& observer) {
++  CHECK(!computing_intersections_);
+   // We only track explicit-root observers that have active observations.
+   if (observer.RootIsImplicit() || !observer.HasObservations())
+     return;
+@@ -265,6 +272,7 @@
+ 
+ void IntersectionObserverController::RemoveTrackedObserver(
+     IntersectionObserver& observer) {
++  CHECK(!computing_intersections_);
+   if (observer.RootIsImplicit()) {
+     return;
+   }
+@@ -278,6 +286,7 @@
+ 
+ void IntersectionObserverController::AddTrackedObservation(
+     IntersectionObservation& observation) {
++  CHECK(!computing_intersections_);
+   IntersectionObserver* observer = observation.Observer();
+   DCHECK(observer);
+   if (!observer->RootIsImplicit())
+@@ -299,8 +308,13 @@
+     IntersectionObservation& observation) {
+   IntersectionObserver* observer = observation.Observer();
+   DCHECK(observer);
++  // Check RootIsImplicit() before CHECK(!computing_intersections_) because
++  // Oilpan's IntersectionObserver::ProcessCustomWeakness() calls disconnect()
++  // on explicit-root observers whose root was collected during GC, which may
++  // run while ComputeIntersections() is allocating entries.
+   if (!observer->RootIsImplicit())
+     return;
++  CHECK(!computing_intersections_);
+   auto it = tracked_implicit_root_observations_.find(observer);
+   if (it != tracked_implicit_root_observations_.end()) {
+     it->value.erase(&observation);
+diff --git a/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.h b/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.h
+index 331c151..574a6796 100644
+--- a/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.h
++++ b/third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.h
+@@ -82,6 +82,7 @@
+ 
+   bool HasActiveObservations() const { return has_active_observations_; }
+   bool NeedsOcclusionTracking() const { return needs_occlusion_tracking_; }
++  bool IsComputingIntersections() const { return computing_intersections_; }
+ 
+   void Trace(Visitor*) const override;
+   const char* GetHumanReadableName() const override {
+@@ -112,6 +113,8 @@
+   // This is 'true' if any tracked node is the target of an observer for
+   // which observer->trackVisibility() is true.
+   bool needs_occlusion_tracking_ = false;
++  // True while we are processing intersection updates; used to detect reentry.
++  bool computing_intersections_ = false;
+ };
+ 
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/core/loader/image_loader.cc b/third_party/blink/renderer/core/loader/image_loader.cc
 index e9a2c31..09cdbaf 100644
 --- a/third_party/blink/renderer/core/loader/image_loader.cc
