@@ -43,10 +43,11 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 160.0.8195.19 (refs/branch-heads/8195@{#965}): Google's Early Stable since 2026-12-09 (Windows and
-# Mac; .20, its VERSION-only twin, too) and the Linux Beta. From chromium-linux-tarballs' tarball:
-# Google's bucket has no lite tarball of it.
-CHROMIUM_TARBALL_SOURCE="linux-tarballs"
+# 160.0.8195.44 (refs/branch-heads/8195@{#1755}): Google's Early Stable since 2026-12-16 (Windows
+# and Mac; .45, its VERSION-only twin, too). Neither Google's bucket nor chromium-linux-tarballs has
+# a tarball of it: built from Google's lite tarball of 160.0.8195.41, the newest of 160, plus
+# files/chromium-160.0.8195.41-to-160.0.8195.44.patch (see its header).
+CHROMIUM_TARBALL_PV="160.0.8195.41"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
