@@ -1,10 +1,10 @@
 Chromium 160.0.8195.76 + the later changes of its release branch, up to
-3c66a786f87f588b6644accdf463b291820e1fee (refs/branch-heads/8195@{#1796}), for the
+ae1023b6623e8fa874ed64190d86ca826527bcfd (refs/branch-heads/8195@{#1800}), for the
 160.0.8195.76 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.76.patch). The newest change it carries is
-8195@{#1796}.
+8195@{#1800}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..3c66a786f87f (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..ae1023b6623e (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.76
 tree's files): left out are files not in the release tarball,
@@ -19,9 +19,11 @@ Commits contributing to it (oldest first):
   5fd9fee34647 [M160] editing: Strip frame owners before test rendering in UA shadow trees (8195@{#1793})
   3c3e146e1ef8 [M160] Check BlockifiesChildren() in StyleAdjuster::IsCacheCompatible() (8195@{#1794})
   3c66a786f87f [M160] Prerender: Update FrameTree for proxy-only RenderViewHosts on activation (8195@{#1796})
+  b0234ec04142 [M160] [unrar] Reset decoded item state in Unpack5MT (8195@{#1799})
+  ae1023b6623e [M160] [DevTools] Avoid stale stylesheet iterators in more CSS agent paths (8195@{#1800})
 
 Checked: applies to the 160.0.8195.76 tree; every patched file is byte-identical to its
-version at 3c66a786f87f.
+version at ae1023b6623e.
 
 Apply with git apply.
 
@@ -422,3 +424,326 @@ index 330eaf8..a57937aa 100644
    HTMLElement* holder = CreateDefaultParagraphElement(*document_);
  
    holder->AppendChild(fragment_);
+diff --git a/third_party/blink/renderer/core/inspector/inspector_css_agent.cc b/third_party/blink/renderer/core/inspector/inspector_css_agent.cc
+index 44eef0b6..6e4b50ef 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_css_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_css_agent.cc
+@@ -1551,10 +1551,21 @@
+ 
+   // The source text of mutable stylesheets needs to be updated
+   // to sync the latest changes.
+-  for (InspectorStyleSheet* stylesheet :
+-       css_style_sheet_to_inspector_style_sheet_.Values()) {
+-    stylesheet->SyncTextIfNeeded();
+-    ghost_sheets.push_back(stylesheet->PageStyleSheet());
++  // SyncTextIfNeeded() re-parses the sheet, which can synchronously flush
++  // pending notifications (e.g. via Audits.issueAdded) and unbind sheets from
++  // `css_style_sheet_to_inspector_style_sheet_`. Iterate over a copy and skip
++  // sheets that are no longer bound, then collect the ghost sheets from the
++  // map so that sheets bound by such a flush are included.
++  HeapVector<Member<InspectorStyleSheet>> stylesheets(
++      css_style_sheet_to_inspector_style_sheet_.Values());
++  for (InspectorStyleSheet* stylesheet : stylesheets) {
++    if (IsStyleSheetBound(stylesheet)) {
++      stylesheet->SyncTextIfNeeded();
++    }
++  }
++  for (CSSStyleSheet* sheet :
++       css_style_sheet_to_inspector_style_sheet_.Keys()) {
++    ghost_sheets.push_back(sheet);
+   }
+ 
+   ghost_rules.PopulateSheetsWithAssertion(std::move(ghost_sheets));
+@@ -2261,11 +2272,6 @@
+   AtomicString counter_style_name = list_style_type_data->GetCounterStyleName();
+ 
+   Document& document = element->GetDocument();
+-  auto style_sheets = document_to_css_style_sheets_.find(&document);
+-  if (style_sheets == document_to_css_style_sheets_.end()) {
+-    return nullptr;
+-  }
+-
+   auto result = std::make_unique<protocol::Array<protocol::CSS::CSSAtRule>>();
+   HashSet<AtomicString> seen_names;
+ 
+@@ -2275,9 +2281,12 @@
+     }
+     seen_names.insert(counter_style_name);
+ 
++    // Look up the document's stylesheets on each iteration: BindStyleSheet()
++    // below can synchronously flush pending notifications and mutate
++    // `document_to_css_style_sheets_`.
+     CSSCounterStyleRule* counter_style_rule =
+-        FindCSSRuleInSet<CSSCounterStyleRule>(
+-            *style_sheets->value,
++        FindCSSRuleInDocumentStyleSheets<CSSCounterStyleRule>(
++            document_to_css_style_sheets_, document,
+             [&counter_style_name](CSSCounterStyleRule& css_rule) {
+               return css_rule.name() == counter_style_name;
+             });
+@@ -4381,6 +4390,17 @@
+   return id;
+ }
+ 
++bool InspectorCSSAgent::IsStyleSheetBound(
++    InspectorStyleSheet* style_sheet) const {
++  CSSStyleSheet* page_style_sheet = style_sheet->PageStyleSheet();
++  if (!page_style_sheet) {
++    return false;
++  }
++  auto it = css_style_sheet_to_inspector_style_sheet_.find(page_style_sheet);
++  return it != css_style_sheet_to_inspector_style_sheet_.end() &&
++         it->value == style_sheet;
++}
++
+ InspectorStyleSheet* InspectorCSSAgent::InspectorStyleSheetForRule(
+     CSSStyleRule* rule) {
+   if (!rule)
+diff --git a/third_party/blink/renderer/core/inspector/inspector_css_agent.h b/third_party/blink/renderer/core/inspector/inspector_css_agent.h
+index 041180a..a2fd49a 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_css_agent.h
++++ b/third_party/blink/renderer/core/inspector/inspector_css_agent.h
+@@ -460,6 +460,10 @@
+ 
+   InspectorStyleSheet* BindStyleSheet(CSSStyleSheet*);
+   String UnbindStyleSheet(InspectorStyleSheet*);
++
++  // Returns true if `style_sheet` (must be non-null) is still the bound sheet
++  // for its page stylesheet.
++  bool IsStyleSheetBound(InspectorStyleSheet* style_sheet) const;
+   InspectorStyleSheet* InspectorStyleSheetForRule(CSSStyleRule*);
+ 
+   InspectorStyleSheet* CreateViaInspectorStyleSheet(Document*, bool);
+diff --git a/third_party/unrar/README.chromium b/third_party/unrar/README.chromium
+index 46732632..68f0104b 100644
+--- a/third_party/unrar/README.chromium
++++ b/third_party/unrar/README.chromium
+@@ -50,5 +50,8 @@
+     than 64 GB.
+ - Return a boolean from Unpack::Init() instead of terminating on invalid or
+   unsupported dictionary sizes (e.g., solid dictionary growth).
++- Reset DecodedSize across multithreaded unpack transitions, check DamagedData
++  before processing decoded items in unpack50mt.cpp, and avoid concurrent
++  TablesRead5 writes across worker threads in unpack50.cpp.
+ 
+ All these changes are included in one patch file (chromium_changes.patch)
+diff --git a/third_party/unrar/patches/chromium_changes.patch b/third_party/unrar/patches/chromium_changes.patch
+index 2dfccc4f..f70c515d9 100644
+--- a/third_party/unrar/patches/chromium_changes.patch
++++ b/third_party/unrar/patches/chromium_changes.patch
+@@ -1296,7 +1296,7 @@
+  
+    uint FiltPos;
+ diff --git a/src/unpack50.cpp b/src/unpack50.cpp
+-index 137ce8fa98800..75ccb40fa62b5 100644
++index 137ce8fa98800..5fe758556ee10 100644
+ --- a/src/unpack50.cpp
+ +++ b/src/unpack50.cpp
+ @@ -409,7 +409,7 @@ void Unpack::UnpWriteBuf()
+@@ -1308,6 +1308,22 @@
+  
+    // Choose the nearest among WriteBorder and WrPtr actual written border.
+    // If border is equal to UnpPtr, it means that we have MaxWinSize data ahead.
++@@ -703,9 +703,12 @@ bool Unpack::ReadTables(BitInput &Inp,UnpackBlockHeader &Header,UnpackBlockTable
++           Table[I++]=0;
++       }
++   }
++-  TablesRead5=true;
++-  if (!Inp.ExternalBuffer && Inp.InAddr>ReadTop)
++-    return false;
+++  if (!Inp.ExternalBuffer)
+++  {
+++    if (Inp.InAddr>ReadTop)
+++      return false;
+++    TablesRead5=true;
+++  }
++   MakeDecodeTables(&Table[0],&Tables.LD,NC);
++   uint DCodes=ExtraDist ? DCX : DCB;
++   MakeDecodeTables(&Table[NC],&Tables.DD,DCodes);
+ diff --git a/src/unpack50frag.cpp b/src/unpack50frag.cpp
+ index 9208405e04eb6..1e559d158821b 100644
+ --- a/src/unpack50frag.cpp
+@@ -1352,3 +1368,83 @@
+    LastAllocated=WinSize;
+  }
+  
++diff --git a/src/unpack50mt.cpp b/src/unpack50mt.cpp
++index 3d3fde59c4dca..1e7b7b6c36b83 100644
++--- a/src/unpack50mt.cpp
+++++ b/src/unpack50mt.cpp
++@@ -65,6 +65,8 @@ void Unpack::Unpack5MT(bool Solid)
++     UnpackThreadData *CurData=UnpThreadData+I;
++     CurData->LargeBlock=false;
++     CurData->Incomplete=false;
+++    CurData->DamagedData=false;
+++    CurData->DecodedSize=0;
++   }
++ 
++   UnpThreadData[0].BlockHeader=BlockHeader;
++@@ -122,6 +124,7 @@ void Unpack::Unpack5MT(bool Solid)
++           CurData->DamagedData=false;
++           CurData->HeaderRead=false;
++           CurData->TableRead=false;
+++          CurData->DecodedSize=0;
++         }
++ 
++         // We should not use 'last block in file' block flag here unless
++@@ -206,15 +209,16 @@ void Unpack::Unpack5MT(bool Solid)
++       for (uint Block=0;Block<BlockNumber;Block++)
++       {
++         UnpackThreadData *CurData=UnpThreadData+Block;
++-        if (!CurData->LargeBlock && !ProcessDecoded(*CurData) ||
++-            CurData->LargeBlock && !UnpackLargeBlock(*CurData) ||
++-            CurData->DamagedData)
+++        if (CurData->DamagedData ||
+++            !CurData->LargeBlock && !ProcessDecoded(*CurData) ||
+++            CurData->LargeBlock && !UnpackLargeBlock(*CurData))
++         {
++           Done=true;
++           break;
++         }
++         if (CurData->Incomplete)
++         {
+++          CurData->DecodedSize=0;
++           int BufPos=int(CurData->Inp.InBuf+CurData->Inp.InAddr-ReadBufMT);
++           if (DataSize<=BufPos) // Thread exceeded input buffer boundary.
++           {
++@@ -239,6 +243,7 @@ void Unpack::Unpack5MT(bool Solid)
++             UnpThreadData[0]=*CurData;
++             UnpThreadData[0].Decoded=Decoded;
++             UnpThreadData[0].DecodedAllocated=DecodedAllocated;
+++            UnpThreadData[0].DecodedSize=0;
++             CurData->Incomplete=false;
++           }
++ 
++@@ -290,6 +295,8 @@ void Unpack::Unpack5MT(bool Solid)
++ // Decode Huffman block and save decoded data to memory.
++ void Unpack::UnpackDecode(UnpackThreadData &D)
++ {
+++  D.DecodedSize=0;
+++
++   if (!D.TableRead)
++   {
++     D.TableRead=true;
++@@ -306,7 +313,6 @@ void Unpack::UnpackDecode(UnpackThreadData &D)
++     return;
++   }
++ 
++-  D.DecodedSize=0;
++   int BlockBorder=D.BlockHeader.BlockStart+D.BlockHeader.BlockSize-1;
++ 
++   // Reserve enough space even for filter entry.
++@@ -462,7 +468,13 @@ void Unpack::UnpackDecode(UnpackThreadData &D)
++ // Process decoded Huffman block data.
++ bool Unpack::ProcessDecoded(UnpackThreadData &D)
++ {
+++  if (D.DamagedData || D.DecodedSize>D.DecodedAllocated)
+++  {
+++    D.DecodedSize=0;
+++    return false;
+++  }
++   UnpackDecodedItem *Item=D.Decoded,*Border=D.Decoded+D.DecodedSize;
+++  D.DecodedSize=0;
++   while (Item<Border)
++   {
++     UnpPtr=WrapUp(UnpPtr);
+diff --git a/third_party/unrar/src/unpack50.cpp b/third_party/unrar/src/unpack50.cpp
+index 75ccb40..5fe7585 100644
+--- a/third_party/unrar/src/unpack50.cpp
++++ b/third_party/unrar/src/unpack50.cpp
+@@ -703,9 +703,12 @@
+           Table[I++]=0;
+       }
+   }
+-  TablesRead5=true;
+-  if (!Inp.ExternalBuffer && Inp.InAddr>ReadTop)
+-    return false;
++  if (!Inp.ExternalBuffer)
++  {
++    if (Inp.InAddr>ReadTop)
++      return false;
++    TablesRead5=true;
++  }
+   MakeDecodeTables(&Table[0],&Tables.LD,NC);
+   uint DCodes=ExtraDist ? DCX : DCB;
+   MakeDecodeTables(&Table[NC],&Tables.DD,DCodes);
+diff --git a/third_party/unrar/src/unpack50mt.cpp b/third_party/unrar/src/unpack50mt.cpp
+index 3d3fde59..1e7b7b6 100644
+--- a/third_party/unrar/src/unpack50mt.cpp
++++ b/third_party/unrar/src/unpack50mt.cpp
+@@ -65,6 +65,8 @@
+     UnpackThreadData *CurData=UnpThreadData+I;
+     CurData->LargeBlock=false;
+     CurData->Incomplete=false;
++    CurData->DamagedData=false;
++    CurData->DecodedSize=0;
+   }
+ 
+   UnpThreadData[0].BlockHeader=BlockHeader;
+@@ -122,6 +124,7 @@
+           CurData->DamagedData=false;
+           CurData->HeaderRead=false;
+           CurData->TableRead=false;
++          CurData->DecodedSize=0;
+         }
+ 
+         // We should not use 'last block in file' block flag here unless
+@@ -206,15 +209,16 @@
+       for (uint Block=0;Block<BlockNumber;Block++)
+       {
+         UnpackThreadData *CurData=UnpThreadData+Block;
+-        if (!CurData->LargeBlock && !ProcessDecoded(*CurData) ||
+-            CurData->LargeBlock && !UnpackLargeBlock(*CurData) ||
+-            CurData->DamagedData)
++        if (CurData->DamagedData ||
++            !CurData->LargeBlock && !ProcessDecoded(*CurData) ||
++            CurData->LargeBlock && !UnpackLargeBlock(*CurData))
+         {
+           Done=true;
+           break;
+         }
+         if (CurData->Incomplete)
+         {
++          CurData->DecodedSize=0;
+           int BufPos=int(CurData->Inp.InBuf+CurData->Inp.InAddr-ReadBufMT);
+           if (DataSize<=BufPos) // Thread exceeded input buffer boundary.
+           {
+@@ -239,6 +243,7 @@
+             UnpThreadData[0]=*CurData;
+             UnpThreadData[0].Decoded=Decoded;
+             UnpThreadData[0].DecodedAllocated=DecodedAllocated;
++            UnpThreadData[0].DecodedSize=0;
+             CurData->Incomplete=false;
+           }
+ 
+@@ -290,6 +295,8 @@
+ // Decode Huffman block and save decoded data to memory.
+ void Unpack::UnpackDecode(UnpackThreadData &D)
+ {
++  D.DecodedSize=0;
++
+   if (!D.TableRead)
+   {
+     D.TableRead=true;
+@@ -306,7 +313,6 @@
+     return;
+   }
+ 
+-  D.DecodedSize=0;
+   int BlockBorder=D.BlockHeader.BlockStart+D.BlockHeader.BlockSize-1;
+ 
+   // Reserve enough space even for filter entry.
+@@ -462,7 +468,13 @@
+ // Process decoded Huffman block data.
+ bool Unpack::ProcessDecoded(UnpackThreadData &D)
+ {
++  if (D.DamagedData || D.DecodedSize>D.DecodedAllocated)
++  {
++    D.DecodedSize=0;
++    return false;
++  }
+   UnpackDecodedItem *Item=D.Decoded,*Border=D.Decoded+D.DecodedSize;
++  D.DecodedSize=0;
+   while (Item<Border)
+   {
+     UnpPtr=WrapUp(UnpPtr);
