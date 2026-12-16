@@ -61,7 +61,7 @@ was added with (and 156 updated from .12 to .47).
     Early Stable 160.0.8195.44 (`160.0.8195.44_pre`, official, `~amd64`, Windows and Mac with
     .45, since 2026-12-16), which replaced 160.0.8195.19 (2026-12-09; masked since 2026-12-15 for
     lacking 65 of 159.0.8154.107's security fixes; it had replaced 159.0.8154.59);
-    the bleeding edge 160.0.8195.76_p1822_pre (`stable/fixes`; `beta/fixes` from 2026-12-02, before
+    the bleeding edge 160.0.8195.76_p1829_pre (`stable/fixes`; `beta/fixes` from 2026-12-02, before
     that `unstable/fixes`, and 160.0.8191.0, `canary`, until the branch point); the Linux Beta,
     161.0.8219.4 (2026-12-16), is being ported.
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
