@@ -10,7 +10,7 @@ EAPI=8
 # Chromium's ICU data (third_party/icu/filters). The Chromium ebuild runs it instead of using the
 # checked-in files. It is part of Chromium's tree, so its sources come from the
 # Chromium tarball; one slot per Chromium major version.
-CHROMIUM_TARBALL_PV="161.0.8219.4"
+CHROMIUM_TARBALL_PV="161.0.8219.8"
 
 # icu4x_datagen's Cargo.lock as cargo prunes it with the patch (no downloaders,
 # no ICU4X compiled data), minus CARGO_STUB_CRATES.
