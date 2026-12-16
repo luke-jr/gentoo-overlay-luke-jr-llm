@@ -1602,6 +1602,9 @@ chromium_regenerated_outputs() {
 	# ICU4X's baked data, Linux's (icu4x_datagen)
 	[[ -n ${ICU4X_DATAGEN_CLDR_VER} ]] &&
 		echo third_party/rust/icu4x_data/{sources.gni,src/lib.rs,src/data/common/}
+	# and, since 161, the Temporal IANA normalizer's data (icu4x_datagen's temporal.rs)
+	[[ -f tools/crates/icu4x_datagen/src/temporal.rs ]] &&
+		echo third_party/rust/icu4x_data/temporal/
 	# Dawn's (Tint's) generated BUILD.gn files; src/tint/BUILD.gn is written by hand
 	echo 'third_party/dawn/src/tint/*/**/BUILD.gn'
 	# abseil's BUILD.gn files (convert_bazel_to_gn.py; of the root BUILD.gn, only two lists)
@@ -1880,12 +1883,30 @@ chromium_regen_icu4x_data() {
 		"${d}/unicode/emoji/emoji-sequences.txt" || die
 	tar -xzf "${DISTDIR}/tzdata${ICU4X_DATAGEN_TZDB_VER}.tar.gz" -C "${d}/tzdb" || die
 	touch third_party/rust/icu4x_data/sources.gni || die
+	# 161 and later (icu4x_datagen's temporal.rs) also bakes the Temporal IANA normalizer from the
+	# tzdb (ICU4X_TZDB_DIR, which must be the TZVersion of third_party/icu/source/data/misc/
+	# zoneinfo64.txt: ICU4X_DATAGEN_TZDB_VER), and formats it itself with
+	# third_party/rust-toolchain/bin/rustfmt, in two steps the tree's rustfmt could not redo
+	# afterwards. Without that bundled toolchain, provide the selected Rust's rustfmt there for the
+	# run.
+	local tmp_rustfmt=
+	if [[ -f tools/crates/icu4x_datagen/src/temporal.rs && ! -e third_party/rust-toolchain/bin/rustfmt ]]; then
+		local rustfmt="${BROOT}/usr/bin/rustfmt-$([[ ${RUST_TYPE} == binary ]] && echo bin-)${RUST_SLOT}"
+		[[ -x ${rustfmt} ]] || die "${rustfmt} not found"
+		mkdir -p third_party/rust-toolchain/bin || die
+		ln -s "${rustfmt}" third_party/rust-toolchain/bin/rustfmt || die
+		tmp_rustfmt=1
+	fi
 	ICU4X_CLDR_DIR="${DISTDIR}/cldr-${ICU4X_DATAGEN_CLDR_VER}-json-full.zip" \
 		ICU4X_ICUEXPORT_DIR="${DISTDIR}/icu4x-icuexportdata-${ICU4X_DATAGEN_ICUEXPORT_VER}.zip" \
 		ICU4X_UNICODE_DIR="${d}/unicode" ICU4X_TZDB_DIR="${d}/tzdb" \
 		ICU4X_SEGMENTER_LSTM_DIR="${DISTDIR}/lstm_word_segmentation-${ICU4X_DATAGEN_LSTM_VER}-models.zip" \
 		"${BROOT}/usr/lib/chromium-icu4x-datagen/${CHROMIUM_ICU4X_DATAGEN_SLOT:-${PV%%.*}}/icu4x_datagen" generate --platforms common \
 		> "${T}/icu4x_datagen.log" 2>&1 || die "icu4x_datagen failed (see ${T}/icu4x_datagen.log)"
+	if [[ -n ${tmp_rustfmt} ]]; then
+		rm third_party/rust-toolchain/bin/rustfmt || die
+		rmdir --ignore-fail-on-non-empty third_party/rust-toolchain/bin third_party/rust-toolchain || die
+	fi
 	if [[ ! -e third_party/rust-toolchain/bin/rustfmt ]]; then
 		# As icu4x_datagen formats them (its mod.rs starts with @generated, which rustfmt skips
 		# in a file but not on stdin).
