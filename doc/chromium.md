@@ -341,8 +341,8 @@ OpenXR's with `USE=-openxr`, XNNPACK's RISC-V kernels).
 `160.0.8195.76_p1832_pre` is 160's bleeding-edge build: the 160.0.8195.76 tag (the newest of 160's release
 branch, `refs/branch-heads/8195`, cut 2026-12-01: 8195@{#1786}) plus the branch up to 8195@{#1832}
 (`files/chromium-160.0.8195.76-branch-fixes.patch`), from Google's lite
-tarball of 160.0.8195.41 (the newest of 160) plus
-`files/chromium-160.0.8195.41-to-160.0.8195.76.patch`:
+tarball of 160.0.8195.44 (the newest of 160) plus
+`files/chromium-160.0.8195.44-to-160.0.8195.76.patch`:
 `SLOT="stable/fixes"`, `~amd64 ~arm64`, since 160 became Google's Early Stable (160.0.8195.19/.20,
 2026-12-09); `beta/fixes` (no keywords) from 2026-12-02, when 160.0.8195.7 became the Linux Beta,
 `unstable/fixes` before. Before the branch point the port followed

@@ -44,9 +44,9 @@ CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
 # 160.0.8195.76, the 160 branch's newest tag (8195@{#1786}), has no tarball: built from Google's
-# lite tarball of 160.0.8195.41, the newest of 160, plus
-# files/chromium-160.0.8195.41-to-160.0.8195.76.patch (see its header).
-CHROMIUM_TARBALL_PV="160.0.8195.41"
+# lite tarball of 160.0.8195.44, the newest of 160, plus
+# files/chromium-160.0.8195.44-to-160.0.8195.76.patch (see its header).
+CHROMIUM_TARBALL_PV="160.0.8195.44"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
