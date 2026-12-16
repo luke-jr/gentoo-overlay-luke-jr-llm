@@ -43,8 +43,9 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 161.0.8219.4: Google's Linux Beta release of 161 (2026-12-16; refs/branch-heads/8219@{#11}),
-# from Google's lite tarball of it.
+# 161.0.8219.8 (refs/branch-heads/8219@{#24}): the newest tag of 161's branch with a tarball, from
+# Google's lite tarball of it. Google's Linux Beta is 161.0.8219.4 (2026-12-16; 8219@{#11}); the
+# tags after it add translations and changes for other platforms.
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
