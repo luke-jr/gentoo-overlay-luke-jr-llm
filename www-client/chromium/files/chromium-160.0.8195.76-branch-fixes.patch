@@ -1,10 +1,10 @@
 Chromium 160.0.8195.76 + the later changes of its release branch, up to
-d4d5a4090485bb181da3028e5a947ac3ce329b9d (refs/branch-heads/8195@{#1811}), for the
+2ee200b9a6f45db9e3bd22ecb697cfc281d38e79 (refs/branch-heads/8195@{#1812}), for the
 160.0.8195.76 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.76.patch). The newest change it carries is
-8195@{#1811}.
+8195@{#1812}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..d4d5a4090485 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..2ee200b9a6f4 and the
 dependencies whose DEPS revision changed: Skia 76fcf8104f8e..4a436a9a2f2c (under
 third_party/skia/), V8 0270a46d728e..450c1cf7be67 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.76
@@ -30,6 +30,7 @@ Commits contributing to it (oldest first):
   ae14dd9ed480 [M160] Disallow render throttling during lifecycle script callbacks (8195@{#1809})
   063cc7658deb Roll commits from side projects in M160 (V8 0270a46d728e..450c1cf7be67, 8195@{#1810})
   d4d5a4090485 [M160] Avoid running script under ScriptForbiddenScope during navigation abort (8195@{#1811})
+  2ee200b9a6f4 [M160] [Blink] Skip MarkContextChanged when ClearIfComposited is discarded (8195@{#1812})
 Dependency commits of those rolls that touch kept files:
   66632e836a29 [M160] [ganesh] Always key stroke cap for closed shapes (Skia: src/gpu/ganesh/GrStyle.cpp, src/gpu/ganesh/GrStyle.h, src/gpu/ganesh/geometry/GrStyledShape.cpp, src/gpu/ganesh/geometry/GrStyledShape.h)
   4a436a9a2f2c [M160] [ganesh] Prevent OOB reads from SW clip mask subsets (Skia: src/gpu/ganesh/ClipStack.cpp, src/gpu/ganesh/effects/GrTextureEffect.cpp)
@@ -37,7 +38,7 @@ Dependency commits of those rolls that touch kept files:
   450c1cf7be67 Version 16.0.141.28 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.76 tree; every patched file is byte-identical to its
-version at d4d5a4090485 (or Skia's 4a436a9a2f2c) (or V8's 450c1cf7be67).
+version at 2ee200b9a6f4 (or Skia's 4a436a9a2f2c) (or V8's 450c1cf7be67).
 
 Apply with git apply.
 
@@ -1744,6 +1745,126 @@ index 0b9a7662..be447da 100644
  
    if (ongoing_navigate_event_) {
      auto* script_state = ToScriptStateForMainWorld(window_->GetFrame());
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index e1a2649..f53e29fe 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -3500,15 +3500,18 @@
+ 
+   // Flush any pending implicit clears. This cannot be done after the
+   // user-requested clearBuffer call because of scissor test side effects.
+-  ClearIfComposited(kClearCallerDrawOrClear);
++  HowToClear how_to_clear = ClearIfComposited(kClearCallerDrawOrClear);
+ 
+   ContextGL()->ClearBufferfv(buffer, drawbuffer,
+                              value.subspan(src_offset).data());
+ 
+   // This might have been used to clear the color buffer of the default back
+-  // buffer. Notification is required to update the canvas.
+-  MarkContextChanged(kCanvasChanged,
+-                     CanvasPerformanceMonitor::DrawType::kOther);
++  // buffer. Notification is required to update the canvas unless the owed
++  // clear was discarded.
++  if (how_to_clear != kClearNeededButDiscarded) {
++    MarkContextChanged(kCanvasChanged,
++                       CanvasPerformanceMonitor::DrawType::kOther);
++  }
+ }
+ 
+ void WebGL2RenderingContextBase::clearBufferfi(GLenum buffer,
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h
+index b47dbbb7..9d1ed243 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.h
+@@ -8,6 +8,7 @@
+ #include <memory>
+ #include <optional>
+ 
++#include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_extension.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ 
+@@ -25,7 +26,8 @@
+ class WebGLUniformLocation;
+ class WebGLVertexArrayObject;
+ 
+-class WebGL2RenderingContextBase : public WebGLRenderingContextBase {
++class MODULES_EXPORT WebGL2RenderingContextBase
++    : public WebGLRenderingContextBase {
+  public:
+   void DestroyContext() override;
+ 
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 77543ff..974544b5 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -1917,9 +1917,13 @@
+   }
+ 
+   if (!GetDrawingBuffer()->BufferClearNeeded() ||
+-      (mask && framebuffer_binding_) ||
+-      (rasterizer_discard_enabled_ && caller == kClearCallerDrawOrClear))
++      (mask && framebuffer_binding_)) {
+     return kSkipped;
++  }
++
++  if (rasterizer_discard_enabled_ && caller == kClearCallerDrawOrClear) {
++    return kClearNeededButDiscarded;
++  }
+ 
+   if (isContextLost()) {
+     // Unlikely, but context was lost.
+@@ -3056,7 +3060,8 @@
+   ScopedRGBEmulationColorMask emulation_color_mask(this, color_mask_.data(),
+                                                    drawing_buffer_.get());
+ 
+-  if (ClearIfComposited(kClearCallerDrawOrClear, mask) != kCombinedClear) {
++  HowToClear how_to_clear = ClearIfComposited(kClearCallerDrawOrClear, mask);
++  if (how_to_clear != kCombinedClear) {
+     // If clearing the default back buffer's depth buffer, also clear the
+     // stencil buffer, if one was allocated implicitly. This avoids performance
+     // problems on some GPUs.
+@@ -3069,8 +3074,10 @@
+     }
+     ContextGL()->Clear(mask);
+   }
+-  MarkContextChanged(kCanvasChanged,
+-                     CanvasPerformanceMonitor::DrawType::kOther);
++  if (how_to_clear != kClearNeededButDiscarded) {
++    MarkContextChanged(kCanvasChanged,
++                       CanvasPerformanceMonitor::DrawType::kOther);
++  }
+ }
+ 
+ void WebGLRenderingContextBase::clearColor(GLfloat r,
+@@ -9148,8 +9155,9 @@
+ 
+ void WebGLRenderingContextBase::OnBeforeDrawCall(
+     CanvasPerformanceMonitor::DrawType draw_type) {
+-  ClearIfComposited(kClearCallerDrawOrClear);
+-  MarkContextChanged(kCanvasChanged, draw_type);
++  if (ClearIfComposited(kClearCallerDrawOrClear) != kClearNeededButDiscarded) {
++    MarkContextChanged(kCanvasChanged, draw_type);
++  }
+ }
+ 
+ void WebGLRenderingContextBase::DispatchContextLostEvent(TimerBase*) {
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+index 8b2344f6..0abd38a 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+@@ -1175,7 +1175,10 @@
+     kJustClear,
+     // Combine webgl.clear() API with the backbuffer clear, so webgl.clear()
+     // doesn't have to call glClear() again.
+-    kCombinedClear
++    kCombinedClear,
++    // A backbuffer clear is needed, but was skipped because the caller's
++    // operation is discarded (e.g., GL_RASTERIZER_DISCARD is enabled).
++    kClearNeededButDiscarded,
+   };
+   enum ClearCaller {
+     // Caller of ClearIfComposited is a user-level draw or clear call.
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 index 670d5a1..0875ab99 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
