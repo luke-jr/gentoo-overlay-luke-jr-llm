@@ -1675,7 +1675,7 @@ chromium_regenerated_outputs() {
 		third_party/re2/src/re2/{unicode_groups,unicode_casefold,perl_groups}.cc
 	# Bison's and Ragel's output
 	echo third_party/blink/renderer/core/xml/xpath_grammar_generated.{cc,h} \
-		third_party/emoji-segmenter/src/emoji_presentation_scanner.c
+		third_party/emoji-segmenter/$(_chromium_emoji_segmenter_dir)/emoji_presentation_scanner.c
 	use !system-harfbuzz &&
 		echo third_party/harfbuzz/src/src/hb-{buffer-deserialize-json,buffer-deserialize-text-glyphs}.hh \
 			third_party/harfbuzz/src/src/hb-{buffer-deserialize-text-unicode,number-parser}.hh \
@@ -1693,7 +1693,7 @@ chromium_regenerated_outputs() {
 			third_party/harfbuzz/src/src/hb-{ucd-table,unicode-emoji-table}.hh \
 			third_party/harfbuzz/src/src/hb-ot-shaper-{indic-table,vowel-constraints}.cc
 	fi
-	use !prebuilt-chromedriver-atoms && echo third_party/selenium-atoms/atoms.{h,cc}
+	use !prebuilt-chromedriver-atoms && echo "$(_chromium_selenium_atoms_dir)"/atoms.{h,cc}
 	# nasm's tables (its PERLREQ_CLEANABLE), configure output and zlib's tables; config/config.h is
 	# Chromium's own, config/config-mac.h only edited
 	local n=third_party/nasm
@@ -2493,7 +2493,8 @@ chromium_regen_bison_ragel() {
 	# the overlay's dev-util/ragel:6 (ragel-6).
 	local ragel=ragel-6
 	has_version -b "=dev-util/ragel-6.10*:0" && ragel=ragel
-	( cd third_party/emoji-segmenter/src && "${ragel}" -F1 emoji_presentation_scanner.rl ) ||
+	( cd "third_party/emoji-segmenter/$(_chromium_emoji_segmenter_dir)" &&
+		"${ragel}" -F1 emoji_presentation_scanner.rl ) ||
 		die "Failed to regenerate the emoji presentation scanner"
 	if use !system-harfbuzz; then
 		pushd third_party/harfbuzz/src/src >/dev/null || die
@@ -2665,6 +2666,18 @@ chromium_regen_harfbuzz_tables() {
 	fi
 }
 
+# The directories of the emoji presentation scanner's sources and of chromedriver's atoms, which
+# 161 moved (third_party/emoji-segmenter/src to upstream/, third_party/selenium-atoms/atoms.* to
+# src/).
+_chromium_emoji_segmenter_dir() {
+	[[ -d third_party/emoji-segmenter/upstream ]] && echo upstream || echo src
+}
+_chromium_selenium_atoms_dir() {
+	# The directory, not atoms.h: src_prepare moves that out before the atoms are rebuilt.
+	[[ -d third_party/selenium-atoms/src ]] && echo third_party/selenium-atoms/src ||
+		echo third_party/selenium-atoms
+}
+
 chromium_regen_selenium_atoms() {
 	if use !prebuilt-chromedriver-atoms; then
 		# chromedriver's atoms (third_party/selenium-atoms/atoms.{h,cc}: JavaScript it runs in pages
@@ -2678,10 +2691,13 @@ chromium_regen_selenium_atoms() {
 		grep -qx "Revision: ${SELENIUM_COMMIT}" third_party/selenium-atoms/README.chromium ||
 			die "third_party/selenium-atoms is not from Selenium ${SELENIUM_COMMIT}"
 		local selenium="${WORKDIR}/selenium-${SELENIUM_COMMIT}"
-		patch -d "${selenium}" -p1 < third_party/selenium-atoms/patch.diff > "${T}/selenium-patch.log" ||
-			die "Failed to apply third_party/selenium-atoms/patch.diff"
+		# 161 moved the patch to patches/ and the atoms to src/.
+		local patch=third_party/selenium-atoms/patch.diff
+		[[ -f ${patch} ]] || patch=third_party/selenium-atoms/patches/patch.diff
+		patch -d "${selenium}" -p1 < "${patch}" > "${T}/selenium-patch.log" ||
+			die "Failed to apply ${patch}"
 		"${EPYTHON}" -B "${FILESDIR}/chromium-selenium-atoms.py" "${selenium}" \
-			"${BROOT}/usr/bin/esbuild-${ESBUILD_VER}" third_party/selenium-atoms ||
+			"${BROOT}/usr/bin/esbuild-${ESBUILD_VER}" "$(_chromium_selenium_atoms_dir)" ||
 			die "Failed to build chromedriver's Selenium atoms"
 	fi
 }
