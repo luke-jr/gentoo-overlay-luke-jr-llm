@@ -1,0 +1,1787 @@
+Chromium 160.0.8195.47 + the later changes of its release branch, up to
+69f373f93e97a92bde13249e8fc808a567419980 (refs/branch-heads/8195@{#1774}), for the
+160.0.8195.47 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.11-to-160.0.8195.47.patch). The newest change it carries is
+8195@{#1774}.
+
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.47..69f373f93e97 and the
+dependency whose DEPS revision changed: ANGLE 69076251d8de..1874dec569e3 (under
+third_party/angle/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
+(filter.py --branch-fixes, against the 160.0.8195.47 tree's files): left out are files not
+in the release tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN
+files kept), translations other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer
+updates. chrome/VERSION (the branch's "Incrementing VERSION" commits after the 160.0.8195.47
+tag are not tags yet), the DEPS files and the stamp files stay at 160.0.8195.47.
+
+Commits contributing to it (oldest first):
+  b13ac87462f6 [M160] [ContextualTasks] Fix teardown crash on submit (8195@{#1760})
+  05979fe3d24f [M160] Retarget Event.target while default event handlers run (8195@{#1762})
+  691a11cb78e1 [M160] [Focus] Guard Focused Tab Group Restore to Whole-Window Restores (8195@{#1763})
+  ab3e1c25fa2b [M160] Disable desktop IME for date/time picker sub-fields (8195@{#1764})
+  26a7c7809208 [M160] LevelDB: disable reuse_logs (8195@{#1765})
+  194466004502 [M160] Blockfile: abort CreateEntry if fatal error detected early (8195@{#1767})
+  bd2d9749a3cd Roll commits from side projects in M160 (ANGLE 69076251d8de..1874dec569e3, 8195@{#1769})
+  a5c89757c6f7 [M160] [Download Service] Don't use Entry after client calls that can free it (8195@{#1770})
+  92e203308ea1 [M160] [omnibox] Gate ContextualSearchboxHandler tab lookups on Profile (8195@{#1773})
+  69f373f93e97 [M160] [omnibox] Validate Profile and window in WebuiOmniboxHandler (8195@{#1774})
+Dependency commits of those rolls that touch kept files:
+  1874dec569e3 [M160] GL: Update VAO shadow binding before releasing old buffer (ANGLE: src/libANGLE/renderer/gl/StateManagerGL.cpp, src/libANGLE/renderer/gl/VertexArrayGL.cpp, src/libANGLE/renderer/gl/VertexArrayGL.h)
+
+Checked: applies to the 160.0.8195.47 tree; every patched file is byte-identical to its
+version at 69f373f93e97 (or ANGLE's 1874dec569e3).
+
+Apply with git apply.
+
+diff --git a/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc b/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc
+index 984ced1..dff6401 100644
+--- a/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc
++++ b/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc
+@@ -292,6 +292,7 @@
+   base::FileEnumerator enumerator(
+       user_data_dir, true /* recursive */,
+       base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
++  std::vector<std::pair<base::FilePath, std::string>> leveldb_current_files;
+   for (base::FilePath path = enumerator.Next(); !path.empty();
+        path = enumerator.Next()) {
+     // Remove |user_data_dir| part from path.
+@@ -321,56 +322,10 @@
+                     << hostname;
+     }
+ 
+-    // Check leveldb content.
++    // Make a note of LevelDB DBs and check them later. Simply opening a DB can
++    // change its files (.log, MANIFEST).
+     if (check_leveldb_content && path.BaseName().AsUTF8Unsafe() == "CURRENT") {
+-      // LevelDB instances consist of a folder where most files have variable
+-      // names that contain a revision number.
+-      // All leveldb folders have a "CURRENT" file that points to the current
+-      // manifest. We consider all folders with a CURRENT file to be leveldb
+-      // instances and try to open them.
+-      std::unique_ptr<leveldb::DB> db;
+-      std::string db_file = path.DirName().AsUTF8Unsafe();
+-      auto status = leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
+-
+-      // The database may still be locked. In particular this happens when a
+-      // DB is not closed on shutdown (some tasks are skipped for the sake of
+-      // performance). Move the LOCK file so that we can open the database,
+-      // clear the bookkeeping in `FilesystemImpl`, and try again to open it.
+-      // Unfortunately this hack doesn't work on Windows where an open file
+-      // can't be moved.
+-      bool break_leveldb_locks = strict_checking;
+-#if BUILDFLAG(IS_WIN)
+-      break_leveldb_locks = false;
+-#endif
+-      if (!status.ok() && break_leveldb_locks) {
+-        base::FilePath lock_file = path.DirName().AppendASCII("LOCK");
+-        storage::FilesystemImpl::UnlockFileLocal(lock_file);
+-        EXPECT_TRUE(base::ReplaceFile(
+-            lock_file, lock_file.AddExtensionASCII("old"), nullptr))
+-            << "Failed to move lock file: " << lock_file;
+-        status = leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
+-      }
+-      if (status.ok()) {
+-        std::unique_ptr<leveldb::Iterator> it(
+-            db->NewIterator(leveldb::ReadOptions()));
+-        for (it->SeekToFirst(); it->Valid(); it->Next()) {
+-          std::string entry =
+-              it->key().ToString() + ":" + it->value().ToString();
+-          if (entry.contains(hostname)) {
+-            ADD_FAILURE() << "Found leveldb entry: " << file << " " << entry;
+-          }
+-        }
+-      } else {
+-        std::string output = base::StrCat(
+-            {"Could not open leveldb file: ", file, " - ", status.ToString()});
+-        if (break_leveldb_locks) {
+-          ADD_FAILURE() << output;
+-        } else {
+-          // TODO(crbug.com/40784064): Most databases are already open and
+-          // the LOCK prevents us from accessing them.
+-          LOG(INFO) << output;
+-        }
+-      }
++      leveldb_current_files.emplace_back(path, file);
+     }
+ 
+     // TODO(crbug.com/40577815): Add support for sqlite and other formats that
+@@ -400,6 +355,61 @@
+                     << partial_content_b64;
+     }
+   }
++
++  // Check leveldb content by opening databases. Since LevelDB compresses its
++  // contents, plaintext scans won't catch much.
++  for (const auto& [path, printable_filename] : leveldb_current_files) {
++    // LevelDB instances consist of a folder where most files have variable
++    // names that contain a revision number.
++    // All leveldb folders have a "CURRENT" file that points to the current
++    // manifest. We consider all folders with a CURRENT file to be leveldb
++    // instances and try to open them.
++    std::unique_ptr<leveldb::DB> db;
++    std::string db_file = path.DirName().AsUTF8Unsafe();
++    leveldb::Status status =
++        leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
++
++    // The database may still be locked. In particular this happens when a
++    // DB is not closed on shutdown (some tasks are skipped for the sake of
++    // performance). Move the LOCK file so that we can open the database,
++    // clear the bookkeeping in `FilesystemImpl`, and try again to open it.
++    // Unfortunately this hack doesn't work on Windows where an open file
++    // can't be moved.
++    bool break_leveldb_locks = strict_checking;
++#if BUILDFLAG(IS_WIN)
++    break_leveldb_locks = false;
++#endif
++    if (!status.ok() && break_leveldb_locks) {
++      base::FilePath lock_file = path.DirName().AppendASCII("LOCK");
++      storage::FilesystemImpl::UnlockFileLocal(lock_file);
++      EXPECT_TRUE(base::ReplaceFile(
++          lock_file, lock_file.AddExtensionASCII("old"), nullptr))
++          << "Failed to move lock file: " << lock_file;
++      status = leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
++    }
++    if (status.ok()) {
++      std::unique_ptr<leveldb::Iterator> it(
++          db->NewIterator(leveldb::ReadOptions()));
++      for (it->SeekToFirst(); it->Valid(); it->Next()) {
++        std::string entry = it->key().ToString() + ":" + it->value().ToString();
++        if (entry.contains(hostname)) {
++          ADD_FAILURE() << "Found leveldb entry: " << printable_filename << " "
++                        << entry;
++        }
++      }
++    } else {
++      std::string output =
++          base::StrCat({"Could not open leveldb file: ", printable_filename,
++                        " - ", status.ToString()});
++      if (break_leveldb_locks) {
++        ADD_FAILURE() << output;
++      } else {
++        // TODO(crbug.com/40784064): Most databases are already open and
++        // the LOCK prevents us from accessing them.
++        LOG(INFO) << output;
++      }
++    }
++  }
+ }
+ 
+ std::unique_ptr<BrowsingDataModel>
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+index c5988b2..52eff60d 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+@@ -525,19 +525,22 @@
+     std::move(callback).Run(std::nullopt);
+     return;
+   }
++  Profile* profile =
++      Profile::FromBrowserContext(render_frame_host().GetBrowserContext());
+   tab_favicon_helper_.WaitForTabFaviconLoad(
+-      tab_id, base::BindOnce(
+-                  [](base::WeakPtr<ContextualTasksExtensionHandler> self,
+-                     int32_t tab_id, WaitForTabFaviconLoadCallback callback,
+-                     const std::optional<GURL>& favicon_data_url) {
+-                    std::move(callback).Run(
+-                        (self && favicon_data_url.has_value() &&
+-                         IsTabSharable(self->render_frame_host(), tab_id,
+-                                       /*allow_empty_url=*/false))
+-                            ? favicon_data_url
+-                            : std::nullopt);
+-                  },
+-                  weak_ptr_factory_.GetWeakPtr(), tab_id, std::move(callback)));
++      tab_id, profile,
++      base::BindOnce(
++          [](base::WeakPtr<ContextualTasksExtensionHandler> self,
++             int32_t tab_id, WaitForTabFaviconLoadCallback callback,
++             const std::optional<GURL>& favicon_data_url) {
++            std::move(callback).Run(
++                (self && favicon_data_url.has_value() &&
++                 IsTabSharable(self->render_frame_host(), tab_id,
++                               /*allow_empty_url=*/false))
++                    ? favicon_data_url
++                    : std::nullopt);
++          },
++          weak_ptr_factory_.GetWeakPtr(), tab_id, std::move(callback)));
+ #else
+   std::move(callback).Run(std::nullopt);
+ #endif
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc b/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc
+index 56de195..6f6d6f6 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc
+@@ -323,7 +323,7 @@
+ ContextualTasksInteractiveTestBase::BuildMockAimServiceInstance(
+     content::BrowserContext* context) {
+   Profile* profile = Profile::FromBrowserContext(context);
+-  auto mock = std::make_unique<MockAimEligibilityService>(
++  auto mock = std::make_unique<testing::NiceMock<MockAimEligibilityService>>(
+       CHECK_DEREF(profile->GetPrefs()), /*template_url_service=*/nullptr,
+       /*url_loader_factory=*/nullptr,
+       IdentityManagerFactory::GetForProfile(profile));
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils.cc b/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
+index f0a33b1..ead538bb 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
+@@ -463,6 +463,15 @@
+   }
+ }
+ 
++tabs::TabInterface* GetTabForProfile(int32_t tab_id,
++                                     const Profile* expected_profile) {
++  if (!expected_profile) {
++    return nullptr;
++  }
++  tabs::TabInterface* const tab = tabs::TabHandle(tab_id).Get();
++  return (tab && tab->GetProfile() == expected_profile) ? tab : nullptr;
++}
++
+ #if !BUILDFLAG(IS_ANDROID)
+ void RemoveTabUnderline(int32_t tab_id,
+                         BrowserWindowInterface* browser_window_interface,
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils.h b/chrome/browser/contextual_tasks/contextual_tasks_utils.h
+index 5f65460..3d8bc36 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_CONTEXTUAL_TASKS_CONTEXTUAL_TASKS_UTILS_H_
+ #define CHROME_BROWSER_CONTEXTUAL_TASKS_CONTEXTUAL_TASKS_UTILS_H_
+ 
++#include <cstdint>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -125,6 +126,13 @@
+ // the given profile.
+ bool CanShareTabContext(Profile* profile);
+ 
++// Resolves `tab_id` via `tabs::TabHandle` and returns the tab only if
++// `expected_profile` is non-null and matches `tab->GetProfile()` exactly (so
++// regular and OTR profiles never match each other). `tabs::TabHandle` values
++// are process-global; use this instead of `Get()` for renderer-supplied IDs.
++tabs::TabInterface* GetTabForProfile(int32_t tab_id,
++                                     const Profile* expected_profile);
++
+ // Creates the image encoding options used for uploading images and tab
+ // viewports.
+ lens::ImageEncodingOptions CreateImageEncodingOptions();
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+index c259856..9338b68 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+@@ -1171,6 +1171,9 @@
+     contextual_search::ContextUploadStatus context_upload_status,
+     const std::optional<contextual_search::ContextUploadErrorType>&
+         error_type) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   if (contextual_search::IsTerminalContextStatus(context_upload_status)) {
+     pending_context_uploads_.erase(context_token);
+     if (context_upload_status ==
+@@ -1204,6 +1207,9 @@
+ void ContextualTasksWebContentsUserData::OnTaskUpdated(
+     const ContextualTask& task,
+     ContextualTasksService::TriggerSource source) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   auto* page_state =
+       PageSearchState::GetForPage(GetWebContents().GetPrimaryPage());
+   if (!page_state || !page_state->synced_thread_title.has_value()) {
+@@ -1246,6 +1252,9 @@
+ void ContextualTasksWebContentsUserData::OnTaskDisassociatedFromTab(
+     const base::Uuid& task_id,
+     SessionID tab_id) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   if (GetEffectiveTaskId() != task_id) {
+     return;
+   }
+@@ -1297,8 +1306,30 @@
+   }
+ }
+ 
++void ContextualTasksWebContentsUserData::WebContentsDestroyed() {
++  // Invalidate WeakPtrs and abandon any pending submit before
++  // `SupportsUserData::~SupportsUserData()` destroys sibling user data in
++  // arbitrary order.
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  pending_submit_.reset();
++  query_contextualizer_.reset();
++  if (auto* session_handle = GetExistingContextualSessionHandle()) {
++    session_handle->CancelAllPendingTabContextCaptures();
++  }
++  ObserveContextController(nullptr);
++  contextual_tasks_service_observation_.Reset();
++  session_changed_subscription_ = {};
++  tab_context_subscription_ = {};
++  subscribed_session_handle_ = nullptr;
++  input_state_subscription_ = {};
++  subscribed_model_ = nullptr;
++}
++
+ void ContextualTasksWebContentsUserData::HandleOnSubmitQueryRequest(
+     std::string_view query_text) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   auto& page_state = GetPrimaryPageSearchState();
+   page_state.is_zero_state = false;
+   page_state.has_known_page_state = true;
+@@ -1447,6 +1478,10 @@
+   return tabs;
+ }
+ 
++bool ContextualTasksWebContentsUserData::IsWebContentsBeingDestroyed() const {
++  return !web_contents() || web_contents()->IsBeingDestroyed();
++}
++
+ void ContextualTasksWebContentsUserData::OnSubmitQueryContextualized() {
+   if (!pending_submit_.has_value()) {
+     return;
+@@ -1456,6 +1491,10 @@
+ }
+ 
+ void ContextualTasksWebContentsUserData::MaybeFinishPendingSubmit() {
++  if (IsWebContentsBeingDestroyed()) {
++    pending_submit_.reset();
++    return;
++  }
+   if (!pending_submit_.has_value() || !pending_submit_->contextualized) {
+     return;
+   }
+@@ -1521,7 +1560,8 @@
+ }
+ 
+ void ContextualTasksWebContentsUserData::OnPageContextIneligible() {
+-  if (!pending_submit_.has_value() || !GetIsProtectedPageErrorEnabled()) {
++  if (IsWebContentsBeingDestroyed() || !pending_submit_.has_value() ||
++      !GetIsProtectedPageErrorEnabled()) {
+     return;
+   }
+   auto* browser = GetBrowserWindowInterface();
+@@ -2013,7 +2053,7 @@
+ 
+ void ContextualTasksWebContentsUserData::OnInputStateChanged(
+     const omnibox::InputState& state) {
+-  if (!subscribed_model_) {
++  if (!subscribed_model_ || IsWebContentsBeingDestroyed()) {
+     return;
+   }
+ 
+@@ -2059,6 +2099,10 @@
+ 
+ void ContextualTasksWebContentsUserData::OnSessionChanged(
+     contextual_search::ContextualSearchSessionHandle* session_handle) {
++  if (IsWebContentsBeingDestroyed()) {
++    MaybeRefreshTabContextSubscription(nullptr);
++    return;
++  }
+   if (MaybeRefreshTabContextSubscription(session_handle)) {
+     UpdateContextLibraryInputState();
+   }
+@@ -2092,7 +2136,7 @@
+   // Defer intermediate updates while adding an implicit tab (before
+   // `implicit_tab_` records its token) or performing multi-step session clears
+   // ahead of `ClearFiles()`.
+-  if (defer_tab_context_updates_) {
++  if (defer_tab_context_updates_ || IsWebContentsBeingDestroyed()) {
+     return;
+   }
+   UpdateContextLibraryInputState();
+@@ -2277,6 +2321,9 @@
+ 
+ contextual_search::ContextualSearchSessionHandle*
+ ContextualTasksWebContentsUserData::GetOrCreateContextualSessionHandle() {
++  if (IsWebContentsBeingDestroyed()) {
++    return nullptr;
++  }
+   content::WebContents* web_contents = &GetWebContents();
+   auto* helper = ContextualSearchWebContentsHelper::GetOrCreateForWebContents(
+       web_contents);
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+index b4aa0c0d..43b629d 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+@@ -262,6 +262,7 @@
+   void RenderFrameHostChanged(content::RenderFrameHost* old_host,
+                               content::RenderFrameHost* new_host) override;
+   void RenderFrameDeleted(content::RenderFrameHost* render_frame_host) override;
++  void WebContentsDestroyed() override;
+ 
+   void HandleOnSubmitQueryRequest(std::string_view query_text = {});
+   void HandleOpenLinkInSidePanelMode(std::string_view url);
+@@ -455,6 +456,10 @@
+   // Returns the delayed tabs in `session_handle` to upload on submit.
+   std::vector<int32_t> GetPendingDelayedTabs(
+       contextual_search::ContextualSearchSessionHandle& session_handle);
++  // Returns true once the `WebContents` begins teardown (`IsBeingDestroyed()`)
++  // or after `WebContentsObserver::ResetWebContents()` clears `web_contents()`
++  // ahead of `SupportsUserData::~SupportsUserData()`.
++  bool IsWebContentsBeingDestroyed() const;
+   // Marks `pending_submit_` as contextualized once `query_contextualizer_`
+   // finishes and attempts to complete the submission.
+   void OnSubmitQueryContextualized();
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+index 5331294..8ba1085 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+@@ -471,17 +471,20 @@
+     return;
+   }
+ 
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
+-  if (!tab || tab->GetProfile() != profile_) {
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  if (!tab) {
+     std::move(callback).Run(std::nullopt);
+     return;
+   }
+ 
+   lens::TabContextualizationController* tab_context_controller =
+       lens::TabContextualizationController::From(tab);
+-
+   content::WebContents* web_contents = tab->GetContents();
++  if (!tab_context_controller || !web_contents) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++
+   tab_context_controller->CaptureScreenshot(
+       CreateTabPreviewEncodingOptions(web_contents),
+       base::BindOnce(&ContextualSearchboxHandler::OnPreviewReceived,
+@@ -491,6 +494,10 @@
+ void ContextualSearchboxHandler::OnPreviewReceived(
+     GetTabPreviewCallback callback,
+     const SkBitmap& preview_bitmap) {
++  if (!IsContextualSearchTabSharingEligible()) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
+   std::move(callback).Run(
+       preview_bitmap.isNull()
+           ? std::nullopt
+@@ -515,14 +522,23 @@
+ void ContextualSearchboxHandler::WaitForTabFaviconLoad(
+     int32_t tab_id,
+     WaitForTabFaviconLoadCallback callback) {
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
+-  if (!tab || tab->GetProfile() != profile_) {
++  if (!IsContextualSearchTabSharingEligible()) {
+     std::move(callback).Run(std::nullopt);
+     return;
+   }
+-
+-  tab_favicon_helper_->WaitForTabFaviconLoad(tab_id, std::move(callback));
++  tab_favicon_helper_->WaitForTabFaviconLoad(
++      tab_id, profile_,
++      base::BindOnce(
++          [](base::WeakPtr<ContextualSearchboxHandler> self,
++             WaitForTabFaviconLoadCallback callback,
++             const std::optional<GURL>& favicon_data_url) {
++            if (!self || !self->IsContextualSearchTabSharingEligible()) {
++              std::move(callback).Run(std::nullopt);
++              return;
++            }
++            std::move(callback).Run(favicon_data_url);
++          },
++          weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+ }
+ 
+ // Helper class that observes the WebContents of the active tab for navigation.
+@@ -630,13 +646,15 @@
+               web_contents,
+               this,
+               screenshare_delegate)) {
+-  if (auto* aim_eligibility_service =
+-          AimEligibilityServiceFactory::GetForProfile(profile)) {
+-    aim_eligibility_subscription_ =
+-        aim_eligibility_service->RegisterEligibilityChangedCallback(
+-            base::BindRepeating(
+-                &ContextualSearchboxHandler::OnAimEligibilityChanged,
+-                weak_ptr_factory_.GetWeakPtr()));
++  if (profile) {
++    if (auto* aim_eligibility_service =
++            AimEligibilityServiceFactory::GetForProfile(profile)) {
++      aim_eligibility_subscription_ =
++          aim_eligibility_service->RegisterEligibilityChangedCallback(
++              base::BindRepeating(
++                  &ContextualSearchboxHandler::OnAimEligibilityChanged,
++                  weak_ptr_factory_.GetWeakPtr()));
++    }
+   }
+   InitializeInputStateModel();
+   tab_favicon_helper_ = std::make_unique<ContextualSearchboxTabFaviconHelper>();
+@@ -647,13 +665,16 @@
+   ObserveEmbeddingWindowTabs();
+ 
+   contextual_tasks_context_service_ =
+-      contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
+-          profile);
++      profile ? contextual_tasks::ContextualTasksContextServiceFactory::
++                    GetForProfile(profile)
++              : nullptr;
+   if (contextual_tasks_context_service_ && IsSmartTabSharingActive()) {
+     contextual_tasks_context_service_->EnsureObservingPageEmbeddingsService();
+   }
+   contextual_tasks_service_ =
+-      contextual_tasks::ContextualTasksServiceFactory::GetForProfile(profile);
++      profile ? contextual_tasks::ContextualTasksServiceFactory::GetForProfile(
++                    profile)
++              : nullptr;
+   // It is safe to use base::Unretained(this) here because `desktop_delegate_`
+   // is owned by `this` and will be destroyed when `this` is destroyed,
+   // cancelling any pending callbacks.
+@@ -869,7 +890,7 @@
+     if (!tab_info->is_loading) {
+       continue;
+     }
+-    tabs::TabInterface* tab = tabs::TabHandle(tab_info->tab_id).Get();
++    tabs::TabInterface* tab = GetTabForProfile(tab_info->tab_id);
+     if (!tab || !tab->GetContents()) {
+       continue;
+     }
+@@ -1340,9 +1361,10 @@
+     AddTabContextCallback callback) {
+   // TODO(crbug.com/458050417): Move more of the tab context logic to
+   // ContextualSessionHandle.
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
+-  if (!tab || tab->GetProfile() != profile_) {
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  lens::TabContextualizationController* const tab_contextualization_controller =
++      tab ? lens::TabContextualizationController::From(tab) : nullptr;
++  if (!tab || !tab_contextualization_controller) {
+     if (contextual_search::
+             ContextualSearchSessionHandle* contextual_session_handle =
+                 GetContextualSessionHandle()) {
+@@ -1369,8 +1391,6 @@
+     }
+   }
+ 
+-  lens::TabContextualizationController* tab_contextualization_controller =
+-      lens::TabContextualizationController::From(tab);
+   auto* contextual_session_handle = GetContextualSessionHandle();
+   auto fetch = std::make_unique<TabContextFetch>();
+   fetch->tab_id = tab_id;
+@@ -1435,12 +1455,22 @@
+     return;
+   }
+ 
+-  if (!contextual_search::ContextualSearchService::IsContextSharingEnabled(
++  if (!profile_ ||
++      !contextual_search::ContextualSearchService::IsContextSharingEnabled(
+           profile_->GetPrefs())) {
+     std::move(callback).Run(base::unexpected(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+     return;
+   }
++  // Validate before mutating session state or minting a token;
++  // `ContinueAddTabContext()` re-checks for subclass callers that mint their
++  // own token directly.
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  if (!tab || !lens::TabContextualizationController::From(tab)) {
++    std::move(callback).Run(base::unexpected(
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
++    return;
++  }
+   auto* contextual_session_handle = GetContextualSessionHandle();
+   if (!contextual_session_handle) {
+     std::move(callback).Run(base::unexpected(
+@@ -1912,6 +1942,11 @@
+   return true;
+ }
+ 
++tabs::TabInterface* ContextualSearchboxHandler::GetTabForProfile(
++    int32_t tab_id) {
++  return contextual_tasks::GetTabForProfile(tab_id, profile_);
++}
++
+ void ContextualSearchboxHandler::RecordTabAddedMetric(
+     tabs::TabInterface* const tab,
+     bool is_tab_suggestion_chip) {
+@@ -2531,7 +2566,7 @@
+   }
+   auto* tab_contextualization_controller =
+       lens::TabContextualizationController::From(
+-          tabs::TabHandle(fetch.tab_id).Get());
++          GetTabForProfile(fetch.tab_id));
+   if (tab_contextualization_controller) {
+     tab_contextualization_controller->CancelPageContextRequest(context_token);
+   }
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h
+index d2991bf..6d74580b 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h
+@@ -303,12 +303,14 @@
+ 
+   virtual bool SessionHandleHasPreviousSubmittedThreadContext();
+ 
+-  // Continues the process of adding tab context for a given `tab_id`.
+-  // This method is used when a `context_token` has already been generated
+-  // (e.g., by a composebox handler's AddTabContext) and the tab context needs
+-  // to be associated with that specific token. This differs from
++  // Continues the process of adding tab context for a given `tab_id` belonging
++  // to `profile_`. This method is used when a `context_token` has already been
++  // generated (e.g., by a composebox handler's AddTabContext) and the tab
++  // context needs to be associated with that specific token. This differs from
+   // `AddTabContext` since `AddTabContext` generates a new context token
+-  // associated with a session handle.
++  // associated with a session handle. If `tab_id` does not resolve to a
++  // contextualizable tab in `profile_`, removes `context_token` from the
++  // session handle and fails via `callback`.
+   void ContinueAddTabContext(int32_t tab_id,
+                              bool delay_upload,
+                              base::UnguessableToken context_token,
+@@ -506,6 +508,9 @@
+   // state changes mid-session.
+   virtual bool IsContextualSearchTabSharingEligible() const;
+ 
++  // Resolves `tab_id` and returns the tab only if it belongs to `profile_`.
++  tabs::TabInterface* GetTabForProfile(int32_t tab_id);
++
+   base::WeakPtr<contextual_search::InputStateModel>
+   GetOrCreateInputStateModel();
+ 
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc
+index f33bc51..bdbebbd 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc
+@@ -11,6 +11,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/timer/timer.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+ #include "components/favicon/content/content_favicon_driver.h"
+ #include "components/favicon/core/favicon_driver_observer.h"
+ #include "components/tabs/public/tab_interface.h"
+@@ -143,9 +144,10 @@
+ 
+ void ContextualSearchboxTabFaviconHelper::WaitForTabFaviconLoad(
+     int32_t tab_id,
++    const Profile* expected_profile,
+     base::OnceCallback<void(const std::optional<GURL>&)> callback) {
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
++  tabs::TabInterface* const tab =
++      contextual_tasks::GetTabForProfile(tab_id, expected_profile);
+   if (!tab || !tab->GetContents()) {
+     std::move(callback).Run(std::nullopt);
+     return;
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h
+index a6475cbaa..88f611fd 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_WEBUI_CR_COMPONENTS_SEARCHBOX_CONTEXTUAL_SEARCHBOX_TAB_FAVICON_HELPER_H_
+ #define CHROME_BROWSER_UI_WEBUI_CR_COMPONENTS_SEARCHBOX_CONTEXTUAL_SEARCHBOX_TAB_FAVICON_HELPER_H_
+ 
++#include <cstdint>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -14,6 +15,8 @@
+ #include "base/memory/weak_ptr.h"
+ #include "url/gurl.h"
+ 
++class Profile;
++
+ class ContextualSearchboxTabFaviconHelper {
+  public:
+   ContextualSearchboxTabFaviconHelper();
+@@ -23,10 +26,13 @@
+       const ContextualSearchboxTabFaviconHelper&) = delete;
+   ~ContextualSearchboxTabFaviconHelper();
+ 
+-  // Waits for the tab with `tab_id` to finish loading its favicon and
+-  // returns its base64 data URL via `callback`.
++  // Waits for the tab with `tab_id` in `expected_profile` to finish loading
++  // its favicon and passes its base64 data URL to `callback`, or
++  // `std::nullopt` if the tab cannot be resolved in `expected_profile`,
++  // closes, or times out.
+   void WaitForTabFaviconLoad(
+       int32_t tab_id,
++      const Profile* expected_profile,
+       base::OnceCallback<void(const std::optional<GURL>&)> callback);
+ 
+  private:
+diff --git a/chrome/browser/ui/webui/searchbox/BUILD.gn b/chrome/browser/ui/webui/searchbox/BUILD.gn
+index 7a968ee3..8cfeb4bc 100644
+--- a/chrome/browser/ui/webui/searchbox/BUILD.gn
++++ b/chrome/browser/ui/webui/searchbox/BUILD.gn
+@@ -165,6 +165,7 @@
+     deps = [
+       ":searchbox",
+       ":searchbox_test_utils",
++      "//chrome/browser:browser_process",
+       "//chrome/browser/contextual_search",
+       "//chrome/browser/contextual_tasks",
+       "//chrome/browser/page_load_metrics",
+@@ -173,11 +174,14 @@
+       "//chrome/browser/preloading/prefetch/search_prefetch",
+       "//chrome/browser/preloading/prefetch/search_prefetch:field_trial_settings",
+       "//chrome/browser/profiles:profile",
++      "//chrome/browser/profiles:profile_manager",
++      "//chrome/browser/profiles:profile_test_util",
+       "//chrome/browser/search_engines",
+       "//chrome/browser/ui:browser_window_header",
+       "//chrome/browser/ui/contextual_search",
+       "//chrome/browser/ui/omnibox",
+       "//chrome/browser/ui/views/frame:browser_view_header",
++      "//chrome/browser/ui/views/omnibox",
+       "//chrome/browser/ui/webui/cr_components/searchbox",
+       "//chrome/browser/ui/webui/new_tab_page",
+       "//chrome/test:test_support",
+@@ -188,6 +192,7 @@
+       "//components/omnibox/browser",
+       "//components/omnibox/browser:test_support",
+       "//components/omnibox/common",
++      "//components/omnibox/common:features",
+       "//components/omnibox/composebox:mojo_bindings",
+       "//components/search_engines",
+       "//components/sessions:session_id",
+@@ -310,7 +315,9 @@
+         "//chrome/browser/ui/side_panel",
+         "//chrome/browser/ui/tabs:tab_strip",
+         "//chrome/browser/ui/tabs:test_support",
++        "//chrome/browser/ui/views/omnibox",
+         "//chrome/browser/ui/webui/omnibox_popup",
++        "//ui/gfx/range",
+       ]
+     }
+   }
+diff --git a/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.cc b/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.cc
+index aef3bd1b..06398694 100644
+--- a/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.cc
++++ b/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.cc
+@@ -152,6 +152,7 @@
+   // Keep a reference to the OmniboxController instance owned by the
+   // `OmniboxView`.
+   CHECK(omnibox_controller);
++  CHECK(profile);
+   controller_ = omnibox_controller;
+   SendAvailableKeywordModels();
+   autocomplete_controller_observation_.Observe(autocomplete_controller());
+@@ -207,6 +208,9 @@
+     const GURL& url,
+     base::TimeTicks match_selection_timestamp,
+     searchbox::mojom::KeywordActivationMethod activation_method) {
++  if (!edit_model() || !autocomplete_controller()) {
++    return;
++  }
+   const AutocompleteMatch* match = GetMatchWithUrl(line, url);
+   if (!match) {
+     // This can happen due to asynchronous updates changing the result while
+@@ -252,10 +256,13 @@
+     bool is_on_focus,
+     const std::string& keyword,
+     searchbox::mojom::InputMethod input_method) {
++  if (!edit_model() || !autocomplete_controller()) {
++    return;
++  }
+   if (!omnibox::internal::IsWebUIOmniboxFullPopupEnabled()) {
+-    DCHECK(!tab_id.has_value())
+-        << "QueryAutocomplete with tab_id is only supported when WebUI Omnibox "
+-           "full popup is enabled.";
++    if (tab_id.has_value()) {
++      return;
++    }
+     SearchboxHandler::QueryAutocomplete(
+         query_id, /*tab_id=*/std::nullopt, input, prevent_inline_autocomplete,
+         cursor_position, suggest_inventory, is_on_focus, keyword, input_method);
+@@ -267,15 +274,15 @@
+     // IPC was in flight). Update that tab's saved draft text without querying
+     // autocomplete.
+     tabs::TabInterface* const target_tab =
+-        tab_id.has_value() ? tabs::TabHandle(tab_id.value()).Get() : nullptr;
++        tab_id.has_value() ? GetTabForProfile(tab_id.value()) : nullptr;
+     auto* const current_window =
+         webui::GetBrowserWindowInterface(web_contents_.get());
+-    // Ensure `target_tab` exists, belongs to the same window/profile,
+-    // and has a valid WebContents before mutating draft text.
++    // Fail closed when `current_window` is null (e.g. while a pooled popup
++    // WebContents is detached between windows) so an unattached popup cannot
++    // bypass window scoping or match a detached tab via `nullptr == nullptr`.
+     const bool belongs_to_same_window =
+-        target_tab &&
+-        (!current_window ||
+-         target_tab->GetBrowserWindowInterface() == current_window);
++        target_tab && current_window &&
++        target_tab->GetBrowserWindowInterface() == current_window;
+     if (belongs_to_same_window && target_tab->GetContents()) {
+       OmniboxViewViews::SetUserTextForTab(target_tab->GetContents(), input,
+                                           cursor_position);
+@@ -310,6 +317,9 @@
+ }
+ 
+ void WebuiOmniboxHandler::OpenLensSearch() {
++  if (!edit_model()) {
++    return;
++  }
+   // Every popup Lens entrypoint, including the Lens icon (click or keyboard),
+   // ends up here. Opening Lens counts as using the IPH's promoted feature.
+   if (omnibox::kAskGLensIconIph.Get()) {
+@@ -335,11 +345,18 @@
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+     return;
+   }
+-  auto* browser_window_interface =
++  auto* const browser_window_interface =
+       webui::GetBrowserWindowInterface(web_contents_.get());
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
+-  if (!tab || tab->GetProfile() != profile_) {
++  if (!browser_window_interface || !edit_model()) {
++    std::move(callback).Run(base::unexpected(
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
++    return;
++  }
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  content::WebContents* const tab_contents = tab ? tab->GetContents() : nullptr;
++  TabUIHelper* const tab_ui_helper = tab ? TabUIHelper::From(tab) : nullptr;
++  if (!tab || tab->GetBrowserWindowInterface() != browser_window_interface ||
++      !tab_contents || !tab_ui_helper) {
+     std::move(callback).Run(base::unexpected(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+     return;
+@@ -364,8 +381,8 @@
+ 
+   auto tab_attachment = searchbox::mojom::TabAttachment::New();
+   tab_attachment->tab_id = tab_id;
+-  tab_attachment->title = base::UTF16ToUTF8(TabUIHelper::From(tab)->GetTitle());
+-  tab_attachment->url = tab->GetContents()->GetLastCommittedURL();
++  tab_attachment->title = base::UTF16ToUTF8(tab_ui_helper->GetTitle());
++  tab_attachment->url = tab_contents->GetLastCommittedURL();
+   tab_attachment->source = source;
+   context->file_infos.push_back(
+       searchbox::mojom::SearchContextAttachment::NewTabAttachment(
+@@ -526,6 +543,9 @@
+ }
+ 
+ void WebuiOmniboxHandler::OnFocusChanged(bool focused) {
++  if (!edit_model()) {
++    return;
++  }
+   if (focused) {
+     if (omnibox::internal::IsWebUIOmniboxFullPopupEnabled()) {
+       if (omnibox_controller() &&
+@@ -597,6 +617,9 @@
+ 
+ void WebuiOmniboxHandler::SetPopupSelection(
+     searchbox::mojom::OmniboxPopupSelectionPtr selection) {
++  if (!edit_model() || !autocomplete_controller()) {
++    return;
++  }
+   SearchboxHandler::SetPopupSelection(std::move(selection));
+   UpdateAimButtonVisibility();
+ }
+diff --git a/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.h b/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.h
+index 8f4b53e..b02cb537 100644
+--- a/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.h
++++ b/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.h
+@@ -64,12 +64,14 @@
+   // - When the WebUI Omnibox full popup is enabled:
+   //   - If targeting the active tab (or if `tab_id` is nullopt), triggers
+   //     autocomplete and syncs the active native view text/caret.
+-  //   - If targeting a background tab (e.g., an in-flight IPC arriving after a
+-  //     tab switch), updates that background tab's saved draft state via
+-  //     `SetUserTextForTab` without running autocomplete or mutating the active
+-  //     view.
+-  // - When the full popup is disabled, requires `!tab_id.has_value()` and
+-  //   forwards directly to `SearchboxHandler::QueryAutocomplete`.
++  //   - If targeting a background tab in the same profile and attached browser
++  //     window (e.g., an in-flight IPC arriving after a tab switch), updates
++  //     that background tab's saved draft state via `SetUserTextForTab` without
++  //     running autocomplete or mutating the active view. Other or detached
++  //     `tab_id` values are ignored.
++  // - When the full popup is disabled, ignores requests carrying an explicit
++  //   `tab_id` and otherwise forwards directly to
++  //   `SearchboxHandler::QueryAutocomplete`.
+   void QueryAutocomplete(int32_t query_id,
+                          std::optional<int32_t> tab_id,
+                          const std::u16string& input,
+diff --git a/components/background_fetch/background_fetch_delegate_base.cc b/components/background_fetch/background_fetch_delegate_base.cc
+index 1d31d11..ad91022 100644
+--- a/components/background_fetch/background_fetch_delegate_base.cc
++++ b/components/background_fetch/background_fetch_delegate_base.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/check_op.h"
+ #include "base/feature_list.h"
+@@ -248,13 +249,22 @@
+     return;
+   }
+ 
++  // Cancelling a download can synchronously call back into this class and
++  // free `job_details`, or whatever owns `job_id`. Copy what is needed first.
++  const std::string unique_id = job_id;
+   job_details->job_state = JobDetails::State::kCancelled;
+ 
++  std::vector<std::string> download_guids;
+   for (const auto& download_guid_pair : job_details->current_fetch_guids) {
+-    GetDownloadService()->CancelDownload(download_guid_pair.first);
+-    download_job_id_map_.erase(download_guid_pair.first);
++    download_guids.push_back(download_guid_pair.first);
+   }
+-  DoUpdateUi(job_id);
++  for (const std::string& download_guid : download_guids) {
++    download_job_id_map_.erase(download_guid);
++  }
++  for (const std::string& download_guid : download_guids) {
++    GetDownloadService()->CancelDownload(download_guid);
++  }
++  DoUpdateUi(unique_id);
+ }
+ 
+ void BackgroundFetchDelegateBase::MarkJobComplete(const std::string& job_id) {
+diff --git a/components/download/internal/background_service/controller_impl.cc b/components/download/internal/background_service/controller_impl.cc
+index 8b0476d6..ca99fd8 100644
+--- a/components/download/internal/background_service/controller_impl.cc
++++ b/components/download/internal/background_service/controller_impl.cc
+@@ -8,7 +8,9 @@
+ 
+ #include <algorithm>
+ #include <optional>
++#include <string>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -334,6 +336,11 @@
+   }
+ 
+   UpdateDriverState(entry);
++  // UpdateDriverState() can call into the client, which may remove the entry.
++  entry = model_->Get(guid);
++  if (!entry) {
++    return;
++  }
+ 
+   // Update the scheduling parameters.
+   entry->scheduling_params = params;
+@@ -969,8 +976,15 @@
+ void ControllerImpl::UpdateDriverStates() {
+   DCHECK(startup_status_.Complete());
+ 
+-  for (auto* entry : model_->PeekEntries())
+-    UpdateDriverState(entry);
++  // UpdateDriverState() can call into clients, which can remove entries from
++  // the model, so iterate over a copy of the GUIDs rather than the entries.
++  std::vector<std::string> guids;
++  for (const Entry* entry : model_->PeekEntries()) {
++    guids.push_back(entry->guid);
++  }
++  for (const std::string& guid : guids) {
++    UpdateDriverStateWithGuid(guid);
++  }
+ }
+ 
+ void ControllerImpl::UpdateDriverStateWithGuid(const std::string& guid) {
+@@ -982,6 +996,10 @@
+ void ControllerImpl::UpdateDriverState(Entry* entry) {
+   DCHECK_EQ(controller_state_, State::READY);
+ 
++  // Some of the calls below can synchronously run client code that removes
++  // `entry` from the model, so keep a copy of its GUID to look it up again.
++  const std::string guid = entry->guid;
++
+   if ((entry->state != Entry::State::ACTIVE &&
+        entry->state != Entry::State::PAUSED) ||
+       pending_uploads_.find(entry->guid) != pending_uploads_.end()) {
+@@ -1063,29 +1081,40 @@
+     } else {
+       if (driver_entry.has_value() && entry->has_upload_data) {
+         // HTTP POST requests cannot be resumed, they must be restarted.
+-        driver_->Remove(entry->guid, /*remove_file=*/false);
++        driver_->Remove(guid, /*remove_file=*/false);
++        entry = model_->Get(guid);
++        if (!entry) {
++          return;
++        }
+       }
+       stats::LogEntryEvent(stats::DownloadEvent::START);
+       PrepareToStartDownload(entry);
++      // The client is asked for upload data synchronously, and may remove the
++      // entry in response, e.g. when Background Fetch aborts the job.
++      if (!model_->Get(guid)) {
++        return;
++      }
+     }
+   }
+ 
+-  log_sink_->OnServiceDownloadChanged(entry->guid);
++  log_sink_->OnServiceDownloadChanged(guid);
+ }
+ 
+ void ControllerImpl::PrepareToStartDownload(Entry* entry) {
+-  pending_uploads_.insert(entry->guid);
++  // GetUploadData() below can remove `entry`, so don't use it after that.
++  const std::string guid = entry->guid;
++  pending_uploads_.insert(guid);
+ 
+   auto* client = clients_->GetClient(entry->client);
+   DCHECK(client);
+ 
+   auto callback = base::BindOnce(&ControllerImpl::OnDownloadReadyToStart,
+-                                 weak_ptr_factory_.GetWeakPtr(), entry->guid);
++                                 weak_ptr_factory_.GetWeakPtr(), guid);
+ 
+   // To ensure no re-entrancy, we post the response again after receiving from
+   // the client
+-  client->GetUploadData(entry->guid, base::BindOnce(&RunOnDownloadReadyToStart,
+-                                                    std::move(callback)));
++  client->GetUploadData(
++      guid, base::BindOnce(&RunOnDownloadReadyToStart, std::move(callback)));
+ 
+   // Reset the timeout timer in case client doesn't respond.
+   cancel_uploads_callback_.Reset(base::BindOnce(
+@@ -1346,10 +1375,20 @@
+ }
+ 
+ void ControllerImpl::KillTimedOutDownloads() {
++  // HandleCompleteDownload() can start other downloads, which can call into
++  // clients and remove entries, so collect the GUIDs first.
++  std::vector<std::string> guids_to_kill;
++  const base::Time now = base::Time::Now();
+   for (const Entry* entry : model_->PeekEntries()) {
+     if (entry->state != Entry::State::COMPLETE &&
+-        entry->scheduling_params.cancel_time <= base::Time::Now()) {
+-      HandleCompleteDownload(CompletionType::TIMEOUT, entry->guid);
++        entry->scheduling_params.cancel_time <= now) {
++      guids_to_kill.push_back(entry->guid);
++    }
++  }
++  for (const std::string& guid : guids_to_kill) {
++    if (const Entry* entry = model_->Get(guid);
++        entry && entry->state != Entry::State::COMPLETE) {
++      HandleCompleteDownload(CompletionType::TIMEOUT, guid);
+     }
+   }
+ 
+diff --git a/components/sessions/core/tab_restore_service_helper.cc b/components/sessions/core/tab_restore_service_helper.cc
+index fddf2d9..0f22381d1 100644
+--- a/components/sessions/core/tab_restore_service_helper.cc
++++ b/components/sessions/core/tab_restore_service_helper.cc
+@@ -1092,6 +1092,7 @@
+       // single tab within it. If the entry's ID matches the one to restore, or
+       // the entry corresponds to an application, then the entire window will be
+       // restored.
++      std::optional<tab_groups::TabGroupId> focused_group_to_restore;
+       if (entry_id_matches_restore_id || !window.app_name.empty()) {
+         context = client_->CreateLiveTabContext(
+             context, window.window_type, window.app_name, window.bounds,
+@@ -1143,6 +1144,17 @@
+         if (auto browser_id = window.tabs[0]->browser_id) {
+           UpdateTabBrowserIDs(browser_id, context->GetSessionID());
+         }
++
++        if (std::optional<tab_groups::TabGroupId> focused_group =
++                context->GetInitialFocusedTabGroup()) {
++          auto it = window.tab_groups.find(*focused_group);
++          if (it != window.tab_groups.end() &&
++              it->second->saved_group_id.has_value()) {
++            focused_group =
++                context->GetGroupIdForSavedGroup(*it->second->saved_group_id);
++          }
++          focused_group_to_restore = focused_group;
++        }
+       } else {
+         // Restore a single entry from the window. It could be a single tab, or
+         // an entire group.
+@@ -1166,17 +1178,8 @@
+         }
+       }
+ 
+-      if (std::optional<tab_groups::TabGroupId> focused_group =
+-              context->GetInitialFocusedTabGroup()) {
+-        auto it = window.tab_groups.find(*focused_group);
+-        if (it != window.tab_groups.end() &&
+-            it->second->saved_group_id.has_value()) {
+-          focused_group =
+-              context->GetGroupIdForSavedGroup(*it->second->saved_group_id);
+-        }
+-        if (focused_group.has_value()) {
+-          context->SetFocusedTabGroup(*focused_group);
+-        }
++      if (focused_group_to_restore.has_value()) {
++        context->SetFocusedTabGroup(*focused_group_to_restore);
+       }
+ 
+       context->ShowBrowserWindow();
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+index 8952e18..dc2a10a 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -1867,8 +1867,19 @@
+ }
+ 
+ ui::TextInputType RenderWidgetHostViewAura::GetTextInputType() const {
+-  if (text_input_manager_ && text_input_manager_->GetTextInputState())
+-    return text_input_manager_->GetTextInputState()->type;
++  if (text_input_manager_ && text_input_manager_->GetTextInputState()) {
++    ui::TextInputType type = text_input_manager_->GetTextInputState()->type;
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
++    // Windows IMEs (IMM/TSF) and InputMethodAsh only disable themselves for
++    // NONE/PASSWORD, so an active IME swallows the digit keys a date/time
++    // sub-field consumes itself (crbug.com/592258123). TextInputState keeps
++    // the real type.
++    if (type == ui::TEXT_INPUT_TYPE_DATE_TIME_FIELD) {
++      return ui::TEXT_INPUT_TYPE_NONE;
++    }
++#endif
++    return type;
++  }
+   return ui::TEXT_INPUT_TYPE_NONE;
+ }
+ 
+diff --git a/net/disk_cache/blockfile/backend_impl.cc b/net/disk_cache/blockfile/backend_impl.cc
+index 5eb79c8c..5d473f4 100644
+--- a/net/disk_cache/blockfile/backend_impl.cc
++++ b/net/disk_cache/blockfile/backend_impl.cc
+@@ -605,6 +605,13 @@
+     }
+   }
+ 
++  // Trying to check for existing entry or collisions may have detected a
++  // fatal error.
++  if (disabled_) {
++    stats_.OnEvent(Stats::CREATE_ERROR);
++    return nullptr;
++  }
++
+   // The general flow is to allocate disk space and initialize the entry data,
+   // followed by saving that to disk, then linking the entry though the index
+   // and finally through the lists. If there is a crash in this process, we may
+@@ -1935,6 +1942,9 @@
+ }
+ 
+ void BackendImpl::IncreaseNumRefs() {
++  // We shouldn't be increasing `num_refs_` from 0 if we triggered
++  // `disabled_` since it means a restart after a fatal error is pending.
++  DCHECK(!disabled_ || num_refs_ > 0);
+   num_refs_++;
+   if (max_refs_ < num_refs_)
+     max_refs_ = num_refs_;
+@@ -1944,10 +1954,11 @@
+   DCHECK(num_refs_);
+   num_refs_--;
+ 
+-  if (!num_refs_ && disabled_)
++  if (!num_refs_ && disabled_) {
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE,
+         base::BindOnce(&BackendImpl::RestartCache, GetWeakPtr(), true));
++  }
+ }
+ 
+ void BackendImpl::IncreaseNumEntries() {
+diff --git a/third_party/blink/renderer/core/dom/build.gni b/third_party/blink/renderer/core/dom/build.gni
+index ad7eae40c..695dce1c 100644
+--- a/third_party/blink/renderer/core/dom/build.gni
++++ b/third_party/blink/renderer/core/dom/build.gni
+@@ -329,6 +329,7 @@
+   "dom_node_ids_test.cc",
+   "element_data_cache_test.cc",
+   "element_test.cc",
++  "events/event_dispatcher_test.cc",
+   "events/event_path_test.cc",
+   "events/event_target_test.cc",
+   "events/listener_leak_test.cc",
+diff --git a/third_party/blink/renderer/core/dom/events/event.cc b/third_party/blink/renderer/core/dom/events/event.cc
+index fbbe9cd1..4dce4ce 100644
+--- a/third_party/blink/renderer/core/dom/events/event.cc
++++ b/third_party/blink/renderer/core/dom/events/event.cc
+@@ -109,7 +109,8 @@
+       legacy_did_listeners_throw_flag_(false),
+       fire_only_capture_listeners_at_target_(false),
+       fire_only_non_capture_listeners_at_target_(false),
+-      copy_event_path_from_underlying_event_(false) {}
++      copy_event_path_from_underlying_event_(false),
++      is_in_dispatch_post_process_(false) {}
+ 
+ Event::Event(const AtomicString& event_type,
+              const EventInit* initializer,
+@@ -270,7 +271,9 @@
+     prevent_default_called_on_uncancelable_event_ = true;
+ }
+ 
+-EventTarget* Event::target() const {
++namespace {
++
++EventTarget* ResolvePseudoElementTarget(EventTarget* target) {
+   // Pseudo-elements must never be exposed to script, but `target_` can be one
+   // while script can observe this event. For example, while default event
+   // handlers run, `target_` is a pseudo-element with activation behavior (see
+@@ -279,7 +282,7 @@
+   // Also, the targets of coalesced and predicted pointer events are set to the
+   // raw dispatch node. Expose the originating element instead, or null if the
+   // pseudo-element is no longer connected (e.g. it has been disposed).
+-  Node* node = target_ ? target_->ToNode() : nullptr;
++  Node* node = target ? target->ToNode() : nullptr;
+   if (auto* pseudo_element = DynamicTo<PseudoElement>(node)) {
+     if (!pseudo_element->isConnected()) {
+       return nullptr;
+@@ -290,7 +293,39 @@
+     return originating_element;
+   }
+   DCHECK(!node || !node->IsPseudoElement());
+-  return target_.Get();
++  return target;
++}
++
++}  // namespace
++
++EventTarget* Event::target() const {
++  return ResolvePseudoElementTarget(target_.Get());
++}
++
++EventTarget* Event::targetForBindings() const {
++  // While default event handlers and activation behavior run, `target_` is the
++  // raw dispatch node so that they can recognize it, and it is only retargeted
++  // at the end of EventDispatcher::DispatchEventPostProcess(). Script can run
++  // in between (e.g. a DOMActivate listener reading the target of a click
++  // event it kept), so expose what that final step will set (the target
++  // retargeted against the top of the event path, or null if that is in a
++  // shadow tree), to never expose nodes in shadow trees, including user-agent
++  // ones. A non-Node target means script dispatched this event to one from
++  // there, and its listeners see it unchanged.
++  if (is_in_dispatch_post_process_ && target_ && target_->ToNode()) {
++    CHECK(RuntimeEnabledFeatures::
++              RetargetEventTargetInDefaultEventHandlersEnabled());
++    CHECK(HasEventPath());
++    // The window event context can be missing only if a nested dispatch of
++    // this event from there returned early before EnsureWindowEventContext()
++    // (e.g. with an empty event path or an empty PointerEvent type).
++    if (!event_path_->HasWindowEventContext()) {
++      return nullptr;
++    }
++    return ResolvePseudoElementTarget(
++        event_path_->GetWindowEventContext().Target());
++  }
++  return target();
+ }
+ 
+ void Event::SetTarget(EventTarget* target) {
+diff --git a/third_party/blink/renderer/core/dom/events/event.h b/third_party/blink/renderer/core/dom/events/event.h
+index ce07e854..222f1f2 100644
+--- a/third_party/blink/renderer/core/dom/events/event.h
++++ b/third_party/blink/renderer/core/dom/events/event.h
+@@ -139,8 +139,16 @@
+   const AtomicString& type() const { return type_; }
+   void SetType(const AtomicString& type) { type_ = type; }
+ 
+-  // Web exposed target of the event. Can't be a pseudo-element.
++  // Target of the event. Never returns a PseudoElement (maps a connected
++  // PseudoElement to its ultimate originating element, or returns null if
++  // disconnected). While default event handlers run, this is the raw dispatch
++  // node, which internal handlers rely on; script must use targetForBindings().
+   EventTarget* target() const;
++
++  // Web-exposed target, for bindings (e.g. `target`, `srcElement`). Same as
++  // target(), except while EventDispatcher::DispatchEventPostProcess() runs;
++  // see the definition.
++  EventTarget* targetForBindings() const;
+   void SetTarget(EventTarget*);
+ 
+ 
+@@ -158,6 +166,11 @@
+   void SetCurrentTarget(EventTarget* current_target) {
+     current_target_ = current_target;
+   }
++  bool IsInDispatchPostProcess() const { return is_in_dispatch_post_process_; }
++  void SetIsInDispatchPostProcess(bool value) {
++    is_in_dispatch_post_process_ = value;
++  }
++
+   void SetInvocationTargetInShadowTree(bool is_in_shadow_tree) {
+     invocation_target_in_shadow_tree_ = is_in_shadow_tree;
+   }
+@@ -220,7 +233,7 @@
+ 
+   // IE Extensions
+   EventTarget* srcElement() const {
+-    return target();
++    return targetForBindings();
+   }  // MSIE extension - "the object that fired the event"
+ 
+   bool legacyReturnValue(ScriptState*) const;
+@@ -416,6 +429,11 @@
+   bool copy_event_path_from_underlying_event_ : 1;
+ 
+   bool invocation_target_in_shadow_tree_ : 1;
++
++  // True while EventDispatcher::DispatchEventPostProcess() runs, during which
++  // default event handlers and activation behavior run with `target_` not yet
++  // retargeted.
++  bool is_in_dispatch_post_process_ : 1;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/dom/events/event.idl b/third_party/blink/renderer/core/dom/events/event.idl
+index 11e459da..4d9153f 100644
+--- a/third_party/blink/renderer/core/dom/events/event.idl
++++ b/third_party/blink/renderer/core/dom/events/event.idl
+@@ -25,7 +25,7 @@
+ ] interface Event {
+     constructor(DOMString type, optional EventInit eventInitDict = {});
+     readonly attribute DOMString type;
+-    readonly attribute EventTarget? target;
++    [ImplementedAs=targetForBindings] readonly attribute EventTarget? target;
+     readonly attribute EventTarget? currentTarget;
+     [MeasureAs=EventComposedPath, CallWith=ScriptState] sequence<EventTarget> composedPath();
+ 
+diff --git a/third_party/blink/renderer/core/dom/events/event_dispatcher.cc b/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
+index 70565a4..95a2fed 100644
+--- a/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
++++ b/third_party/blink/renderer/core/dom/events/event_dispatcher.cc
+@@ -75,6 +75,7 @@
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/keyboard_codes.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf.h"
+ #include "ui/events/keycodes/dom/keycode_converter.h"
+ namespace blink {
+@@ -114,6 +115,28 @@
+   return nullptr;
+ }
+ 
++// Sets Event::IsInDispatchPostProcess() for the lifetime of the scope, and
++// restores the previous value when it ends.
++class ScopedInDispatchPostProcess {
++  STACK_ALLOCATED();
++
++ public:
++  ScopedInDispatchPostProcess(Event& event, bool value)
++      : event_(event), previous_value_(event.IsInDispatchPostProcess()) {
++    event_.SetIsInDispatchPostProcess(value);
++  }
++  ScopedInDispatchPostProcess(const ScopedInDispatchPostProcess&) = delete;
++  ScopedInDispatchPostProcess& operator=(const ScopedInDispatchPostProcess&) =
++      delete;
++  ~ScopedInDispatchPostProcess() {
++    event_.SetIsInDispatchPostProcess(previous_value_);
++  }
++
++ private:
++  Event& event_;
++  const bool previous_value_;
++};
++
+ }  // namespace
+ 
+ DispatchEventResult EventDispatcher::DispatchEvent(Node& node, Event& event) {
+@@ -284,6 +307,11 @@
+   DCHECK(!EventDispatchForbiddenScope::IsEventDispatchForbidden());
+ #endif
+   DCHECK(event_->RawTarget());
++  // Script can re-dispatch `event_` from a default event handler of an outer
++  // dispatch of it (see DispatchEventPostProcess()), so this dispatch's
++  // listeners run with the state cleared, and the outer state is restored once
++  // this dispatch is done.
++  ScopedInDispatchPostProcess not_in_dispatch_post_process(*event_, false);
+   DEVTOOLS_TIMELINE_TRACE_EVENT("EventDispatch",
+                                 inspector_event_dispatch_event::Data, *event_,
+                                 document.GetAgent().isolate());
+@@ -407,6 +435,13 @@
+     Node* activation_target,
+     EventDispatchHandlingState* pre_dispatch_event_handler_result) {
+   event_->SetTarget(&EventPath::EventTargetRespectingTargetRules(*node_));
++  // Until `target_` is retargeted below, have Event::targetForBindings()
++  // return the value it will be set to, as script can run in between. After
++  // that, no script runs and targetForBindings() returns `target_` unchanged.
++  CHECK(!event_->IsInDispatchPostProcess());
++  ScopedInDispatchPostProcess in_dispatch_post_process(
++      *event_, RuntimeEnabledFeatures::
++                   RetargetEventTargetInDefaultEventHandlersEnabled());
+   // This is a continuation of
+   // https://dom.spec.whatwg.org/#concept-event-dispatch.
+ 
+@@ -593,12 +628,20 @@
+   }
+   // 16. If target's root is a shadow root, then set event's target attribute
+   // and event's relatedTarget to null.
+-  event_->SetTarget(event_->GetEventPath().GetWindowEventContext().Target());
++  // The window event context can be missing if a nested dispatch of `event_`
++  // from a default event handler returned early before
++  // EnsureWindowEventContext().
++  WindowEventContext* window_event_context =
++      event_->GetEventPath().HasWindowEventContext()
++          ? &event_->GetEventPath().GetWindowEventContext()
++          : nullptr;
++  event_->SetTarget(window_event_context ? window_event_context->Target()
++                                         : nullptr);
+   if (event_->IsTouchEvent() &&
+       RuntimeEnabledFeatures::RetargetTouchEventListsEnabled()) {
+-    if (TouchEventContext* touch_event_context = event_->GetEventPath()
+-                                                     .GetWindowEventContext()
+-                                                     .GetTouchEventContext()) {
++    if (TouchEventContext* touch_event_context =
++            window_event_context ? window_event_context->GetTouchEventContext()
++                                 : nullptr) {
+       touch_event_context->HandleLocalEvents(*event_);
+     } else if (!event_->RawTarget() && event_->isTrusted()) {
+       auto* touch_event = To<TouchEvent>(event_);
+@@ -610,9 +653,9 @@
+              RuntimeEnabledFeatures::
+                  RetargetEventsInPointerEventListsEnabled()) {
+     if (PointerEventContext* pointer_event_context =
+-            event_->GetEventPath()
+-                .GetWindowEventContext()
+-                .GetPointerEventContext()) {
++            window_event_context
++                ? window_event_context->GetPointerEventContext()
++                : nullptr) {
+       pointer_event_context->HandleLocalEvents(*event_);
+     }
+   }
+diff --git a/third_party/blink/renderer/core/dom/events/event_path.h b/third_party/blink/renderer/core/dom/events/event_path.h
+index a56021c..04329a9 100644
+--- a/third_party/blink/renderer/core/dom/events/event_path.h
++++ b/third_party/blink/renderer/core/dom/events/event_path.h
+@@ -97,6 +97,9 @@
+     return *window_event_context_;
+   }
+   void EnsureWindowEventContext();
++  bool HasWindowEventContext() const {
++    return static_cast<bool>(window_event_context_);
++  }
+ 
+   bool IsEmpty() const { return node_event_contexts_.empty(); }
+   wtf_size_t size() const { return node_event_contexts_.size(); }
+diff --git a/third_party/blink/renderer/core/events/mouse_event.cc b/third_party/blink/renderer/core/events/mouse_event.cc
+index 7f9b51bb..294d1cc 100644
+--- a/third_party/blink/renderer/core/events/mouse_event.cc
++++ b/third_party/blink/renderer/core/events/mouse_event.cc
+@@ -370,7 +370,8 @@
+       type() == event_type_names::kMouseleave)
+     return relatedTarget() ? relatedTarget()->ToNode() : nullptr;
+ 
+-  return RawTarget() ? RawTarget()->ToNode() : nullptr;
++  EventTarget* event_target = targetForBindings();
++  return event_target ? event_target->ToNode() : nullptr;
+ }
+ 
+ Node* MouseEvent::fromElement() const {
+@@ -380,7 +381,8 @@
+       type() != event_type_names::kMouseleave)
+     return relatedTarget() ? relatedTarget()->ToNode() : nullptr;
+ 
+-  return RawTarget() ? RawTarget()->ToNode() : nullptr;
++  EventTarget* event_target = targetForBindings();
++  return event_target ? event_target->ToNode() : nullptr;
+ }
+ 
+ void MouseEvent::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 20d0c93..c61a060 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -5996,6 +5996,14 @@
+       status: "stable",
+     },
+     {
++      // Kill switch. If enabled, Event.target is retargeted against the
++      // document while default event handlers and activation behavior run, so
++      // that script run from there can't observe nodes in shadow trees.
++      // https://crbug.com/594581940. Added in M161, remove after M164.
++      name: "RetargetEventTargetInDefaultEventHandlers",
++      status: "stable",
++    },
++    {
+       // Prevent TouchEvent touch lists from leaking shadow DOM nodes after
+       // DOM mutations or post-dispatch.
+       // crbug.com/591913137
+diff --git a/third_party/leveldatabase/env_chromium.cc b/third_party/leveldatabase/env_chromium.cc
+index a3eea3b..083b11b8 100644
+--- a/third_party/leveldatabase/env_chromium.cc
++++ b/third_party/leveldatabase/env_chromium.cc
+@@ -15,6 +15,7 @@
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/feature_list.h"
+ #include "base/files/file_error_or.h"
+ #include "base/files/file_util.h"
+ #include "base/format_macros.h"
+@@ -59,6 +60,9 @@
+ namespace leveldb_env {
+ namespace {
+ 
++// `reuse_logs` leads to higher corruption rates. See crbug.com/1456246
++BASE_FEATURE(kLevelDbDisableReuseLogs, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ template <typename ValueType>
+ using FileErrorOr = base::FileErrorOr<ValueType>;
+ 
+@@ -494,6 +498,9 @@
+   // is that databases opens take longer as the open is blocked on compaction.
+   reuse_logs = !base::SysInfo::IsLowEndDeviceOrPartialLowEndModeEnabled();
+ #endif
++  if (base::FeatureList::IsEnabled(kLevelDbDisableReuseLogs)) {
++    reuse_logs = false;
++  }
+   // By default use a single shared block cache to conserve memory. The owner of
+   // this object can create their own, or set to NULL to have leveldb create a
+   // new db-specific block cache.
+diff --git a/ui/gtk/input_method_context_impl_gtk.cc b/ui/gtk/input_method_context_impl_gtk.cc
+index a4c1e48..e89041a 100644
+--- a/ui/gtk/input_method_context_impl_gtk.cc
++++ b/ui/gtk/input_method_context_impl_gtk.cc
+@@ -350,13 +350,20 @@
+     ui::TextInputType old_type,
+     const TextInputClientAttributes& new_client_attributes,
+     ui::TextInputClient::FocusReason reason) {
+-  type_ = new_client_attributes.input_type;
++  // ibus/fcitx on X11 only turn IME off for NONE/PASSWORD, so an active IME
++  // swallows the digits a date/time sub-field consumes directly.
++  ui::TextInputType new_type = new_client_attributes.input_type;
++  if (new_type == ui::TEXT_INPUT_TYPE_DATE_TIME_FIELD) {
++    new_type = ui::TEXT_INPUT_TYPE_NONE;
++  }
+ 
+-  // We only focus when the focus is in a textfield.
+-  if (old_type != ui::TEXT_INPUT_TYPE_NONE) {
++  // We only focus when the focus is in a textfield. `old_type` is the
++  // unmapped type, so pair focus in/out on the previous `type_` instead.
++  if (type_ != ui::TEXT_INPUT_TYPE_NONE) {
+     gtk_im_context_focus_out(gtk_context_);
+   }
+-  if (new_client_attributes.input_type != ui::TEXT_INPUT_TYPE_NONE) {
++  type_ = new_type;
++  if (new_type != ui::TEXT_INPUT_TYPE_NONE) {
+     gtk_im_context_focus_in(gtk_context_);
+   }
+ 
+diff --git a/ui/gtk/input_method_context_impl_gtk.h b/ui/gtk/input_method_context_impl_gtk.h
+index 1d78cbf8..bc79712 100644
+--- a/ui/gtk/input_method_context_impl_gtk.h
++++ b/ui/gtk/input_method_context_impl_gtk.h
+@@ -62,6 +62,8 @@
+   ui::XkbComposer& xkb_composer_for_testing() { return xkb_composer_; }
+ #endif
+ 
++  ui::TextInputType type_for_testing() const { return type_; }
++
+  private:
+   // GtkIMContext event handlers.  They are shared among |gtk_context_simple_|
+   // and |gtk_multicontext_|.
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.cpp
+index 531f27d..5c61474 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.cpp
+@@ -420,6 +420,7 @@
+ };
+ 
+ void QueryContextStateGL(const FunctionsGL *functions,
++                         GLuint defaultVAO,
+                          std::function<GLuint(void)> framebufferWithStencilBitsGetter,
+                          ContextStateGL *state)
+ {
+@@ -430,9 +431,11 @@
+         GetHelper(functions, GL_VERTEX_ARRAY_BINDING, &state->vao);
+     }
+ 
++    // Core Profile contexts cannot query VAO 0; only query the default VAO when VAO 0 is valid or
++    // an emulated non-zero default VAO is in use.
++    if (defaultVAO != 0 || nativegl::CanUseDefaultVertexArrayObject(functions))
+     {
+-        // Query the default VAO state, temporarily bind VAO 0
+-        ScopedBindVAO scopedVAO(functions, state->vao, 0);
++        ScopedBindVAO scopedVAO(functions, state->vao, defaultVAO);
+         QueryVertexArrayStateGL(functions, &state->defaultVAOState);
+     }
+ 
+@@ -4735,7 +4738,8 @@
+ {
+     ContextStateGL queriedState(mCaps);
+     QueryContextStateGL(
+-        mFunctions, [this]() { return ensurePlaceholderFramebuffer(); }, &queriedState);
++        mFunctions, mDefaultVAO, [this]() { return ensurePlaceholderFramebuffer(); },
++        &queriedState);
+     if (mState != queriedState)
+     {
+         std::ostringstream msg;
+@@ -4767,7 +4771,8 @@
+ 
+     // Query the current driver state into outNativeContextState so that it can be restored later.
+     QueryContextStateGL(
+-        mFunctions, [this]() { return ensurePlaceholderFramebuffer(); }, outNativeContextState);
++        mFunctions, mDefaultVAO, [this]() { return ensurePlaceholderFramebuffer(); },
++        outNativeContextState);
+ 
+     // Compute the dirty bits between the currently tracked state and the queried state in
+     // outNativeContextState. This will ensure that all frontend states will be re-applied in the
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/VertexArrayGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/VertexArrayGL.cpp
+index c60fe23..a07e5af 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/VertexArrayGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/VertexArrayGL.cpp
+@@ -36,6 +36,11 @@
+     return frontendBuffer ? GetImplAs<BufferGL>(frontendBuffer)->getBufferID() : 0;
+ }
+ 
++GLintptr GetNativeBindingOffset(GLuint bufferId, const VertexBinding &binding)
++{
++    return (bufferId != 0) ? static_cast<GLintptr>(binding.getOffset()) : 0;
++}
++
+ bool SameVertexAttribFormat(const VertexAttributeGL &a, const VertexAttribute &b)
+ {
+     return a.format == b.format && a.relativeOffset == b.relativeOffset;
+@@ -43,8 +48,9 @@
+ 
+ bool SameVertexBuffer(const VertexBindingGL &a, const VertexBinding &b, const gl::Buffer *buffer)
+ {
+-    return a.stride == b.getStride() && a.offset == static_cast<GLintptr>(b.getOffset()) &&
+-           a.buffer == GetNativeBufferID(buffer);
++    const GLuint bufferId = GetNativeBufferID(buffer);
++    const GLintptr offset = GetNativeBindingOffset(bufferId, b);
++    return a.stride == b.getStride() && a.offset == offset && a.buffer == bufferId;
+ }
+ 
+ bool SameIndexBuffer(const VertexArrayStateGL *a, const gl::Buffer *frontendBuffer)
+@@ -135,6 +141,33 @@
+     return angle::Result::Continue;
+ }
+ 
++void VertexArrayGL::setNativeBinding(const gl::Context *context,
++                                     size_t bindingIndex,
++                                     gl::Buffer *arrayBuffer,
++                                     GLuint bufferId,
++                                     GLuint stride,
++                                     GLintptr offset) const
++{
++    // Unbound or null-buffer vertex binding slots always track offset 0 (matching
++    // QueryVertexArrayStateGL() and StateManagerGL::setDefaultVAOState(), and ensuring the
++    // null-buffer early return marks the slot unbound so later buffer binds are not skipped).
++    ASSERT(arrayBuffer == nullptr || GetNativeBufferID(arrayBuffer) == bufferId);
++    ASSERT(bufferId != 0 || offset == 0);
++
++    // Update the tracked native binding state before releasing the previously bound gl::Buffer.
++    // Releasing the last reference to the old buffer synchronously re-enters
++    // StateManagerGL::deleteBuffer(), which resets buffer and offset to 0 on any binding in the
++    // current VAO whose tracked buffer ID still matches the deleted buffer.
++    VertexBindingGL &nativeBinding = mNativeState->bindings[bindingIndex];
++    nativeBinding.stride           = stride;
++    nativeBinding.offset           = offset;
++    nativeBinding.buffer           = bufferId;
++    mArrayBuffers[bindingIndex].set(context, arrayBuffer);
++    ASSERT(nativeBinding.buffer == bufferId);
++    ASSERT(nativeBinding.offset == offset);
++    ASSERT(nativeBinding.stride == stride);
++}
++
+ angle::Result VertexArrayGL::syncDrawState(const gl::Context *context,
+                                            const gl::AttributesMask &activeAttributesMask,
+                                            GLint first,
+@@ -526,10 +559,9 @@
+             mNativeState->attributes[idx].relativeOffset = 0;
+             mNativeState->attributes[idx].bindingIndex   = static_cast<GLuint>(idx);
+ 
+-            mNativeState->bindings[idx].stride = static_cast<GLsizei>(destStride);
+-            mNativeState->bindings[idx].offset = static_cast<uintptr_t>(vertexStartOffset);
+-            mArrayBuffers[idx].set(context, nullptr);
+-            mNativeState->bindings[idx].buffer = mStreamingArrayBuffer;
++            setNativeBinding(context, idx, nullptr, mStreamingArrayBuffer,
++                             static_cast<GLuint>(destStride),
++                             static_cast<GLintptr>(vertexStartOffset));
+ 
+             // There's maxAttributeDataSize * indexRange.start() of empty space allocated for each
+             // streaming attributes
+@@ -575,8 +607,8 @@
+         const auto &binding = bindings[attrib.bindingIndex];
+         gl::Buffer *buffer       = getVertexArrayBuffer(attrib.bindingIndex);
+         const BufferGL *bufferGL = GetImplAs<BufferGL>(buffer);
+-        stateManager->bindBuffer(gl::BufferBinding::Array, bufferGL->getBufferID(),
+-                                 context->isHardenedContext());
++        const GLuint bufferId    = bufferGL->getBufferID();
++        stateManager->bindBuffer(gl::BufferBinding::Array, bufferId, context->isHardenedContext());
+ 
+         ANGLE_TRY(callVertexAttribPointer(context, static_cast<GLuint>(idx), attrib,
+                                           static_cast<GLsizei>(binding.getStride()),
+@@ -588,10 +620,8 @@
+         mNativeState->attributes[idx].relativeOffset = 0;
+         mNativeState->attributes[idx].bindingIndex   = static_cast<GLuint>(attrib.bindingIndex);
+ 
+-        mNativeState->bindings[idx].stride = binding.getStride();
+-        mNativeState->bindings[idx].offset = binding.getOffset();
+-        mArrayBuffers[idx].set(context, buffer);
+-        mNativeState->bindings[idx].buffer = bufferGL->getBufferID();
++        setNativeBinding(context, idx, buffer, bufferId, binding.getStride(),
++                         GetNativeBindingOffset(bufferId, binding));
+     }
+ 
+     attributeMask->reset();
+@@ -653,10 +683,8 @@
+     {
+         // Mark the applied binding isn't using a buffer by setting its buffer to nullptr so that if
+         // it starts to use a buffer later, there is no chance that the caching will skip it.
+-
+-        mArrayBuffers[attribIndex].set(context, nullptr);
+-        mNativeState->bindings[attribIndex].offset = 0;
+-        mNativeState->bindings[attribIndex].buffer = 0;
++        setNativeBinding(context, attribIndex, nullptr, 0,
++                         mNativeState->bindings[attribIndex].stride, 0);
+         return angle::Result::Continue;
+     }
+ 
+@@ -715,10 +743,8 @@
+     mNativeState->attributes[attribIndex].relativeOffset = 0;
+     mNativeState->attributes[attribIndex].bindingIndex   = static_cast<GLuint>(attribIndex);
+ 
+-    mNativeState->bindings[attribIndex].stride = binding.getStride();
+-    mNativeState->bindings[attribIndex].offset = binding.getOffset();
+-    mArrayBuffers[attribIndex].set(context, arrayBuffer);
+-    mNativeState->bindings[attribIndex].buffer = bufferId;
++    const GLintptr offset = GetNativeBindingOffset(bufferId, binding);
++    setNativeBinding(context, attribIndex, arrayBuffer, bufferId, binding.getStride(), offset);
+ 
+     return angle::Result::Continue;
+ }
+@@ -821,16 +847,14 @@
+         return angle::Result::Continue;
+     }
+ 
+-    GLuint bufferId         = GetNativeBufferID(arrayBuffer);
++    const GLuint bufferId = GetNativeBufferID(arrayBuffer);
++    const GLintptr offset = GetNativeBindingOffset(bufferId, binding);
+ 
+     const FunctionsGL *functions = GetFunctionsGL(context);
+     ANGLE_GL_TRY(context, functions->bindVertexBuffer(static_cast<GLuint>(bindingIndex), bufferId,
+-                                                      binding.getOffset(), binding.getStride()));
++                                                      offset, binding.getStride()));
+ 
+-    mNativeState->bindings[bindingIndex].stride = binding.getStride();
+-    mNativeState->bindings[bindingIndex].offset = binding.getOffset();
+-    mArrayBuffers[bindingIndex].set(context, arrayBuffer);
+-    mNativeState->bindings[bindingIndex].buffer = bufferId;
++    setNativeBinding(context, bindingIndex, arrayBuffer, bufferId, binding.getStride(), offset);
+ 
+     return angle::Result::Continue;
+ }
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/VertexArrayGL.h b/third_party/angle/src/libANGLE/renderer/gl/VertexArrayGL.h
+index 5c96abf..df23538 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/VertexArrayGL.h
++++ b/third_party/angle/src/libANGLE/renderer/gl/VertexArrayGL.h
+@@ -121,6 +121,13 @@
+ 
+     angle::Result updateElementArrayBufferBinding(const gl::Context *context) const;
+ 
++    void setNativeBinding(const gl::Context *context,
++                          size_t bindingIndex,
++                          gl::Buffer *arrayBuffer,
++                          GLuint bufferId,
++                          GLuint stride,
++                          GLintptr offset) const;
++
+     angle::Result callVertexAttribPointer(const gl::Context *context,
+                                           GLuint attribIndex,
+                                           const gl::VertexAttribute &attrib,
