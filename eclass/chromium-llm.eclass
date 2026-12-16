@@ -1778,8 +1778,8 @@ chromium_regenerated_outputs() {
 	# --- chromium_compile ---
 	# protobuf's Python modules (its C++ code is protoc's bootstrap)
 	echo third_party/protobuf/python/google/protobuf/{descriptor_pb2.py,compiler/plugin_pb2.py,internal/python_edition_defaults.py}
-	# net's effective_tld_names.gperf
-	echo net/base/registry_controlled_domains/effective_tld_names.gperf
+	# net's effective_tld_names.gperf (161 makes it in the build instead)
+	_chromium_tld_gperf_checked_in && echo net/base/registry_controlled_domains/effective_tld_names.gperf
 	# TensorFlow Lite's and LiteRT's FlatBuffers headers (FlatBuffers' reflection header is flatc's
 	# bootstrap) and builtin op lists
 	echo third_party/tflite/src/tensorflow/compiler/mlir/lite/schema/{schema,conversion_metadata}_generated.h \
@@ -2671,6 +2671,13 @@ chromium_regen_harfbuzz_tables() {
 		EOF
 		popd >/dev/null || die
 	fi
+}
+
+# Whether net's effective_tld_names.gperf is checked in (made by hand with tld_cleanup) rather
+# than made in the build (161's compiled_action generate_effective_tld_names_gperf). Decided by
+# the BUILD.gn, as the checked-in copy is moved out of the tree in src_prepare.
+_chromium_tld_gperf_checked_in() {
+	! grep -q generate_effective_tld_names_gperf net/base/registry_controlled_domains/BUILD.gn
 }
 
 # The directories of the emoji presentation scanner's sources and of chromedriver's atoms, which
@@ -4259,8 +4266,9 @@ chromium_compile() {
 
 	# net's effective_tld_names.gperf is made from effective_tld_names.dat (the Public Suffix
 	# List) by net/tools/tld_cleanup, which is built from the tree: build and run it first, ninja
-	# then rebuilds what depends on it.
-	if [[ ! -e ${WORKDIR}/.tld-regenerated ]]; then
+	# then rebuilds what depends on it. Since 161 the build does that itself (a compiled_action),
+	# and the tree has no copy.
+	if _chromium_tld_gperf_checked_in && [[ ! -e ${WORKDIR}/.tld-regenerated ]]; then
 		local net_tld=tld_cleanup
 		tc-is-cross-compiler && net_tld=host/tld_cleanup
 		chromium_eninja -C "${CHROMIUM_OUT}" "${net_tld}"
