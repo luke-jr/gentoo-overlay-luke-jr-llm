@@ -1,10 +1,10 @@
 Chromium 160.0.8195.76 + the later changes of its release branch, up to
-3555be3195588013a64d7477b2812d7e3470b6d6 (refs/branch-heads/8195@{#1790}), for the
+5fd9fee346479e651f7d157296de6278bee65c98 (refs/branch-heads/8195@{#1793}), for the
 160.0.8195.76 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.76.patch). The newest change it carries is
-8195@{#1790}.
+8195@{#1793}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..3555be319558 (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..5fd9fee34647 (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.76
 tree's files): left out are files not in the release tarball,
@@ -16,9 +16,10 @@ the DEPS files and the stamp files stay at 160.0.8195.76.
 Commits contributing to it (oldest first):
   fc8d6b16ee4f [M160] Discard page activations rejected at commit time (8195@{#1788})
   3555be319558 [M160] Don't reuse a NavigationClient across cross-document restarts (8195@{#1790})
+  5fd9fee34647 [M160] editing: Strip frame owners before test rendering in UA shadow trees (8195@{#1793})
 
 Checked: applies to the 160.0.8195.76 tree; every patched file is byte-identical to its
-version at 3555be319558.
+version at 5fd9fee34647.
 
 Apply with git apply.
 
@@ -205,3 +206,75 @@ index 6eee031..86b8874 100644
    void ClearRFHsPendingShutdown();
    void ClearWebUIInstances();
  
+diff --git a/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc b/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
+index 330eaf8..a57937aa 100644
+--- a/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
+@@ -34,6 +34,8 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/document_fragment.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/dom/shadow_including_tree_order_traversal.h"
++#include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/dom/text.h"
+ #include "third_party/blink/renderer/core/editing/commands/apply_style_command.h"
+ #include "third_party/blink/renderer/core/editing/commands/break_blockquote_command.h"
+@@ -61,6 +63,7 @@
+ #include "third_party/blink/renderer/core/html/html_body_element.h"
+ #include "third_party/blink/renderer/core/html/html_br_element.h"
+ #include "third_party/blink/renderer/core/html/html_element.h"
++#include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
+ #include "third_party/blink/renderer/core/html/html_li_element.h"
+ #include "third_party/blink/renderer/core/html/html_link_element.h"
+ #include "third_party/blink/renderer/core/html/html_meta_element.h"
+@@ -85,6 +88,35 @@
+ 
+ using mojom::blink::FormControlType;
+ 
++namespace {
++
++bool IsInUserAgentShadowTree(const Node& node) {
++  if (!node.IsInShadowTree()) {
++    return false;
++  }
++  for (const ShadowRoot* shadow_root = node.ContainingShadowRoot(); shadow_root;
++       shadow_root = shadow_root->host().ContainingShadowRoot()) {
++    if (shadow_root->IsUserAgent()) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void RemoveFrameOwners(ContainerNode& root) {
++  HeapVector<Member<HTMLFrameOwnerElement>> frame_owners;
++  for (Node& node : ShadowIncludingTreeOrderTraversal::DescendantsOf(root)) {
++    if (auto* frame_owner = DynamicTo<HTMLFrameOwnerElement>(node)) {
++      frame_owners.push_back(frame_owner);
++    }
++  }
++  for (HTMLFrameOwnerElement* frame_owner : frame_owners) {
++    frame_owner->remove();
++  }
++}
++
++}  // namespace
++
+ // --- ReplacementFragment helper class
+ 
+ class ReplacementFragment final {
+@@ -412,6 +444,14 @@
+     Element* root_editable_element) {
+   TRACE_EVENT0("blink", "ReplacementFragment::insertFragmentForTestRendering");
+   DCHECK(document_);
++  if (RuntimeEnabledFeatures::ForbidFrameOwnerInUserAgentShadowTreeEnabled() &&
++      IsInUserAgentShadowTree(*root_editable_element)) {
++    // Strip frame owners (including those inside nested shadow trees) before
++    // temporarily attaching `fragment_` into a user-agent shadow tree, as frame
++    // owners are forbidden inside user-agent shadow trees and contribute no
++    // plain text during test rendering.
++    RemoveFrameOwners(*fragment_);
++  }
+   HTMLElement* holder = CreateDefaultParagraphElement(*document_);
+ 
+   holder->AppendChild(fragment_);
