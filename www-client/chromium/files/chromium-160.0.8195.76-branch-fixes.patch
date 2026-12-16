@@ -1,10 +1,10 @@
 Chromium 160.0.8195.76 + the later changes of its release branch, up to
-194ec543777e4ea3c5235fdfebe30d48404297d1 (refs/branch-heads/8195@{#1819}), for the
+1655f3f4061d61664759f28ce361d754e0d7725e (refs/branch-heads/8195@{#1822}), for the
 160.0.8195.76 tree (the chromium-160.0.8195.41-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.41-to-160.0.8195.76.patch). The newest change it carries is
-8195@{#1819}.
+8195@{#1822}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..194ec543777e and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..1655f3f4061d and the
 dependencies whose DEPS revision changed: Skia 76fcf8104f8e..4a436a9a2f2c (under
 third_party/skia/), V8 0270a46d728e..450c1cf7be67 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.76
@@ -38,6 +38,9 @@ Commits contributing to it (oldest first):
   0b343961b9bb [M160] Cache maximum scroll offset on Scrollbar (8195@{#1817})
   6c317e08c13f [M160] [Fullscreen] Use a WeakPtr for the EnterFullscreen() reply (8195@{#1818})
   194ec543777e [M160] [html-in-canvas] Disallow tainted filters in canvas SVG resources (8195@{#1819})
+  c0c3784009a4 [M160] Blockfile: refactor iteration (8195@{#1820})
+  51a6e1daf9e5 [M160] Sanitize KeyframeEffect target for user-agent shadow trees (8195@{#1821})
+  1655f3f4061d [M160] [Actor] Enforce Enterprise FILE_ATTACHED DLP on FileUploadTool uploads (8195@{#1822})
 Dependency commits of those rolls that touch kept files:
   66632e836a29 [M160] [ganesh] Always key stroke cap for closed shapes (Skia: src/gpu/ganesh/GrStyle.cpp, src/gpu/ganesh/GrStyle.h, src/gpu/ganesh/geometry/GrStyledShape.cpp, src/gpu/ganesh/geometry/GrStyledShape.h)
   4a436a9a2f2c [M160] [ganesh] Prevent OOB reads from SW clip mask subsets (Skia: src/gpu/ganesh/ClipStack.cpp, src/gpu/ganesh/effects/GrTextureEffect.cpp)
@@ -45,10 +48,816 @@ Dependency commits of those rolls that touch kept files:
   450c1cf7be67 Version 16.0.141.28 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.76 tree; every patched file is byte-identical to its
-version at 194ec543777e (or Skia's 4a436a9a2f2c) (or V8's 450c1cf7be67).
+version at 1655f3f4061d (or Skia's 4a436a9a2f2c) (or V8's 450c1cf7be67).
 
 Apply with git apply.
 
+diff --git a/chrome/browser/actor/BUILD.gn b/chrome/browser/actor/BUILD.gn
+index 3920c289..bf8f4a3 100644
+--- a/chrome/browser/actor/BUILD.gn
++++ b/chrome/browser/actor/BUILD.gn
+@@ -3,6 +3,7 @@
+ # found in the LICENSE file.
+ import("//build/config/ui.gni")
+ import("//chrome/common/features.gni")
++import("//components/enterprise/buildflags/buildflags.gni")
+ 
+ if (is_android) {
+   import("//build/config/android/rules.gni")
+@@ -419,6 +420,13 @@
+       "//ui/views/controls/webview",
+     ]
+   }
++  if (enterprise_cloud_content_analysis || is_android) {
++    deps += [
++      "//chrome/browser/enterprise",
++      "//components/enterprise/common/proto:connectors_proto",
++      "//components/enterprise/connectors/core",
++    ]
++  }
+ }
+ 
+ # actor_tab_data.cc is split from :impl into an internal source_set with
+@@ -730,6 +738,7 @@
+     "//components/autofill/core/common:test_support",
+     "//components/bookmarks/browser",
+     "//components/bookmarks/test",
++    "//components/enterprise/buildflags",
+     "//components/favicon/core/test:test_support",
+     "//components/history/core/browser",
+     "//components/history/core/test",
+@@ -764,6 +773,14 @@
+     deps += [ "//ui/ozone" ]
+   }
+ 
++  if (enterprise_cloud_content_analysis && !is_chromeos) {
++    deps += [
++      "//chrome/browser/enterprise",
++      "//chrome/browser/enterprise/connectors/test:test_support",
++      "//components/enterprise/connectors/core",
++    ]
++  }
++
+   # TODO(crbug.com/482145079): Migrate over history_tool, media_control_tool,
+   # and attempt_form_filling_tool tests once flakiness is resolved.
+   if (!skip_android_unmigrated_actor_files) {
+diff --git a/chrome/browser/actor/execution_engine.cc b/chrome/browser/actor/execution_engine.cc
+index 16c7b8b5..8a8ef9e 100644
+--- a/chrome/browser/actor/execution_engine.cc
++++ b/chrome/browser/actor/execution_engine.cc
+@@ -110,6 +110,7 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_observer.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "net/base/schemeful_site.h"
+ #include "net/http/http_response_headers.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+@@ -1401,7 +1402,7 @@
+ }
+ 
+ void ExecutionEngine::DidUninterruptTask() {
+-  if (deferred_finish_tool_invoke_) {
++  if (pending_async_completions_ == 0 && deferred_finish_tool_invoke_) {
+     std::move(deferred_finish_tool_invoke_).Run();
+   }
+ }
+@@ -1418,6 +1419,7 @@
+ void ExecutionEngine::CancelOngoingAct(mojom::ActionResultCode reason) {
+   TRACE_EVENT0("actor", "ExecutionEngine::CancelOngoingAct");
+   deferred_finish_tool_invoke_.Reset();
++  pending_async_completions_ = 0;
+   is_settling_pending_observation_ = false;
+   CHECK(tool_controller_);
+   tool_controller_->Cancel();
+@@ -1564,6 +1566,7 @@
+ 
+ void ExecutionEngine::ProcessNextFromDispatcher() {
+   executing_request_.reset();
++  ++executing_request_id_;
+   external_tool_failure_reason_.reset();
+ 
+   ExecutionEngineDispatcher::NextAction next =
+@@ -1583,6 +1586,7 @@
+   }
+ 
+   executing_request_ = std::move(std::get<std::unique_ptr<ToolRequest>>(next));
++  ++executing_request_id_;
+   CHECK(executing_request_);
+ 
+   if (IsNavigationGatingEnabled() && kGlicAllowImplicitToolOriginGrants.Get()) {
+@@ -1919,11 +1923,13 @@
+     std::vector<InterceptedJavaScriptDialog> javascript_dialogs) {
+   CHECK_EQ(state_, State::kToolInvoke, base::NotFatalUntil::M161);
+ 
+-  // If the task is waiting on user input, defer returning a result for it. This
+-  // prevents the actor state from proceeding and also allows UI to insert an
++  // If the task is waiting on user input or async chooser content analysis is
++  // in flight, defer returning a result for it. This prevents the actor state
++  // from proceeding and also allows UI/DLP to insert an
+   // `external_tool_failure_reason` to the action.
+-  if (base::FeatureList::IsEnabled(kGlicDeferActUntilUninterrupted) &&
+-      task_->GetState() == ActorTask::State::kWaitingOnUser) {
++  if (pending_async_completions_ > 0 ||
++      (base::FeatureList::IsEnabled(kGlicDeferActUntilUninterrupted) &&
++       task_->GetState() == ActorTask::State::kWaitingOnUser)) {
+     CHECK(deferred_finish_tool_invoke_.is_null());
+     deferred_finish_tool_invoke_ = base::BindOnce(
+         &ExecutionEngine::FinishToolInvokeWithDialogs, base::Unretained(this),
+@@ -2327,6 +2333,54 @@
+   return GetActSequenceWeakPtr();
+ }
+ 
++ToolDelegate::BeginDeferredActionCompletionCallback
++ExecutionEngine::GetBeginDeferredActionCompletionCallback() {
++  return base::BindRepeating(
++      [](base::WeakPtr<ExecutionEngine> self)
++          -> ToolDelegate::DeferredActionCompletionCallback {
++        if (!self) {
++          return base::DoNothing();
++        }
++        return self->BeginDeferredActionCompletion();
++      },
++      GetActSequenceWeakPtr());
++}
++
++ToolDelegate::DeferredActionCompletionCallback
++ExecutionEngine::BeginDeferredActionCompletion() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (state_ != State::kToolInvoke || !executing_request_) {
++    return base::DoNothing();
++  }
++  ++pending_async_completions_;
++  const uint64_t expected_request_id = executing_request_id_;
++  return mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      base::BindOnce(&ExecutionEngine::OnDeferredActionCompletionFinished,
++                     GetActSequenceWeakPtr(), expected_request_id),
++      std::nullopt);
++}
++
++void ExecutionEngine::OnDeferredActionCompletionFinished(
++    uint64_t expected_request_id,
++    std::optional<mojom::ActionResultCode> failure_reason) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (pending_async_completions_ == 0) {
++    return;
++  }
++  --pending_async_completions_;
++  if (failure_reason.has_value() &&
++      *failure_reason != mojom::ActionResultCode::kOk && executing_request_ &&
++      executing_request_id_ == expected_request_id &&
++      !external_tool_failure_reason_.has_value()) {
++    external_tool_failure_reason_ = *failure_reason;
++  }
++  if (pending_async_completions_ == 0 && deferred_finish_tool_invoke_ &&
++      (!base::FeatureList::IsEnabled(kGlicDeferActUntilUninterrupted) ||
++       task_->GetState() != ActorTask::State::kWaitingOnUser)) {
++    std::move(deferred_finish_tool_invoke_).Run();
++  }
++}
++
+ void ExecutionEngine::OnActionTargetFrameResolved(
+     RenderFrameHost& target_frame) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+diff --git a/chrome/browser/actor/execution_engine.h b/chrome/browser/actor/execution_engine.h
+index 241fb5f7..6da72b1 100644
+--- a/chrome/browser/actor/execution_engine.h
++++ b/chrome/browser/actor/execution_engine.h
+@@ -286,6 +286,8 @@
+   void RemoveActorSurface(ActorSurfaceHandle actor_surface_handle) override;
+   base::WeakPtr<actor_login::ActionSequenceDelegate> GetActionSequenceDelegate()
+       override;
++  BeginDeferredActionCompletionCallback
++  GetBeginDeferredActionCompletionCallback() override;
+   void OnActionTargetFrameResolved(
+       content::RenderFrameHost& target_frame) override;
+ 
+@@ -496,6 +498,11 @@
+                                origin_gating::ClientTool tool,
+                                std::set<url::Origin> origins);
+ 
++  DeferredActionCompletionCallback BeginDeferredActionCompletion();
++  void OnDeferredActionCompletionFinished(
++      uint64_t expected_request_id,
++      std::optional<mojom::ActionResultCode> failure_reason);
++
+   // Called when the browser detects the actor needs to confirm a
+   // client-side-initiated navigation to a novel origin.
+   void HandleNavigationToNewOrigin(
+@@ -574,6 +581,9 @@
+   // Act is completed.
+   base::stack<std::unique_ptr<ExecutionEngineDispatcher>> dispatchers_;
+   std::unique_ptr<ToolRequest> executing_request_;
++  // Monotonically incremented whenever `executing_request_` changes, used to
++  // associate deferred completions with the request that started them.
++  uint64_t executing_request_id_ = 0;
+   // Only set after `CompleteActCall` is invoked; needed because async
+   // observation deferral there can require re-calling `CompleteActCall` on
+   // completion or from cancellation.
+@@ -619,9 +629,11 @@
+ 
+   base::OnceCallbackList<void(bool /*success*/)> act_sequence_ended_callbacks_;
+ 
+-  // If a tool finishes while the task is in a waiting state, the finish
+-  // callback and processing is deferred until the task is resumed.
++  // If a tool finishes while the task is in a waiting state or while async
++  // chooser content analysis is in flight, the finish callback and processing
++  // are deferred until ready.
+   base::OnceClosure deferred_finish_tool_invoke_;
++  size_t pending_async_completions_ = 0;
+ 
+   // Run right after the current tool is invoked.
+   base::OnceClosure tool_invoke_callback_for_testing_;
+diff --git a/chrome/browser/actor/tools/file_picker_interceptor.cc b/chrome/browser/actor/tools/file_picker_interceptor.cc
+index 75478b1..5a41c5b 100644
+--- a/chrome/browser/actor/tools/file_picker_interceptor.cc
++++ b/chrome/browser/actor/tools/file_picker_interceptor.cc
+@@ -9,23 +9,34 @@
+ 
+ #include "base/containers/extend.h"
+ #include "base/feature_list.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/strings/escape.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/task/thread_pool.h"
++#include "build/build_config.h"
+ #include "chrome/browser/actor/actor_keyed_service.h"
+ #include "chrome/browser/actor/actor_task.h"
+ #include "chrome/browser/actor/execution_engine.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "components/actor/core/actor_features.h"
+ #include "components/actor/core/aggregated_journal.h"
+ #include "components/actor/core/journal_details_builder.h"
+ #include "components/actor/public/mojom/actor_types.mojom.h"
++#include "components/enterprise/buildflags/buildflags.h"
+ #include "components/password_manager/core/browser/actor_login/actor_login_types.h"
+ #include "content/public/browser/document_user_data.h"
+ #include "content/public/browser/file_select_listener.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
++#include "net/base/filename_util.h"
+ #include "storage/browser/file_system/file_system_context.h"
+ #include "storage/browser/file_system/file_system_url.h"
+ #include "storage/common/file_system/file_system_types.h"
+@@ -34,6 +45,16 @@
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ 
++#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) || BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/enterprise/connectors/analysis/content_analysis_delegate.h"
++#include "components/enterprise/common/proto/connectors.pb.h"
++#include "components/enterprise/connectors/core/common.h"
++#endif
++
++#if BUILDFLAG(IS_ANDROID)
++#include "components/enterprise/connectors/core/features.h"
++#endif
++
+ namespace actor {
+ 
+ namespace {
+@@ -154,8 +175,97 @@
+   return true;
+ }
+ 
++#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) || BUILDFLAG(IS_ANDROID)
++bool IsFileAttachedScanningEnabled() {
++#if BUILDFLAG(IS_ANDROID)
++  return base::FeatureList::IsEnabled(
++      enterprise_connectors::kEnableFileAttachedEnterpriseScanOnClank);
++#else
++  return true;
++#endif
++}
++
++struct ScanFileInput {
++  std::string register_name;
++  scoped_refptr<storage::InMemoryFileRegistry::File> file;
++};
++
++struct MaterializedScanFiles {
++  MaterializedScanFiles() = default;
++  MaterializedScanFiles(MaterializedScanFiles&&) = default;
++  MaterializedScanFiles& operator=(MaterializedScanFiles&&) = default;
++  ~MaterializedScanFiles() = default;
++
++  base::FilePath temp_dir;
++  std::vector<base::FilePath> paths;
++};
++
++void DeleteScanTempDirAsync(base::FilePath temp_dir) {
++  if (temp_dir.empty()) {
++    return;
++  }
++  base::ThreadPool::PostTask(
++      FROM_HERE,
++      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
++      base::BindOnce(base::IgnoreResult(&base::DeletePathRecursively),
++                     std::move(temp_dir)));
++}
++
++std::optional<MaterializedScanFiles> MaterializeScanFiles(
++    base::FilePath parent_dir,
++    std::vector<ScanFileInput> scan_inputs) {
++  MaterializedScanFiles out;
++  const base::FilePath::StringType prefix =
++      FILE_PATH_LITERAL("chrome_actor_scan_");
++  const bool created =
++      !parent_dir.empty()
++          ? base::CreateTemporaryDirInDir(parent_dir, prefix, &out.temp_dir)
++          : base::CreateNewTempDirectory(prefix, &out.temp_dir);
++  if (!created) {
++    return std::nullopt;
++  }
++
++  base::ScopedClosureRunner cleanup_on_failure(base::BindOnce(
++      base::IgnoreResult(&base::DeletePathRecursively), out.temp_dir));
++
++  out.paths.reserve(scan_inputs.size());
++  for (size_t i = 0; i < scan_inputs.size(); ++i) {
++    base::FilePath subdir = out.temp_dir.AppendASCII(base::NumberToString(i));
++    if (!base::CreateDirectory(subdir)) {
++      return std::nullopt;
++    }
++    base::FilePath safe_name = net::GenerateFileName(
++        GURL(), std::string(), std::string(), scan_inputs[i].register_name,
++        std::string(), "upload");
++    base::FilePath file_path = subdir.Append(safe_name.BaseName());
++    if (!base::WriteFile(file_path, scan_inputs[i].file->contents())) {
++      return std::nullopt;
++    }
++    out.paths.push_back(std::move(file_path));
++  }
++
++  cleanup_on_failure.ReplaceClosure(base::DoNothing());
++  return out;
++}
++#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) || BUILDFLAG(IS_ANDROID)
++
+ }  // namespace
+ 
++struct FilePickerInterceptor::PendingContentScan {
++  PendingContentScan() = default;
++  ~PendingContentScan() = default;
++
++  scoped_refptr<content::FileSelectListener> listener;
++  FileChooserParams::Mode mode = FileChooserParams::Mode::kOpen;
++  std::vector<FileChooserFileInfoPtr> chooser_files;
++  std::vector<StagedFile> staged_files;
++  DeferredCompletionCallback completion_callback;
++#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) || BUILDFLAG(IS_ANDROID)
++  enterprise_connectors::ContentAnalysisDelegate::Data data;
++#endif
++};
++
+ FilePickerInterceptor::FilePickerInterceptor(
+     content::WebContents* web_contents,
+     content::WeakDocumentPtr target_document,
+@@ -163,13 +273,15 @@
+     base::TimeDelta timeout,
+     base::WeakPtr<actor_login::ActionSequenceDelegate> sequence_delegate,
+     TaskId task_id,
+-    base::WeakPtr<AggregatedJournal> journal)
++    base::WeakPtr<AggregatedJournal> journal,
++    BeginDeferredCompletionCallback begin_deferred_completion)
+     : content::WebContentsUserData<FilePickerInterceptor>(*web_contents),
+       content::WebContentsObserver(web_contents),
+       target_document_(std::move(target_document)),
+       files_(std::move(files)),
+       task_id_(task_id),
+-      journal_(std::move(journal)) {
++      journal_(std::move(journal)),
++      begin_deferred_completion_(std::move(begin_deferred_completion)) {
+   // `base::Unretained(this)` is safe because both `staging_timer_` and
+   // `sequence_ended_subscription_` are owned by `this` and cancel callbacks on
+   // destruction.
+@@ -184,7 +296,12 @@
+   }
+ }
+ 
+-FilePickerInterceptor::~FilePickerInterceptor() = default;
++FilePickerInterceptor::~FilePickerInterceptor() {
++  if (pending_scan_ && pending_scan_->listener) {
++    pending_scan_->listener->FileSelectionCanceled();
++    pending_scan_->listener.reset();
++  }
++}
+ 
+ // static
+ void FilePickerInterceptor::Install(
+@@ -193,7 +310,8 @@
+     base::TimeDelta timeout,
+     base::WeakPtr<actor_login::ActionSequenceDelegate> sequence_delegate,
+     TaskId task_id,
+-    base::WeakPtr<AggregatedJournal> journal) {
++    base::WeakPtr<AggregatedJournal> journal,
++    BeginDeferredCompletionCallback begin_deferred_completion) {
+   content::WebContents* web_contents =
+       content::WebContents::FromRenderFrameHost(&target_frame);
+   // Only one staging can be active at a time; drop any previous one.
+@@ -202,7 +320,8 @@
+       UserDataKey(),
+       base::WrapUnique(new FilePickerInterceptor(
+           web_contents, target_frame.GetWeakDocumentPtr(), std::move(files),
+-          timeout, std::move(sequence_delegate), task_id, std::move(journal))));
++          timeout, std::move(sequence_delegate), task_id, std::move(journal),
++          std::move(begin_deferred_completion))));
+ }
+ 
+ // static
+@@ -242,6 +361,11 @@
+     return false;
+   }
+ 
++  if (pending_scan_) {
++    log_result(false, "scan_in_progress");
++    return false;
++  }
++
+   if (files_.empty()) {
+     log_result(false, "no_staged_files");
+     return false;
+@@ -292,6 +416,114 @@
+     return false;
+   }
+ 
++#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) || BUILDFLAG(IS_ANDROID)
++  Profile* profile = Profile::FromBrowserContext(
++      render_frame_host.GetProcess()->GetBrowserContext());
++  enterprise_connectors::ContentAnalysisDelegate::Data data;
++  if (IsFileAttachedScanningEnabled() &&
++      enterprise_connectors::ContentAnalysisDelegate::IsEnabled(
++          profile, GetWebContents().GetLastCommittedURL(), &data,
++          enterprise_connectors::AnalysisConnector::FILE_ATTACHED)) {
++    data.initiating_frame_id = render_frame_host.GetGlobalId();
++    data.reason =
++        enterprise_connectors::ContentAnalysisRequest::FILE_PICKER_DIALOG;
++
++    std::vector<ScanFileInput> inputs;
++    inputs.reserve(handed_out_files.size());
++    for (const auto& staged : handed_out_files) {
++      scoped_refptr<storage::InMemoryFileRegistry::File> mem_file =
++          storage::InMemoryFileRegistry::GetInstance()->Find(
++              staged.filesystem_id());
++      if (!mem_file) {
++        listener->FileSelectionCanceled();
++        listener.reset();
++        DeferredCompletionCallback completion_cb =
++            begin_deferred_completion_ ? begin_deferred_completion_.Run()
++                                       : DeferredCompletionCallback();
++        log_result(true, "missing_in_memory_file");
++        Remove(GetWebContents());
++        if (completion_cb) {
++          std::move(completion_cb)
++              .Run(mojom::ActionResultCode::
++                       kActionBlockedByEnterpriseContentScan);
++        }
++        return true;
++      }
++      inputs.push_back({staged.register_name(), std::move(mem_file)});
++    }
++
++    // Stop staging timers so an in-flight content scan is not aborted by the
++    // click grace period.
++    staging_timer_.Stop();
++    sequence_ended_subscription_ = {};
++    files_.clear();
++
++    pending_scan_ = std::make_unique<PendingContentScan>();
++    pending_scan_->listener = std::move(listener);
++    pending_scan_->mode = params.mode;
++    pending_scan_->chooser_files = std::move(chooser_files);
++    pending_scan_->staged_files = std::move(handed_out_files);
++    pending_scan_->completion_callback = begin_deferred_completion_
++                                             ? begin_deferred_completion_.Run()
++                                             : DeferredCompletionCallback();
++    pending_scan_->data = std::move(data);
++
++    base::FilePath parent_dir = profile ? profile->GetPath() : base::FilePath();
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++        base::BindOnce(&MaterializeScanFiles, std::move(parent_dir),
++                       std::move(inputs)),
++        base::BindOnce(
++            [](base::WeakPtr<FilePickerInterceptor> self,
++               std::optional<MaterializedScanFiles> materialized) {
++              if (!materialized) {
++                if (self) {
++                  self->FailPendingScan(
++                      mojom::ActionResultCode::
++                          kActionBlockedByEnterpriseContentScan);
++                }
++                return;
++              }
++              base::FilePath temp_dir = std::move(materialized->temp_dir);
++              if (!self || !self->pending_scan_) {
++                DeleteScanTempDirAsync(std::move(temp_dir));
++                return;
++              }
++              enterprise_connectors::ContentAnalysisDelegate::Data scan_data =
++                  std::move(self->pending_scan_->data);
++              scan_data.paths = std::move(materialized->paths);
++              scan_data.cleanup_closure = base::ScopedClosureRunner(
++                  base::BindOnce(&DeleteScanTempDirAsync, std::move(temp_dir)));
++              enterprise_connectors::ContentAnalysisDelegate::
++                  CreateForWebContents(
++                      &self->GetWebContents(), std::move(scan_data),
++                      mojo::WrapCallbackWithDropHandler(
++                          base::BindOnce(
++                              [](base::WeakPtr<FilePickerInterceptor> inner,
++                                 const enterprise_connectors::
++                                     ContentAnalysisDelegate::Data& /*data*/,
++                                 enterprise_connectors::
++                                     ContentAnalysisDelegate::Result& result) {
++                                if (inner) {
++                                  inner->CompletePendingScan(
++                                      result.paths_results);
++                                }
++                              },
++                              self),
++                          base::BindOnce(
++                              [](base::WeakPtr<FilePickerInterceptor> inner) {
++                                if (inner) {
++                                  Remove(inner->GetWebContents());
++                                }
++                              },
++                              self)),
++                      enterprise_connectors::DeepScanAccessPoint::ACTOR);
++            },
++            weak_ptr_factory_.GetWeakPtr()));
++    return true;
++  }
++#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) || BUILDFLAG(IS_ANDROID)
++
+   const size_t handed_out_count = chooser_files.size();
+   // The renderer reads the files lazily, e.g. when the form is submitted, so
+   // they must stay alive for as long as the document they are handed to.
+@@ -312,6 +544,101 @@
+   return true;
+ }
+ 
++void FilePickerInterceptor::CompletePendingScan(
++    std::vector<bool> paths_results) {
++  if (!pending_scan_) {
++    return;
++  }
++  content::RenderFrameHost* target_rfh =
++      target_document_.AsRenderFrameHostIfValid();
++  if (!target_rfh) {
++    Remove(GetWebContents());
++    return;
++  }
++
++  CHECK_EQ(pending_scan_->chooser_files.size(), paths_results.size(),
++           base::NotFatalUntil::M162);
++  CHECK_EQ(pending_scan_->staged_files.size(), paths_results.size(),
++           base::NotFatalUntil::M162);
++
++  std::vector<FileChooserFileInfoPtr> approved_chooser_files;
++  std::vector<StagedFile> approved_staged_files;
++  for (size_t i = 0; i < paths_results.size(); ++i) {
++    if (paths_results[i]) {
++      approved_chooser_files.push_back(
++          std::move(pending_scan_->chooser_files[i]));
++      approved_staged_files.push_back(
++          std::move(pending_scan_->staged_files[i]));
++    }
++  }
++
++  if (approved_chooser_files.empty()) {
++    FailPendingScan(
++        mojom::ActionResultCode::kActionBlockedByEnterpriseContentScan);
++    return;
++  }
++
++  const size_t handed_out_count = approved_chooser_files.size();
++  const FileChooserParams::Mode mode = pending_scan_->mode;
++  scoped_refptr<content::FileSelectListener> listener =
++      std::move(pending_scan_->listener);
++  DeferredCompletionCallback completion_cb =
++      std::move(pending_scan_->completion_callback);
++  pending_scan_.reset();
++
++  HandedOutFiles::GetOrCreateForCurrentDocument(target_rfh)
++      ->Add(std::move(approved_staged_files));
++  if (listener) {
++    listener->FileSelected(std::move(approved_chooser_files), base::FilePath(),
++                           mode);
++    listener.reset();
++  }
++  if (journal_) {
++    journal_->Log(GetWebContents().GetLastCommittedURL(), task_id_,
++                  "FilePickerInterceptor::HandleFileChooser",
++                  JournalDetailsBuilder()
++                      .Add("handled", true)
++                      .Add("reason", "handled")
++                      .Add("mode", mode)
++                      .Add("file_count", handed_out_count)
++                      .Build());
++  }
++
++  Remove(GetWebContents());
++  if (completion_cb) {
++    std::move(completion_cb).Run(std::nullopt);
++  }
++}
++
++void FilePickerInterceptor::FailPendingScan(mojom::ActionResultCode reason) {
++  if (!pending_scan_) {
++    return;
++  }
++  scoped_refptr<content::FileSelectListener> listener =
++      std::move(pending_scan_->listener);
++  DeferredCompletionCallback completion_cb =
++      std::move(pending_scan_->completion_callback);
++  pending_scan_.reset();
++
++  if (listener) {
++    listener->FileSelectionCanceled();
++    listener.reset();
++  }
++  if (journal_) {
++    journal_->Log(GetWebContents().GetLastCommittedURL(), task_id_,
++                  "FilePickerInterceptor::HandleFileChooser",
++                  JournalDetailsBuilder()
++                      .Add("handled", true)
++                      .Add("reason", "blocked_by_enterprise_content_scan")
++                      .Build());
++  }
++
++  Remove(GetWebContents());
++  if (completion_cb) {
++    std::move(completion_cb).Run(reason);
++  }
++}
++
+ void FilePickerInterceptor::OnStagingTimeout() {
+   // The page never opened a file chooser. Discard the staged files; `this` is
+   // deleted.
+diff --git a/chrome/browser/actor/tools/file_picker_interceptor.h b/chrome/browser/actor/tools/file_picker_interceptor.h
+index 12a3770..16bf23c 100644
+--- a/chrome/browser/actor/tools/file_picker_interceptor.h
++++ b/chrome/browser/actor/tools/file_picker_interceptor.h
+@@ -5,14 +5,18 @@
+ #ifndef CHROME_BROWSER_ACTOR_TOOLS_FILE_PICKER_INTERCEPTOR_H_
+ #define CHROME_BROWSER_ACTOR_TOOLS_FILE_PICKER_INTERCEPTOR_H_
+ 
++#include <memory>
++#include <optional>
+ #include <vector>
+ 
+ #include "base/callback_list.h"
++#include "base/functional/callback.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "components/actor/core/task_id.h"
++#include "components/actor/public/mojom/actor_types.mojom-forward.h"
+ #include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/browser/web_contents_user_data.h"
+@@ -62,6 +66,10 @@
+       public content::WebContentsObserver {
+  public:
+   using StagedFile = storage::InMemoryFileRegistry::ScopedFile;
++  using DeferredCompletionCallback =
++      base::OnceCallback<void(std::optional<mojom::ActionResultCode>)>;
++  using BeginDeferredCompletionCallback =
++      base::RepeatingCallback<DeferredCompletionCallback()>;
+ 
+   FilePickerInterceptor(const FilePickerInterceptor&) = delete;
+   FilePickerInterceptor& operator=(const FilePickerInterceptor&) = delete;
+@@ -73,13 +81,17 @@
+   // or before the target document navigates or is destroyed, the staging is
+   // discarded. If `journal` is non-null, `HandleFileChooser()` logs its
+   // outcome to `journal` under `task_id`; a null `journal` skips logging.
+-  static void Install(content::RenderFrameHost& target_frame,
+-                      std::vector<StagedFile> files,
+-                      base::TimeDelta timeout,
+-                      base::WeakPtr<actor_login::ActionSequenceDelegate>
+-                          sequence_delegate = nullptr,
+-                      TaskId task_id = TaskId(),
+-                      base::WeakPtr<AggregatedJournal> journal = nullptr);
++  // If `begin_deferred_completion` is non-null, it is invoked when enterprise
++  // content analysis defers completion of an intercepted file chooser request.
++  static void Install(
++      content::RenderFrameHost& target_frame,
++      std::vector<StagedFile> files,
++      base::TimeDelta timeout,
++      base::WeakPtr<actor_login::ActionSequenceDelegate> sequence_delegate =
++          nullptr,
++      TaskId task_id = TaskId(),
++      base::WeakPtr<AggregatedJournal> journal = nullptr,
++      BeginDeferredCompletionCallback begin_deferred_completion = {});
+ 
+   // Discards the staging on `web_contents`, if any. Files that were already
+   // handed to a page are not affected.
+@@ -100,6 +112,8 @@
+  private:
+   friend class content::WebContentsUserData<FilePickerInterceptor>;
+ 
++  struct PendingContentScan;
++
+   FilePickerInterceptor(
+       content::WebContents* web_contents,
+       content::WeakDocumentPtr target_document,
+@@ -107,10 +121,13 @@
+       base::TimeDelta timeout,
+       base::WeakPtr<actor_login::ActionSequenceDelegate> sequence_delegate,
+       TaskId task_id,
+-      base::WeakPtr<AggregatedJournal> journal);
++      base::WeakPtr<AggregatedJournal> journal,
++      BeginDeferredCompletionCallback begin_deferred_completion);
+ 
+   void OnStagingTimeout();
+   void OnActionSequenceEnded(bool success);
++  void CompletePendingScan(std::vector<bool> paths_results);
++  void FailPendingScan(mojom::ActionResultCode reason);
+ 
+   // content::WebContentsObserver:
+   void PrimaryPageChanged(content::Page& page) override;
+@@ -127,6 +144,10 @@
+   base::CallbackListSubscription sequence_ended_subscription_;
+   const TaskId task_id_;
+   const base::WeakPtr<AggregatedJournal> journal_;
++  BeginDeferredCompletionCallback begin_deferred_completion_;
++  std::unique_ptr<PendingContentScan> pending_scan_;
++
++  base::WeakPtrFactory<FilePickerInterceptor> weak_ptr_factory_{this};
+ 
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+ };
+diff --git a/chrome/browser/actor/tools/file_upload_tool.cc b/chrome/browser/actor/tools/file_upload_tool.cc
+index e80f990..4987203 100644
+--- a/chrome/browser/actor/tools/file_upload_tool.cc
++++ b/chrome/browser/actor/tools/file_upload_tool.cc
+@@ -586,10 +586,12 @@
+     staged_files.push_back(std::move(staged));
+   }
+ 
+-  FilePickerInterceptor::Install(*target_frame, std::move(staged_files),
+-                                 kGlicActorFileUploadToolTimeout.Get(),
+-                                 tool_delegate().GetActionSequenceDelegate(),
+-                                 task_id(), journal().GetWeakPtr());
++  FilePickerInterceptor::Install(
++      *target_frame, std::move(staged_files),
++      kGlicActorFileUploadToolTimeout.Get(),
++      tool_delegate().GetActionSequenceDelegate(), task_id(),
++      journal().GetWeakPtr(),
++      tool_delegate().GetBeginDeferredActionCompletionCallback());
+ 
+   // Clicking the target is what makes the page open its file chooser, which
+   // the interceptor installed above then answers.
+diff --git a/chrome/browser/actor/tools/tool_delegate.h b/chrome/browser/actor/tools/tool_delegate.h
+index e9c3924..5d083bf 100644
+--- a/chrome/browser/actor/tools/tool_delegate.h
++++ b/chrome/browser/actor/tools/tool_delegate.h
+@@ -180,6 +180,20 @@
+   virtual base::WeakPtr<actor_login::ActionSequenceDelegate>
+   GetActionSequenceDelegate() = 0;
+ 
++  // Callback invoked when an async operation associated with the currently
++  // executing tool action finishes (e.g. enterprise file-chooser content
++  // analysis). Passing a non-kOk code fails the tool action with that code;
++  // passing std::nullopt lets the action complete normally.
++  using DeferredActionCompletionCallback =
++      base::OnceCallback<void(std::optional<mojom::ActionResultCode>)>;
++  using BeginDeferredActionCompletionCallback =
++      base::RepeatingCallback<DeferredActionCompletionCallback()>;
++
++  // Returns a factory that tools can pass to interceptors to keep the
++  // currently executing tool action pending until an async check completes.
++  virtual BeginDeferredActionCompletionCallback
++  GetBeginDeferredActionCompletionCallback() = 0;
++
+   // Called when a tool has resolved its target into `target_frame` and is about
+   // to act on it. Must not block or alter the action.
+   virtual void OnActionTargetFrameResolved(
+diff --git a/chrome/browser/actor/tools/tools_test_util.h b/chrome/browser/actor/tools/tools_test_util.h
+index d804cd2..071e7176 100644
+--- a/chrome/browser/actor/tools/tools_test_util.h
++++ b/chrome/browser/actor/tools/tools_test_util.h
+@@ -124,6 +124,10 @@
+               GetActionSequenceDelegate,
+               (),
+               (override));
++  MOCK_METHOD(BeginDeferredActionCompletionCallback,
++              GetBeginDeferredActionCompletionCallback,
++              (),
++              (override));
+   MOCK_METHOD(void,
+               OnActionTargetFrameResolved,
+               (content::RenderFrameHost&),
 diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.cc b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
 index 83ac1df..a5be818 100644
 --- a/chrome/browser/ui/omnibox/omnibox_edit_model.cc
@@ -1196,6 +2005,773 @@ index fed7c3a..2fb3fb5 100644
  #endif
  
    // TODO(crbug.com/565252393): Add validation
+diff --git a/net/BUILD.gn b/net/BUILD.gn
+index c31b734..3803512 100644
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -3121,6 +3121,7 @@
+     "disk_cache/blockfile/bitmap_unittest.cc",
+     "disk_cache/blockfile/block_files_unittest.cc",
+     "disk_cache/blockfile/mapped_file_unittest.cc",
++    "disk_cache/blockfile/rankings_unittest.cc",
+     "disk_cache/blockfile/stats_unittest.cc",
+     "disk_cache/blockfile/storage_block_unittest.cc",
+     "disk_cache/cache_util_unittest.cc",
+diff --git a/net/disk_cache/blockfile/backend_impl.cc b/net/disk_cache/blockfile/backend_impl.cc
+index 5d473f4..c5b582f 100644
+--- a/net/disk_cache/blockfile/backend_impl.cc
++++ b/net/disk_cache/blockfile/backend_impl.cc
+@@ -685,14 +685,14 @@
+ 
+   const int kListsToSearch = 3;
+   std::array<scoped_refptr<EntryImpl>, kListsToSearch> entries;
+-  if (!iterator->my_rankings) {
+-    iterator->my_rankings = &rankings_;
++  if (!iterator->initialized) {
++    iterator->initialized = true;
+     bool ret = false;
+ 
+     // Get an entry from each list.
+     for (int i = 0; i < kListsToSearch; i++) {
+       ret |= OpenFollowingEntryFromList(static_cast<Rankings::List>(i),
+-                                        &iterator->nodes[i], &entries[i]);
++                                        iterator->nodes[i], &entries[i]);
+     }
+     if (!ret) {
+       iterator->Reset();
+@@ -703,10 +703,10 @@
+     // elements on the other lists.
+     for (int i = 0; i < kListsToSearch; i++) {
+       if (iterator->list == i) {
+-        OpenFollowingEntryFromList(iterator->list, &iterator->nodes[i],
++        OpenFollowingEntryFromList(iterator->list, iterator->nodes[i],
+                                    &entries[i]);
+       } else {
+-        entries[i] = GetEnumeratedEntry(iterator->nodes[i],
++        entries[i] = GetEnumeratedEntry(iterator->nodes[i].get(),
+                                         static_cast<Rankings::List>(i));
+       }
+     }
+@@ -1354,8 +1354,9 @@
+         iterator_(std::make_unique<Rankings::Iterator>()) {}
+ 
+   ~IteratorImpl() override {
+-    if (background_queue_)
++    if (background_queue_) {
+       background_queue_->EndEnumeration(std::move(iterator_));
++    }
+   }
+ 
+   EntryResult OpenNextEntry(EntryResultCallback callback) override {
+@@ -1836,7 +1837,7 @@
+ 
+ bool BackendImpl::OpenFollowingEntryFromList(
+     Rankings::List list,
+-    CacheRankingsBlock** from_entry,
++    RankingsBlockHandle& from_entry,
+     scoped_refptr<EntryImpl>* next_entry) {
+   if (disabled_)
+     return false;
+@@ -1844,16 +1845,14 @@
+   if (!new_eviction_ && Rankings::NO_USE != list)
+     return false;
+ 
+-  Rankings::ScopedRankingsBlock rankings(&rankings_, *from_entry);
+-  CacheRankingsBlock* next_block = rankings_.GetNext(rankings.get(), list);
+-  Rankings::ScopedRankingsBlock next(&rankings_, next_block);
+-  *from_entry = nullptr;
++  RankingsBlockHandle next = rankings_.GetNext(from_entry, list);
++  from_entry = RankingsBlockHandle::PastLast();
+ 
+   *next_entry = GetEnumeratedEntry(next.get(), list);
+   if (!*next_entry)
+     return false;
+ 
+-  *from_entry = next.release();
++  from_entry = std::move(next);
+   return true;
+ }
+ 
+diff --git a/net/disk_cache/blockfile/backend_impl.h b/net/disk_cache/blockfile/backend_impl.h
+index a8914314..b735fbd 100644
+--- a/net/disk_cache/blockfile/backend_impl.h
++++ b/net/disk_cache/blockfile/backend_impl.h
+@@ -315,6 +315,8 @@
+   void SetMaxBytes(base::ByteSize max_bytes) override;
+   base::ByteSize GetMaxBytesForTesting() const override;
+ 
++  bool IsDisabledForTesting() const { return disabled_; }
++
+  private:
+   using EntriesMap = std::unordered_map<CacheAddr, EntryImpl*>;
+   class IteratorImpl;
+@@ -352,7 +354,7 @@
+   // |from_entry| will be updated to point to the new entry, otherwise it will
+   // be set to NULL; in other words, it is used as an explicit iterator.
+   bool OpenFollowingEntryFromList(Rankings::List list,
+-                                  CacheRankingsBlock** from_entry,
++                                  RankingsBlockHandle& from_entry,
+                                   scoped_refptr<EntryImpl>* next_entry);
+ 
+   // Returns the entry that is pointed by |next|, from the given |list|.
+diff --git a/net/disk_cache/blockfile/eviction.cc b/net/disk_cache/blockfile/eviction.cc
+index d1416b3..09f07831e 100644
+--- a/net/disk_cache/blockfile/eviction.cc
++++ b/net/disk_cache/blockfile/eviction.cc
+@@ -122,23 +122,24 @@
+ 
+   trimming_ = true;
+   TimeTicks start = TimeTicks::Now();
+-  Rankings::ScopedRankingsBlock node(rankings_);
+-  Rankings::ScopedRankingsBlock next(
+-      rankings_, rankings_->GetPrev(node.get(), Rankings::NO_USE));
++  RankingsBlockHandle next =
++      rankings_->GetPrev(RankingsBlockHandle::PastLast(), Rankings::NO_USE);
+   int deleted_entries = 0;
+   int target_size = empty ? 0 : max_size_;
+   while ((header_->num_bytes > target_size || test_mode_) && next.get()) {
+     // The iterator could be invalidated within EvictEntry().
+-    if (!next->HasData())
++    if (!next.get()->HasData()) {
+       break;
+-    node.reset(next.release());
+-    next.reset(rankings_->GetPrev(node.get(), Rankings::NO_USE));
+-    if (node->Data()->dirty != backend_->GetCurrentEntryId() || empty) {
++    }
++    RankingsBlockHandle node = std::move(next);
++    next = rankings_->GetPrev(node, Rankings::NO_USE);
++    if (node.get()->Data()->dirty != backend_->GetCurrentEntryId() || empty) {
+       // This entry is not being used by anybody.
+       // Do NOT use node as an iterator after this point.
+-      rankings_->TrackRankingsBlock(node.get(), false);
+-      if (EvictEntry(node.get(), empty, Rankings::NO_USE) && !test_mode_)
++      auto node_data = node.ExtractBlock();
++      if (EvictEntry(node_data.get(), empty, Rankings::NO_USE) && !test_mode_) {
+         deleted_entries++;
++      }
+ 
+       if (!empty && test_mode_)
+         break;
+@@ -301,19 +302,16 @@
+   trimming_ = true;
+   TimeTicks start = TimeTicks::Now();
+ 
+-  std::array<Rankings::ScopedRankingsBlock, kListsToSearch> next;
++  std::array<RankingsBlockHandle, kListsToSearch> next;
+   int list = Rankings::LAST_ELEMENT;
+ 
+   // Get a node from each list.
+-  bool done = false;
+   for (int i = 0; i < kListsToSearch; i++) {
+-    next[i].set_rankings(rankings_);
+-    if (done)
+-      continue;
+-    next[i].reset(rankings_->GetPrev(nullptr, static_cast<Rankings::List>(i)));
++    next[i] = rankings_->GetPrev(RankingsBlockHandle::PastLast(),
++                                 static_cast<Rankings::List>(i));
+     if (!empty && NodeIsOldEnough(next[i].get(), i)) {
+       list = static_cast<Rankings::List>(i);
+-      done = true;
++      break;
+     }
+   }
+ 
+@@ -324,7 +322,6 @@
+   if (empty)
+     list = 0;
+ 
+-  Rankings::ScopedRankingsBlock node(rankings_);
+   int deleted_entries = 0;
+   int target_size = empty ? 0 : max_size_;
+ 
+@@ -332,15 +329,15 @@
+     while ((header_->num_bytes > target_size || test_mode_) &&
+            next[list].get()) {
+       // The iterator could be invalidated within EvictEntry().
+-      if (!next[list]->HasData())
++      if (!next[list].get()->HasData()) {
+         break;
+-      node.reset(next[list].release());
+-      next[list].reset(rankings_->GetPrev(node.get(),
+-                                          static_cast<Rankings::List>(list)));
+-      if (node->Data()->dirty != backend_->GetCurrentEntryId() || empty) {
++      }
++      RankingsBlockHandle node = std::move(next[list]);
++      next[list] = rankings_->GetPrev(node, static_cast<Rankings::List>(list));
++      if (node.get()->Data()->dirty != backend_->GetCurrentEntryId() || empty) {
+         // This entry is not being used by anybody.
+         // Do NOT use node as an iterator after this point.
+-        rankings_->TrackRankingsBlock(node.get(), false);
++        auto node_data = node.ExtractBlock();
+         if (!empty) {
+           // Eviction algorithm V2 is only used for the HTTP disk cache. These
+           // histograms are logged for every stored request, so they use the
+@@ -351,7 +348,7 @@
+                                      kListsToSearch);
+ 
+           const Time used_time =
+-              Time::FromInternalValue(node->Data()->last_used);
++              Time::FromInternalValue(node_data.get()->Data()->last_used);
+           const base::TimeDelta age = Time::Now() - used_time;
+           // For the purposes of this investigation we don't care about old
+           // entries getting evicted, so just ignore them so that they don't
+@@ -362,8 +359,10 @@
+                                        50);
+           }
+         }
+-        if (EvictEntry(node.get(), empty, static_cast<Rankings::List>(list)))
++        if (EvictEntry(node_data.get(), empty,
++                       static_cast<Rankings::List>(list))) {
+           deleted_entries++;
++        }
+ 
+         if (!empty && test_mode_)
+           break;
+@@ -494,17 +493,18 @@
+ 
+   static constexpr int kMaxDeletedPerCall = 20;
+   TimeTicks start = TimeTicks::Now();
+-  Rankings::ScopedRankingsBlock node(rankings_);
+-  Rankings::ScopedRankingsBlock next(
+-    rankings_, rankings_->GetPrev(node.get(), Rankings::DELETED));
++  RankingsBlockHandle next =
++      rankings_->GetPrev(RankingsBlockHandle::PastLast(), Rankings::DELETED);
+   int deleted_entries = 0;
+   while (next.get() &&
+          (empty || (deleted_entries < kMaxDeletedPerCall &&
+                     (TimeTicks::Now() - start).InMilliseconds() < 20))) {
+-    node.reset(next.release());
+-    next.reset(rankings_->GetPrev(node.get(), Rankings::DELETED));
+-    if (RemoveDeletedNode(node.get()))
++    RankingsBlockHandle node = std::move(next);
++    next = rankings_->GetPrev(node, Rankings::DELETED);
++    auto node_data = node.ExtractBlock();
++    if (RemoveDeletedNode(node_data.get())) {
+       deleted_entries++;
++    }
+     if (test_mode_)
+       break;
+   }
+@@ -550,7 +550,7 @@
+ }
+ 
+ int Eviction::SelectListByLength(
+-    std::array<Rankings::ScopedRankingsBlock, kListsToSearch>& next) {
++    std::array<RankingsBlockHandle, kListsToSearch>& next) {
+   int data_entries = header_->num_entries -
+                      header_->lru.sizes[Rankings::DELETED];
+   // Start by having each list to be roughly the same size.
+diff --git a/net/disk_cache/blockfile/eviction.h b/net/disk_cache/blockfile/eviction.h
+index f61d6e5a..bfe5062 100644
+--- a/net/disk_cache/blockfile/eviction.h
++++ b/net/disk_cache/blockfile/eviction.h
+@@ -74,8 +74,7 @@
+   bool RemoveDeletedNode(CacheRankingsBlock* node);
+ 
+   bool NodeIsOldEnough(CacheRankingsBlock* node, int list);
+-  int SelectListByLength(
+-      std::array<Rankings::ScopedRankingsBlock, kListsToSearch>& next);
++  int SelectListByLength(std::array<RankingsBlockHandle, kListsToSearch>& next);
+ 
+   raw_ptr<BackendImpl> backend_ = nullptr;
+   raw_ptr<Rankings> rankings_;
+diff --git a/net/disk_cache/blockfile/rankings.cc b/net/disk_cache/blockfile/rankings.cc
+index 58a9d56f..f66c19a2 100644
+--- a/net/disk_cache/blockfile/rankings.cc
++++ b/net/disk_cache/blockfile/rankings.cc
+@@ -193,38 +193,78 @@
+ 
+ namespace disk_cache {
+ 
+-Rankings::ScopedRankingsBlock::ScopedRankingsBlock() : rankings_(nullptr) {}
+-
+-Rankings::ScopedRankingsBlock::ScopedRankingsBlock(Rankings* rankings)
+-    : rankings_(rankings) {}
+-
+-Rankings::ScopedRankingsBlock::ScopedRankingsBlock(Rankings* rankings,
+-                                                   CacheRankingsBlock* node)
+-    : std::unique_ptr<CacheRankingsBlock>(node), rankings_(rankings) {}
+-
+-Rankings::ScopedRankingsBlock::~ScopedRankingsBlock() {
+-  rankings_->FreeRankingsBlock(get());
++RankingsIteratorTracker::RankingsIteratorTracker() = default;
++RankingsIteratorTracker::~RankingsIteratorTracker() {
++  while (!iterators_.empty()) {
++    *iterators_.front().second = RankingsBlockHandle::PastLast();
++  }
+ }
+ 
+-// scoped_ptr::reset will delete `p`.
+-void Rankings::ScopedRankingsBlock::reset(CacheRankingsBlock* p) {
+-  if (p != get()) {
+-    rankings_->FreeRankingsBlock(get());
++RankingsBlockHandle::RankingsBlockHandle()
++    : rankings_(nullptr), past_last_(false) {}
++
++RankingsBlockHandle::RankingsBlockHandle(
++    RankingsIteratorTracker& rankings,
++    std::unique_ptr<CacheRankingsBlock> data)
++    : rankings_(&rankings), data_(std::move(data)), past_last_(false) {
++  UpdateSubscription(/*start_tracking=*/true);
++}
++
++RankingsBlockHandle::RankingsBlockHandle(RankingsBlockHandle&& other)
++    : RankingsBlockHandle() {
++  *this = std::move(other);
++}
++
++RankingsBlockHandle::~RankingsBlockHandle() {
++  if (data_) {
++    CHECK(!data_->modified());
+   }
+-  std::unique_ptr<CacheRankingsBlock>::reset(p);
++  UpdateSubscription(/*start_tracking=*/false);
++}
++
++bool RankingsBlockHandle::IsPastLast() const {
++  return !data_ && past_last_;
++}
++
++bool RankingsBlockHandle::IsBeforeFirst() const {
++  return !data_ && !past_last_;
++}
++
++std::unique_ptr<CacheRankingsBlock> RankingsBlockHandle::ExtractBlock() {
++  UpdateSubscription(/*start_tracking=*/false);
++  rankings_ = nullptr;
++  past_last_ = false;
++  return std::exchange(data_, nullptr);
++}
++
++RankingsBlockHandle& RankingsBlockHandle::operator=(
++    RankingsBlockHandle&& other) {
++  if (&other != this) {
++    UpdateSubscription(/*start_tracking=*/false);
++    other.UpdateSubscription(/*start_tracking=*/false);
++    rankings_ = std::exchange(other.rankings_, nullptr);
++    data_ = std::exchange(other.data_, nullptr);
++    past_last_ = std::exchange(other.past_last_, false);
++    UpdateSubscription(/*start_tracking=*/true);
++  }
++  return *this;
++}
++
++void RankingsBlockHandle::UpdateSubscription(bool start_tracking) {
++  if (rankings_ && data_) {
++    rankings_->TrackRankingsBlockHandle(*this, start_tracking);
++  }
+ }
+ 
+ Rankings::Iterator::Iterator() = default;
++Rankings::Iterator::~Iterator() = default;
+ 
+ void Rankings::Iterator::Reset() {
+-  if (my_rankings) {
+-    for (auto* node : nodes) {
+-      ScopedRankingsBlock(my_rankings, node);
+-    }
++  for (auto& node : nodes) {
++    node = RankingsBlockHandle::BeforeFirst();
+   }
+-  my_rankings = nullptr;
+-  nodes = {nullptr, nullptr, nullptr};
+   list = List::NO_USE;
++  initialized = false;
+ }
+ 
+ Rankings::Rankings() = default;
+@@ -427,87 +467,95 @@
+   Insert(node, list);
+ }
+ 
+-CacheRankingsBlock* Rankings::GetNext(CacheRankingsBlock* node, List list) {
+-  ScopedRankingsBlock next(this);
++RankingsBlockHandle Rankings::GetNext(const RankingsBlockHandle& handle,
++                                      List list) {
++  if (handle.IsPastLast()) {
++    return RankingsBlockHandle::PastLast();
++  }
++
++  RankingsBlockHandle next;
++  CacheRankingsBlock* node = handle.get();
+   if (!node) {
+     Addr& my_head = heads_[list];
+     if (!my_head.is_initialized())
+-      return nullptr;
+-    next.reset(new CacheRankingsBlock(backend_->File(my_head), my_head));
++      return RankingsBlockHandle::PastLast();
++    next = RankingsBlockHandle(*this, std::make_unique<CacheRankingsBlock>(
++                                          backend_->File(my_head), my_head));
+   } else {
+     if (!node->HasData())
+       node->Load();
+     Addr& my_tail = tails_[list];
+     if (!my_tail.is_initialized())
+-      return nullptr;
++      return RankingsBlockHandle::PastLast();
+     if (my_tail.value() == node->address().value())
+-      return nullptr;
++      return RankingsBlockHandle::PastLast();
+     Addr address(node->Data()->next);
+     if (address.value() == node->address().value())
+-      return nullptr;  // Another tail? fail it.
+-    next.reset(new CacheRankingsBlock(backend_->File(address), address));
++      return RankingsBlockHandle::PastLast();  // Another tail? fail it.
++    next = RankingsBlockHandle(*this, std::make_unique<CacheRankingsBlock>(
++                                          backend_->File(address), address));
+   }
+ 
+-  TrackRankingsBlock(next.get(), true);
+ 
+   if (!GetRanking(next.get()))
+-    return nullptr;
++    return RankingsBlockHandle::PastLast();
+ 
+   ConvertToLongLived(next.get());
+   if (node && !CheckSingleLink(node, next.get()))
+-    return nullptr;
++    return RankingsBlockHandle::PastLast();
+ 
+-  return next.release();
++  return next;
+ }
+ 
+-CacheRankingsBlock* Rankings::GetPrev(CacheRankingsBlock* node, List list) {
+-  ScopedRankingsBlock prev(this);
++RankingsBlockHandle Rankings::GetPrev(const RankingsBlockHandle& handle,
++                                      List list) {
++  if (handle.IsBeforeFirst()) {
++    return RankingsBlockHandle::BeforeFirst();
++  }
++
++  RankingsBlockHandle prev;
++  CacheRankingsBlock* node = handle.get();
+   if (!node) {
+     Addr& my_tail = tails_[list];
+     if (!my_tail.is_initialized())
+-      return nullptr;
+-    prev.reset(new CacheRankingsBlock(backend_->File(my_tail), my_tail));
++      return RankingsBlockHandle::BeforeFirst();
++    prev = RankingsBlockHandle(*this, std::make_unique<CacheRankingsBlock>(
++                                          backend_->File(my_tail), my_tail));
+   } else {
+     if (!node->HasData())
+       node->Load();
+     Addr& my_head = heads_[list];
+     if (!my_head.is_initialized())
+-      return nullptr;
++      return RankingsBlockHandle::BeforeFirst();
+     if (my_head.value() == node->address().value())
+-      return nullptr;
++      return RankingsBlockHandle::BeforeFirst();
+     Addr address(node->Data()->prev);
+     if (address.value() == node->address().value())
+-      return nullptr;  // Another head? fail it.
+-    prev.reset(new CacheRankingsBlock(backend_->File(address), address));
++      return RankingsBlockHandle::BeforeFirst();  // Another head? fail it.
++    prev = RankingsBlockHandle(*this, std::make_unique<CacheRankingsBlock>(
++                                          backend_->File(address), address));
+   }
+ 
+-  TrackRankingsBlock(prev.get(), true);
+-
+   if (!GetRanking(prev.get()))
+-    return nullptr;
++    return RankingsBlockHandle::BeforeFirst();
+ 
+   ConvertToLongLived(prev.get());
+   if (node && !CheckSingleLink(prev.get(), node))
+-    return nullptr;
++    return RankingsBlockHandle::BeforeFirst();
+ 
+-  return prev.release();
++  return prev;
+ }
+ 
+-void Rankings::FreeRankingsBlock(CacheRankingsBlock* node) {
+-  TrackRankingsBlock(node, false);
+-}
++void RankingsIteratorTracker::TrackRankingsBlockHandle(
++    RankingsBlockHandle& handle,
++    bool start_tracking) {
++  IteratorPair current(handle.get()->address().value(), &handle);
+ 
+-void Rankings::TrackRankingsBlock(CacheRankingsBlock* node,
+-                                  bool start_tracking) {
+-  if (!node)
+-    return;
+-
+-  IteratorPair current(node->address().value(), node);
+-
+-  if (start_tracking)
++  if (start_tracking) {
+     iterators_.push_back(current);
+-  else
++  } else {
+     iterators_.remove(current);
++  }
+ }
+ 
+ int Rankings::SelfCheck() {
+@@ -875,9 +923,9 @@
+ // of cache iterators and update all that are pointing to the given node.
+ void Rankings::UpdateIterators(CacheRankingsBlock* node) {
+   CacheAddr address = node->address().value();
+-  for (auto& iterator : iterators_) {
+-    if (iterator.first == address && iterator.second->HasData()) {
+-      CacheRankingsBlock* other = iterator.second;
++  for (auto& iterator : iterators()) {
++    if (iterator.first == address && iterator.second->get()->HasData()) {
++      CacheRankingsBlock* other = iterator.second->get();
+       if (other != node)
+         *other->Data() = *node->Data();
+     }
+@@ -887,10 +935,30 @@
+ void Rankings::UpdateIteratorsForRemoved(CacheAddr address,
+                                          CacheRankingsBlock* next) {
+   CacheAddr next_addr = next->address().value();
+-  for (auto& iterator : iterators_) {
+-    if (iterator.first == address) {
+-      iterator.first = next_addr;
+-      iterator.second->CopyFrom(next);
++  if (next_addr == address) {
++    // Last entry got removed. Iterators should be moved to past-end state
++    // and their registrations removed.
++    IteratorList::iterator i = iterators().begin();
++    while (i != iterators().end()) {
++      RankingsBlockHandle* to_mark_past_end = nullptr;
++      if (i->first == address) {
++        to_mark_past_end = i->second.get();
++      }
++      ++i;
++
++      if (to_mark_past_end) {
++        // This call will remove the entry from `iterators()`.
++        *to_mark_past_end = RankingsBlockHandle::PastLast();
++      }
++    }
++  } else {
++    // An entry that's not at the end got removed; re-point iterators towards
++    // the next thing in the list.
++    for (auto& iterator : iterators()) {
++      if (iterator.first == address) {
++        iterator.first = next_addr;
++        iterator.second->get()->CopyFrom(next);
++      }
+     }
+   }
+ }
+diff --git a/net/disk_cache/blockfile/rankings.h b/net/disk_cache/blockfile/rankings.h
+index 67168925..b93339d 100644
+--- a/net/disk_cache/blockfile/rankings.h
++++ b/net/disk_cache/blockfile/rankings.h
+@@ -7,19 +7,23 @@
+ #ifndef NET_DISK_CACHE_BLOCKFILE_RANKINGS_H_
+ #define NET_DISK_CACHE_BLOCKFILE_RANKINGS_H_
+ 
++#include <array>
+ #include <list>
+ #include <memory>
+ 
+-#include <array>
+ #include "base/memory/raw_ptr.h"
++#include "net/base/net_export.h"
+ #include "net/disk_cache/blockfile/addr.h"
+ #include "net/disk_cache/blockfile/mapped_file.h"
++#include "net/disk_cache/blockfile/storage_block-inl.h"
+ #include "net/disk_cache/blockfile/storage_block.h"
+ 
+ namespace disk_cache {
+ 
+ class BackendImpl;
+ struct LruData;
++class Rankings;
++class RankingsBlockHandle;
+ struct RankingsNode;
+ typedef StorageBlock<RankingsNode> CacheRankingsBlock;
+ 
+@@ -51,8 +55,87 @@
+   MAX_CRASH
+ };
+ 
++// Base class for Rankings iterator-related functionality; extracted for
++// testability only.
++class NET_EXPORT_PRIVATE RankingsIteratorTracker {
++ public:
++  RankingsIteratorTracker();
++  ~RankingsIteratorTracker();
++
++  typedef std::pair<CacheAddr, raw_ptr<RankingsBlockHandle>> IteratorPair;
++  typedef std::list<IteratorPair> IteratorList;
++
++  IteratorList& iterators_for_testing() { return iterators_; }
++
++ protected:
++  IteratorList& iterators() { return iterators_; }
++
++ private:
++  friend class RankingsBlockHandle;
++  void TrackRankingsBlockHandle(RankingsBlockHandle& handle,
++                                bool start_tracking);
++  IteratorList iterators_;
++};
++
++// Keeps track of a unique_ptr<CacheRankingsBlock> that was received by
++// iterating on a rankings list. It keeps it registered with the
++// Rankings object to keep it up to date as mutations happen.
++//
++// Besides nodes, it can also represent positions before and after the end
++// of the list.
++class NET_EXPORT_PRIVATE RankingsBlockHandle {
++ public:
++  // Same as BeforeFirst().
++  RankingsBlockHandle();
++
++  // Takes ownership of `data`; expects `rankings` to outlast it.
++  // Registers `this` with `rankings`.
++  RankingsBlockHandle(RankingsIteratorTracker& rankings,
++                      std::unique_ptr<CacheRankingsBlock> data);
++  RankingsBlockHandle(const RankingsBlockHandle&) = delete;
++  RankingsBlockHandle(RankingsBlockHandle&&);
++  ~RankingsBlockHandle();
++
++  RankingsBlockHandle& operator=(const RankingsBlockHandle&) = delete;
++  RankingsBlockHandle& operator=(RankingsBlockHandle&&);
++
++  // Represents a position past the end of a rankings list. It does not point to
++  // a node (`get()` will return null), but Rankings::GetNext()/GetPrev()
++  // understand it.
++  static RankingsBlockHandle PastLast() {
++    RankingsBlockHandle result;
++    result.past_last_ = true;
++    return result;
++  }
++
++  // Represent a position before the beginning of a rankings list. It does not
++  // point to a node (`get()` will return null), but Rankings::GetNext()/
++  // GetPrev() understand it.
++  static RankingsBlockHandle BeforeFirst() { return RankingsBlockHandle(); }
++
++  CacheRankingsBlock* get() const { return data_.get(); }
++
++  bool IsPastLast() const;
++  bool IsBeforeFirst() const;
++
++  // Stops tracking the block, and extract it out. This should be used when
++  // the block is about to become dead.
++  std::unique_ptr<CacheRankingsBlock> ExtractBlock();
++
++ private:
++  void UpdateSubscription(bool start_tracking);
++
++  raw_ptr<RankingsIteratorTracker> rankings_;
++  std::unique_ptr<CacheRankingsBlock> data_;
++  // `past_last_` == true, with `data_` null represents that this is
++  // positioned after the end of the rankings chain.
++  // `past_last_` == false with `data_` null represents that this is
++  // positioned before the beginning of the rankings chain.
++  bool past_last_;
++};
++
+ // This class handles the ranking information for the cache.
+-class Rankings {
++class Rankings : public RankingsIteratorTracker {
+  public:
+   // Possible lists of entries.
+   enum List {
+@@ -64,43 +147,18 @@
+     LAST_ELEMENT
+   };
+ 
+-  // This class provides a specialized version of scoped_ptr, that calls
+-  // Rankings whenever a CacheRankingsBlock is deleted, to keep track of cache
+-  // iterators that may go stale.
+-  class ScopedRankingsBlock : public std::unique_ptr<CacheRankingsBlock> {
+-   public:
+-    ScopedRankingsBlock();
+-    explicit ScopedRankingsBlock(Rankings* rankings);
+-    ScopedRankingsBlock(Rankings* rankings, CacheRankingsBlock* node);
+-
+-    ScopedRankingsBlock(const ScopedRankingsBlock&) = delete;
+-    ScopedRankingsBlock& operator=(const ScopedRankingsBlock&) = delete;
+-
+-    ~ScopedRankingsBlock();
+-
+-    void set_rankings(Rankings* rankings) {
+-      rankings_ = rankings;
+-    }
+-
+-    void reset(CacheRankingsBlock* p = nullptr);
+-
+-   private:
+-    raw_ptr<Rankings> rankings_;
+-  };
+-
+   // If we have multiple lists, we have to iterate through all at the same time.
+   // This structure keeps track of where we are on the iteration.
+-  // TODO(crbug.com/40889343) refactor this struct to make it clearer
+-  // this owns the `nodes`.
+   struct Iterator {
+     Iterator();
++    ~Iterator();
+     void Reset();
+ 
+     // Which entry was returned to the user.
+     List list = List::NO_USE;
+     // Nodes on the first three lists.
+-    std::array<CacheRankingsBlock*, 3> nodes = {nullptr, nullptr, nullptr};
+-    raw_ptr<Rankings> my_rankings = nullptr;
++    std::array<RankingsBlockHandle, 3> nodes;
++    bool initialized = false;
+   };
+ 
+   Rankings();
+@@ -129,12 +187,8 @@
+   void UpdateRank(CacheRankingsBlock* node, List list);
+ 
+   // Iterates through the list.
+-  CacheRankingsBlock* GetNext(CacheRankingsBlock* node, List list);
+-  CacheRankingsBlock* GetPrev(CacheRankingsBlock* node, List list);
+-  void FreeRankingsBlock(CacheRankingsBlock* node);
+-
+-  // Controls tracking of nodes used for enumerations.
+-  void TrackRankingsBlock(CacheRankingsBlock* node, bool start_tracking);
++  RankingsBlockHandle GetNext(const RankingsBlockHandle& handle, List list);
++  RankingsBlockHandle GetPrev(const RankingsBlockHandle& handle, List list);
+ 
+   // Peforms a simple self-check of the lists, and returns the number of items
+   // or an error code (negative value).
+@@ -149,8 +203,6 @@
+   void SetContents(CacheRankingsBlock* node, CacheAddr address);
+ 
+  private:
+-  typedef std::pair<CacheAddr, CacheRankingsBlock*> IteratorPair;
+-  typedef std::list<IteratorPair> IteratorList;
+ 
+   void ReadHeads();
+   void ReadTails();
+@@ -213,8 +265,6 @@
+   // Data related to the LRU lists.
+   // May point to a mapped file's unmapped memory at destruction time.
+   raw_ptr<LruData, DisableDanglingPtrDetection> control_data_;
+-
+-  IteratorList iterators_;
+ };
+ 
+ }  // namespace disk_cache
+diff --git a/net/disk_cache/blockfile/storage_block.h b/net/disk_cache/blockfile/storage_block.h
+index bc399876..cf2cb66 100644
+--- a/net/disk_cache/blockfile/storage_block.h
++++ b/net/disk_cache/blockfile/storage_block.h
+@@ -70,6 +70,8 @@
+   // Forgets that the data was modified, so it's not lazily saved.
+   void clear_modified();
+ 
++  bool modified() const { return modified_; }
++
+   // Gets a pointer to the internal storage (allocates storage if needed).
+   T* Data();
+ 
 diff --git a/third_party/blink/renderer/bindings/core/v8/script_iterator.cc b/third_party/blink/renderer/bindings/core/v8/script_iterator.cc
 index 68aca19..1ba0d36 100644
 --- a/third_party/blink/renderer/bindings/core/v8/script_iterator.cc
@@ -1232,6 +2808,237 @@ index 68aca19..1ba0d36 100644
    // To close an async iterator<T> |iterator|, with reason |reason|:
    // https://webidl.spec.whatwg.org/#async-iterator-close
    v8::TryCatch try_catch(isolate_);
+diff --git a/third_party/blink/renderer/core/animation/animation.cc b/third_party/blink/renderer/core/animation/animation.cc
+index 79e4f9fe..3bfc6b8 100644
+--- a/third_party/blink/renderer/core/animation/animation.cc
++++ b/third_party/blink/renderer/core/animation/animation.cc
+@@ -3896,16 +3896,15 @@
+ 
+ // https://www.w3.org/TR/web-animations-1/#dom-animation-commitstyles
+ void Animation::commitStyles(ExceptionState& exception_state) {
+-  Element* target = content_ && content_->IsKeyframeEffect()
+-                        ? To<KeyframeEffect>(effect())->target()
+-                        : nullptr;
++  auto* keyframe_effect = DynamicTo<KeyframeEffect>(content_.Get());
++  Element* target = keyframe_effect ? keyframe_effect->target() : nullptr;
+ 
+   // 1. If target is not an element capable of having a style attribute
+   //    (for example, it is a pseudo-element or is an element in a document
+   //    format for which style attributes are not defined) throw a
+   //    "NoModificationAllowedError" DOMException and abort these steps.
+   if (!target || !target->IsStyledElement() ||
+-      !To<KeyframeEffect>(effect())->pseudoElement().empty()) {
++      target != keyframe_effect->EffectTarget()) {
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kNoModificationAllowedError,
+         "Animation not associated with a styled element");
+diff --git a/third_party/blink/renderer/core/animation/document_animations.cc b/third_party/blink/renderer/core/animation/document_animations.cc
+index 73538dc..53e8d8f5 100644
+--- a/third_party/blink/renderer/core/animation/document_animations.cc
++++ b/third_party/blink/renderer/core/animation/document_animations.cc
+@@ -467,8 +467,31 @@
+       Element* target = effect->target();
+       if (!target || !target->isConnected())
+         continue;
+-      if (&tree_scope != &target->GetTreeScope())
++      Element* effect_target = effect->EffectTarget();
++      if (effect_target && effect_target != target &&
++          effect->pseudoElement().empty()) {
++        // When target() was sanitized to the host for an internal user-agent
++        // shadow element (effect_target != target with no pseudoElement), scope
++        // the animation to the connected effect_target so it is not exposed on
++        // the host (even if effect_target is subsequently detached).
++        if (!effect_target->isConnected() ||
++            &tree_scope != &effect_target->GetTreeScope()) {
++          continue;
++        }
++      } else if (effect_target && effect_target->IsPseudoElement() &&
++                 effect_target->isConnected()) {
++        // Connected pseudo-elements (including ones inside a user-agent shadow
++        // tree) are scoped to effect_target's TreeScope. Disconnected
++        // pseudo-elements are adopted into Document by PseudoElement::Dispose()
++        // (and CSS animations on detached UA shadow elements are canceled on
++        // detach), so disconnected pseudo-elements fall through to
++        // target->GetTreeScope() to preserve author shadow-root scoping.
++        if (&tree_scope != &effect_target->GetTreeScope()) {
++          continue;
++        }
++      } else if (&tree_scope != &target->GetTreeScope()) {
+         continue;
++      }
+       animations.push_back(animation);
+     }
+   }
+diff --git a/third_party/blink/renderer/core/animation/keyframe_effect.cc b/third_party/blink/renderer/core/animation/keyframe_effect.cc
+index 3feccf3..a5c2d19 100644
+--- a/third_party/blink/renderer/core/animation/keyframe_effect.cc
++++ b/third_party/blink/renderer/core/animation/keyframe_effect.cc
+@@ -121,23 +121,29 @@
+ }
+ 
+ Element* ResolveTargetFromEffectTarget(Element* effect_target) {
+-  if (!effect_target) {
+-    return nullptr;
++  Element* target = effect_target;
++  while (target) {
++    if (auto* pseudo = DynamicTo<PseudoElement>(target)) {
++      if (!pseudo->parentElement()) {
++        return nullptr;
++      }
++      target = &pseudo->UltimateOriginatingElement();
++      continue;
++    }
++    const ShadowRoot* outermost_ua_root = nullptr;
++    for (const ShadowRoot* root = target->ContainingShadowRoot(); root;
++         root = root->host().ContainingShadowRoot()) {
++      if (root->IsUserAgent()) {
++        outermost_ua_root = root;
++      }
++    }
++    if (outermost_ua_root) {
++      target = &outermost_ua_root->host();
++      continue;
++    }
++    break;
+   }
+-
+-  if (PseudoElement* pseudo = DynamicTo<PseudoElement>(effect_target)) {
+-    return &pseudo->UltimateOriginatingElement();
+-  }
+-
+-  // A pseudo-element for a part-like piece (e.g. input placeholder) might have
+-  // previously resolved to an element inside UA-shadow DOM. In this case, the
+-  // host is effect target.
+-  if (effect_target->IsInUserAgentShadowRoot()) {
+-    ShadowRoot* shadow_root = effect_target->ContainingShadowRoot();
+-    return &shadow_root->host();
+-  }
+-
+-  return effect_target;
++  return target;
+ }
+ 
+ enum class KeyframeOrderStrategy { kSpecifiedOrdering, kCssKeyframeOrdering };
+@@ -237,10 +243,9 @@
+           pseudo, element, pseudo_argument);
+       effect->effect_target_ =
+           element->GetStyledPseudoElement(pseudo_id, pseudo_argument);
+-      if (effect->effect_target_) {
+-        DCHECK_EQ(ResolveTargetFromEffectTarget(effect->effect_target_),
+-                  element);
+-      }
++      DCHECK(!effect->effect_target_ ||
++             ResolveTargetFromEffectTarget(effect->effect_target_) ==
++                 effect->target());
+       // TODO(crbug.com/468323247): GetStyledPseudoElement can return null even
+       // though the pseudo name is valid. Resolve how to handle this case. An
+       // example is setting up a KeyframeEffect on element::after before setting
+@@ -272,12 +277,11 @@
+   KeyframeEffect* clone = MakeGarbageCollected<KeyframeEffect>(
+       source->target(), model, new_timing, source->GetPriority(),
+       source->GetEventDelegate());
+-  clone->effect_target_ = source->EffectTarget();
++  Element* effect_target = source->EffectTarget();
++  clone->effect_target_ = effect_target;
+   clone->setPseudoElement(source->pseudoElement(), exception_state);
+-  if (source->EffectTarget()) {
+-    DCHECK_EQ(ResolveTargetFromEffectTarget(source->EffectTarget()),
+-              source->target());
+-  }
++  DCHECK(!effect_target || !effect_target->isConnected() ||
++         ResolveTargetFromEffectTarget(effect_target) == source->target());
+   return clone;
+ }
+ 
+@@ -288,21 +292,17 @@
+                                EventDelegate* event_delegate)
+     : AnimationEffect(timing, event_delegate),
+       effect_target_(target),
+-      target_element_(target),
++      target_element_(ResolveTargetFromEffectTarget(target)),
+       target_pseudo_(),
+       model_(model),
+       sampled_effect_(nullptr),
+       priority_(priority),
+       ignore_css_keyframes_(false) {
+   DCHECK(model_);
++  CHECK(!target_element_ || !target_element_->IsPseudoElement());
+ 
+-  // fix target for css animations and transitions
+-  if (auto* pseudo_element = DynamicTo<PseudoElement>(target)) {
+-    // The |target_element_| is used to target events in script when
+-    // animating pseudo-elements. This requires using the DOM element that the
+-    // pseudo-element originates from.
+-    target_element_ = &pseudo_element->UltimateOriginatingElement();
+-    DCHECK(!target_element_->IsPseudoElement());
++  // Fix pseudo-element name for CSS animations and transitions.
++  if (IsA<PseudoElement>(target)) {
+     target_pseudo_ = PseudoElement::PseudoElementNameForEvents(target);
+   }
+ 
+@@ -313,7 +313,7 @@
+ 
+ void KeyframeEffect::setTarget(Element* new_target) {
+   DCHECK(!new_target || !new_target->IsPseudoElement());
+-  target_element_ = new_target;
++  target_element_ = ResolveTargetFromEffectTarget(new_target);
+   RefreshTarget();
+ }
+ 
+@@ -355,6 +355,9 @@
+ void KeyframeEffect::UpdateEffectTarget(PseudoElement* new_effect_target) {
+   DetachTarget(GetAnimation());
+   effect_target_ = new_effect_target;
++  if (new_effect_target) {
++    target_element_ = ResolveTargetFromEffectTarget(new_effect_target);
++  }
+   AttachTarget(GetAnimation());
+   InvalidateAndNotifyOwner();
+ }
+@@ -983,6 +986,8 @@
+ }
+ 
+ ActiveInterpolationsMap KeyframeEffect::InterpolationsForCommitStyles() {
++  CHECK_EQ(target(), EffectTarget());
++
+   // If the associated animation has been removed, it needs to be temporarily
+   // reintroduced to the effect stack in order to be including in the
+   // interpolations map. We also check to see if progress is available, as we
+@@ -993,7 +998,7 @@
+   }
+ 
+   ActiveInterpolationsMap results = EffectStack::ActiveInterpolations(
+-      &target()->GetElementAnimations()->GetEffectStack(),
++      &EffectTarget()->GetElementAnimations()->GetEffectStack(),
+       /*new_animations=*/nullptr,
+       /*suppressed_animations=*/nullptr, kDefaultPriority, this);
+ 
+diff --git a/third_party/blink/renderer/core/animation/keyframe_effect.h b/third_party/blink/renderer/core/animation/keyframe_effect.h
+index 0c298881..00d0979 100644
+--- a/third_party/blink/renderer/core/animation/keyframe_effect.h
++++ b/third_party/blink/renderer/core/animation/keyframe_effect.h
+@@ -82,8 +82,9 @@
+ 
+   // IDL implementation.
+ 
+-  // Returns the target element. If the animation targets a pseudo-element,
+-  // this returns the originating element.
++  // Returns the sanitized web-exposed target element. If the animation targets
++  // a pseudo-element or an element inside a user-agent shadow tree, this
++  // returns the outermost web-exposed originating/host element.
+   Element* target() const { return target_element_.Get(); }
+   void setTarget(Element*);
+   const String& pseudoElement() const;
+@@ -98,7 +99,8 @@
+                     ExceptionState&);
+ 
+   // Returns blink's representation of the effect target.
+-  // This can be a blink::PseudoElement which should not be web-exposed.
++  // This can be a blink::PseudoElement or an element inside a user-agent shadow
++  // tree, neither of which should be web-exposed.
+   Element* EffectTarget() const { return effect_target_.Get(); }
+   void SetKeyframes(StringKeyframeVector keyframes);
+ 
 diff --git a/third_party/blink/renderer/core/css/resolver/style_adjuster.cc b/third_party/blink/renderer/core/css/resolver/style_adjuster.cc
 index 89bcc73a..39fa2d3 100644
 --- a/third_party/blink/renderer/core/css/resolver/style_adjuster.cc
