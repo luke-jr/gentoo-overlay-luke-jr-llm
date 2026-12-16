@@ -43,9 +43,9 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 160.0.8195.63, the 160 branch's newest tag (8195@{#1781}), has no tarball: built from Google's
+# 160.0.8195.76, the 160 branch's newest tag (8195@{#1786}), has no tarball: built from Google's
 # lite tarball of 160.0.8195.11 plus
-# files/chromium-160.0.8195.11-to-160.0.8195.63.patch (see its header).
+# files/chromium-160.0.8195.11-to-160.0.8195.76.patch (see its header).
 CHROMIUM_TARBALL_PV="160.0.8195.11"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
@@ -197,14 +197,12 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.63 tag, up to #1785 (see its header), and the
-# carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
-# main), and Background Fetch retrying non-GET requests as GET and checking stale response
-# headers (crbug 576203568; merged to 159).
+# The 160 branch's changes after the 160.0.8195.76 tag, up to #1788 (see its header), and the
+# carried fix 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
+# main).
 CHROMIUM_FIXES=(
-	chromium-160.0.8195.63-branch-fixes.patch
+	chromium-160.0.8195.76-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
-	chromium-160-background-fetch-non-get-retry.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.

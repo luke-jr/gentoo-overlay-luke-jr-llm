@@ -1,0 +1,192 @@
+Chromium 160.0.8195.76 + the later changes of its release branch, up to
+fc8d6b16ee4f66c78ceef011537dd1a8433fb23a (refs/branch-heads/8195@{#1788}), for the
+160.0.8195.76 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.11-to-160.0.8195.76.patch). The newest change it carries is
+8195@{#1788}.
+
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..fc8d6b16ee4f (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.76
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 160.0.8195.76 tag are not tags yet),
+the DEPS files and the stamp files stay at 160.0.8195.76.
+
+Commits contributing to it (oldest first):
+  fc8d6b16ee4f [M160] Discard page activations rejected at commit time (8195@{#1788})
+
+Checked: applies to the 160.0.8195.76 tree; every patched file is byte-identical to its
+version at fc8d6b16ee4f.
+
+Apply with git apply.
+
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index 40d64434..37b2bd4b 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -8198,13 +8198,23 @@
+   // For back/forward cache restores, reuse the `params` built (and
+   // pre-validated) above: they can't be built again because
+   // `TakeLastCommitParams()` hands over the page's saved params.
+-  GetRenderFrameHost()->DidCommitPageActivation(
++  const GlobalRenderFrameHostId rfh_id = GetRenderFrameHost()->GetGlobalId();
++  base::WeakPtr<RenderFrameHostManager> rfhm =
++      frame_tree_node_->render_manager()->GetWeakPtr();
++  bool committed = GetRenderFrameHost()->DidCommitPageActivation(
+       this, IsPrerenderedPageActivation()
+                 ? MakeDidCommitProvisionalLoadParamsForPrerenderActivation()
+                 : std::move(params));
+ 
+-  // DO NOT ADD CODE AFTER THIS, as the NavigationRequest might have been
+-  // deleted by the previous call.
++  // `this` is deleted now. Only use locals. If the commit-time validation
++  // rejected the commit, the page is still stored as the speculative
++  // RenderFrameHost and nothing else cleans it up. Ask the
++  // RenderFrameHostManager to discard it here, since it owns the speculative
++  // RenderFrameHost, and the RenderFrameHost can't delete itself in the middle
++  // of DidCommitPageActivation().
++  if (!committed && rfhm) {
++    rfhm->DiscardRejectedPageActivation(rfh_id);
++  }
+ }
+ 
+ void NavigationRequest::SetExpectedProcess(
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index d3b89b6..1245b99 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -6800,7 +6800,7 @@
+   DidCommitNavigation(nullptr, std::move(params), std::move(interface_params));
+ }
+ 
+-void RenderFrameHostImpl::DidCommitPageActivation(
++bool RenderFrameHostImpl::DidCommitPageActivation(
+     NavigationRequest* committing_navigation_request,
+     mojom::DidCommitProvisionalLoadParamsPtr params) {
+   TRACE_EVENT("navigation", "RenderFrameHostImpl::DidCommitPageActivation",
+@@ -6864,14 +6864,19 @@
+ #endif
+ 
+   base::WeakPtr<RenderFrameHostImpl> weak_ptr = GetWeakPtr();
+-  DidCommitNavigationInternal(
++  bool committed = DidCommitNavigationInternal(
+       std::move(owned_request), std::move(params),
+       /*same_document_params=*/nullptr,
+       /*did_commit_ipc_received_time=*/base::TimeTicks());
+   if (!weak_ptr) {
+     // This RFH may be deleted after DidCommitNavigationInternal due to a nested
+     // message loop. All callers should handle this.
+-    return;
++    return false;
++  }
++
++  if (!committed) {
++    // The commit was rejected. The caller discards the page.
++    return false;
+   }
+ 
+   // NOTE: Navigation metrics assume that not much work is done between
+@@ -6932,6 +6937,7 @@
+   } else if (auto* view = GetView()) {
+     view->ActivatedOrEvictedFromBackForwardCache();
+   }
++  return true;
+ }
+ 
+ void RenderFrameHostImpl::StartLoadingForAsyncNavigationApiCommit() {
+diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
+index a502c28..72e9f39 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.h
++++ b/content/browser/renderer_host/render_frame_host_impl.h
+@@ -2246,9 +2246,12 @@
+   }
+ 
+   // This function mimics DidCommitProvisionalLoad for page activation
+-  // (back-forward cache restore or prerender activation).
+-  void DidCommitPageActivation(NavigationRequest* committing_navigation_request,
+-                               mojom::DidCommitProvisionalLoadParamsPtr params);
++  // (back-forward cache restore or prerender activation). Returns false if the
++  // commit was rejected or `this` was deleted. The caller is responsible for
++  // discarding a rejected page.
++  [[nodiscard]] bool DidCommitPageActivation(
++      NavigationRequest* committing_navigation_request,
++      mojom::DidCommitProvisionalLoadParamsPtr params);
+ 
+   // Utility function used to validate potentially harmful parameters sent by
+   // the renderer during the commit notification (or synthesized for a page
+diff --git a/content/browser/renderer_host/render_frame_host_manager.cc b/content/browser/renderer_host/render_frame_host_manager.cc
+index 5d4b930..807595a 100644
+--- a/content/browser/renderer_host/render_frame_host_manager.cc
++++ b/content/browser/renderer_host/render_frame_host_manager.cc
+@@ -1590,6 +1590,40 @@
+   stored_page_to_restore_ = std::move(stored_page);
+ }
+ 
++void RenderFrameHostManager::DiscardRejectedPageActivation(
++    GlobalRenderFrameHostId rfh_id) {
++  // The page may have been discarded or replaced already.
++  if (!speculative_render_frame_host_ ||
++      speculative_render_frame_host_->GetGlobalId() != rfh_id) {
++    return;
++  }
++  CHECK(stored_page_to_restore_, base::NotFatalUntil::M164);
++  CHECK(speculative_render_frame_host_->lifecycle_state() ==
++                RenderFrameHostLifecycleStateImpl::kInBackForwardCache ||
++            speculative_render_frame_host_->lifecycle_state() ==
++                RenderFrameHostLifecycleStateImpl::kPrerendering,
++        base::NotFatalUntil::M164);
++  bool was_loading = speculative_render_frame_host_->is_loading();
++  // Matches AddPendingView() in RestorePage().
++  speculative_render_frame_host_->GetProcess()->RemovePendingView();
++  // A navigation started from DidFinishNavigation() may have picked the
++  // rejected page as its speculative RenderFrameHost.
++  if (NavigationRequest* request = frame_tree_node_->navigation_request();
++      request &&
++      request->GetAssociatedRFHType() ==
++          NavigationRequest::AssociatedRenderFrameHostType::SPECULATIVE) {
++    request->SetAssociatedRFHType(
++        NavigationRequest::AssociatedRenderFrameHostType::NONE);
++  }
++  // Destroy the proxies before the RenderFrameHost, like ~StoredPage() does.
++  stored_page_to_restore_.reset();
++  speculative_render_frame_host_.reset();
++  // Like DiscardSpeculativeRFH(), so observers see the load stop.
++  if (was_loading) {
++    frame_tree_node_->DidStopLoading();
++  }
++}
++
+ void RenderFrameHostManager::ClearRFHsPendingShutdown() {
+   // Move the pending-delete RenderFrameHosts to a local set before destroying
+   // them so that `pending_delete_hosts_` is already empty while their
+diff --git a/content/browser/renderer_host/render_frame_host_manager.h b/content/browser/renderer_host/render_frame_host_manager.h
+index 6eee031..86b8874 100644
+--- a/content/browser/renderer_host/render_frame_host_manager.h
++++ b/content/browser/renderer_host/render_frame_host_manager.h
+@@ -29,6 +29,7 @@
+ #include "content/common/content_export.h"
+ #include "content/common/frame.mojom-forward.h"
+ #include "content/public/browser/global_request_id.h"
++#include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/navigation_discard_reason.h"
+ #include "content/public/browser/process_allocation_context.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -499,6 +500,17 @@
+   // activations.
+   void ActivatePrerender(std::unique_ptr<StoredPage>);
+ 
++  // Discards the page that RestorePage() moved into
++  // `speculative_render_frame_host_` after its activation commit was rejected.
++  // Does nothing if the speculative RenderFrameHost is no longer `rfh_id`.
++  // Unlike DiscardSpeculativeRFH(), this handles a page that already hosted a
++  // document (still in kInBackForwardCache or kPrerendering) and also destroys
++  // its stored page.
++  // TODO(crbug.com/591015477): Once page activations no longer move the page
++  // into `speculative_render_frame_host_`, this only needs to destroy the
++  // stored page.
++  void DiscardRejectedPageActivation(GlobalRenderFrameHostId rfh_id);
++
+   void ClearRFHsPendingShutdown();
+   void ClearWebUIInstances();
+ 
