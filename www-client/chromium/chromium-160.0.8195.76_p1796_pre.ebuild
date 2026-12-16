@@ -197,14 +197,12 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.76 tag, up to #1794 (see its header), and the
-# carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
-# main) and prerender activation's proxy-only RenderViewHosts (crbug 596801153; on main and
-# 159).
+# The 160 branch's changes after the 160.0.8195.76 tag, up to #1796 (see its header), and the
+# carried fix 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
+# main).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.76-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
-	chromium-160-prerender-proxy-only-rvh-activation.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
