@@ -1,10 +1,10 @@
 Chromium 160.0.8195.76 + the later changes of its release branch, up to
-0b343961b9bbe24791e7cbf1f3f6ff26bb664cb8 (refs/branch-heads/8195@{#1817}), for the
+194ec543777e4ea3c5235fdfebe30d48404297d1 (refs/branch-heads/8195@{#1819}), for the
 160.0.8195.76 tree (the chromium-160.0.8195.41-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.41-to-160.0.8195.76.patch). The newest change it carries is
-8195@{#1817}.
+8195@{#1819}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..0b343961b9bb and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..194ec543777e and the
 dependencies whose DEPS revision changed: Skia 76fcf8104f8e..4a436a9a2f2c (under
 third_party/skia/), V8 0270a46d728e..450c1cf7be67 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.76
@@ -36,6 +36,8 @@ Commits contributing to it (oldest first):
   8e0d16eabe9f [M160] [Translate] Avoid sync list rebuild on blur IME (8195@{#1815})
   b59a8a6dc227 [M160] [IntersectionObserver] Fix RemoveTrackedObservation CHECK during GC (8195@{#1816})
   0b343961b9bb [M160] Cache maximum scroll offset on Scrollbar (8195@{#1817})
+  6c317e08c13f [M160] [Fullscreen] Use a WeakPtr for the EnterFullscreen() reply (8195@{#1818})
+  194ec543777e [M160] [html-in-canvas] Disallow tainted filters in canvas SVG resources (8195@{#1819})
 Dependency commits of those rolls that touch kept files:
   66632e836a29 [M160] [ganesh] Always key stroke cap for closed shapes (Skia: src/gpu/ganesh/GrStyle.cpp, src/gpu/ganesh/GrStyle.h, src/gpu/ganesh/geometry/GrStyledShape.cpp, src/gpu/ganesh/geometry/GrStyledShape.h)
   4a436a9a2f2c [M160] [ganesh] Prevent OOB reads from SW clip mask subsets (Skia: src/gpu/ganesh/ClipStack.cpp, src/gpu/ganesh/effects/GrTextureEffect.cpp)
@@ -43,7 +45,7 @@ Dependency commits of those rolls that touch kept files:
   450c1cf7be67 Version 16.0.141.28 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.76 tree; every patched file is byte-identical to its
-version at 0b343961b9bb (or Skia's 4a436a9a2f2c) (or V8's 450c1cf7be67).
+version at 194ec543777e (or Skia's 4a436a9a2f2c) (or V8's 450c1cf7be67).
 
 Apply with git apply.
 
@@ -1404,6 +1406,49 @@ index 330eaf8..a57937aa 100644
    HTMLElement* holder = CreateDefaultParagraphElement(*document_);
  
    holder->AppendChild(fragment_);
+diff --git a/third_party/blink/renderer/core/frame/fullscreen_controller.cc b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
+index fb476b9..a95b0d1 100644
+--- a/third_party/blink/renderer/core/frame/fullscreen_controller.cc
++++ b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
+@@ -296,10 +296,15 @@
+   // Don't send redundant EnterFullscreen message to the browser for the
+   // ancestor frames if the subframe has already entered fullscreen.
+   if (!(request_type & FullscreenRequestType::kForCrossProcessDescendant)) {
++    // Use a WeakPtr: the reply arrives on the frame's LocalFrameHost remote,
++    // which can outlive this view-owned controller (e.g. if
++    // WebViewImpl::Close() destroys it before the browser replies).
++    // TODO(crbug.com/596043901): Stop late replies from reaching a destroyed
++    // controller at the frame level, then remove the WeakPtr.
+     frame.GetLocalFrameHostRemote().EnterFullscreen(
+         std::move(fullscreen_options),
+-        BindOnce(&FullscreenController::EnterFullscreenCallback,
+-                 Unretained(this)));
++        blink::BindOnce(&FullscreenController::EnterFullscreenCallback,
++                        weak_ptr_factory_.GetWeakPtr()));
+   }
+ 
+   if (state_ == State::kInitial) {
+diff --git a/third_party/blink/renderer/core/frame/fullscreen_controller.h b/third_party/blink/renderer/core/frame/fullscreen_controller.h
+index 6a46737..05d3cb4 100644
+--- a/third_party/blink/renderer/core/frame/fullscreen_controller.h
++++ b/third_party/blink/renderer/core/frame/fullscreen_controller.h
+@@ -34,6 +34,7 @@
+ #include <memory>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "cc/trees/layer_tree_host.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/platform/graphics/color.h"
+@@ -131,6 +132,8 @@
+   Persistent<PendingFullscreenSet> pending_frames_;
+ 
+   std::unique_ptr<cc::ScopedRequestHighFramerate> high_framerate_request_;
++
++  base::WeakPtrFactory<FullscreenController> weak_ptr_factory_{this};
+ };
+ 
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
 index ae25786..fd222d21 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
@@ -1863,6 +1908,24 @@ index 331c151..574a6796 100644
  };
  
  }  // namespace blink
+diff --git a/third_party/blink/renderer/core/layout/svg/svg_layout_support.cc b/third_party/blink/renderer/core/layout/svg/svg_layout_support.cc
+index 04ad5a25..45920b02 100644
+--- a/third_party/blink/renderer/core/layout/svg/svg_layout_support.cc
++++ b/third_party/blink/renderer/core/layout/svg/svg_layout_support.cc
+@@ -240,8 +240,11 @@
+     return;
+   const ComputedStyle& style = layout_object.Style();
+   if (LayoutSVGResourceClipper* clipper =
+-          GetSVGResourceAsType(*client, style.ClipPath()))
+-    visual_rect.Intersect(clipper->ResourceBoundingBox(object_bounding_box));
++          GetSVGResourceAsType(*client, style.ClipPath())) {
++    if (!layout_object.IsInCanvasSubtree() || clipper->IsInCanvasSubtree()) {
++      visual_rect.Intersect(clipper->ResourceBoundingBox(object_bounding_box));
++    }
++  }
+   if (auto mask_bbox =
+           CSSMaskPainter::MaskBoundingBox(layout_object, PhysicalOffset())) {
+     visual_rect.Intersect(*mask_bbox);
 diff --git a/third_party/blink/renderer/core/loader/image_loader.cc b/third_party/blink/renderer/core/loader/image_loader.cc
 index e9a2c31..09cdbaf 100644
 --- a/third_party/blink/renderer/core/loader/image_loader.cc
@@ -2200,6 +2263,22 @@ index a68f2125..979cb10 100644
    }
  
    layout_object->SetNeedsPaintPropertyUpdate();
+diff --git a/third_party/blink/renderer/core/paint/clip_path_clipper.cc b/third_party/blink/renderer/core/paint/clip_path_clipper.cc
+index e8583c6..82a04cb 100644
+--- a/third_party/blink/renderer/core/paint/clip_path_clipper.cc
++++ b/third_party/blink/renderer/core/paint/clip_path_clipper.cc
+@@ -68,8 +68,10 @@
+     return nullptr;
+   LayoutSVGResourceClipper* resource_clipper =
+       GetSVGResourceAsType(*client, reference_clip_path_operation);
+-  if (!resource_clipper)
++  if (!resource_clipper ||
++      (object.IsInCanvasSubtree() && !resource_clipper->IsInCanvasSubtree())) {
+     return nullptr;
++  }
+ 
+   resource_clipper->ClearInvalidationMask();
+   SECURITY_DCHECK(!resource_clipper->SelfNeedsFullLayout());
 diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
 index 5764257a..160121a 100644
 --- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
@@ -2278,6 +2357,278 @@ index 0be971b0..147224a79 100644
    void UpdateScrollOffset(const ScrollOffset&,
                            mojom::blink::ScrollType,
                            cc::ScrollSourceType) override;
+diff --git a/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc b/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
+index 3e1feff..7b7bc82 100644
+--- a/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
++++ b/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
+@@ -376,6 +376,7 @@
+   TransformAndOriginForSVGChild() const;
+   ALWAYS_INLINE void UpdateLayoutShiftRootChanged(bool is_layout_shift_root);
+ 
++  ALWAYS_INLINE bool IsOriginTaintedFilterDisallowed() const;
+   ALWAYS_INLINE void PopulateBackdropFilterIfNeeded(
+       EffectPaintPropertyNode::State& state,
+       CompositorElementId mask_compositor_element_id) const;
+@@ -2292,7 +2293,6 @@
+       }
+ 
+       EffectPaintPropertyNode::State state;
+-      state.is_in_tainted_subtree = context_.is_in_tainted_subtree;
+       state.is_in_drawable_canvas_subtree =
+           context_.is_in_drawable_canvas_subtree;
+       state.local_transform_space = context_.current.transform;
+@@ -2406,7 +2406,6 @@
+ 
+       if (mask_clip) {
+         EffectPaintPropertyNode::State mask_state;
+-        mask_state.is_in_tainted_subtree = context_.is_in_tainted_subtree;
+         mask_state.is_in_drawable_canvas_subtree =
+             context_.is_in_drawable_canvas_subtree;
+         mask_state.local_transform_space = context_.current.transform;
+@@ -2432,7 +2431,6 @@
+ 
+       if (needs_mask_based_clip_path_) {
+         EffectPaintPropertyNode::State clip_path_state;
+-        clip_path_state.is_in_tainted_subtree = context_.is_in_tainted_subtree;
+         clip_path_state.is_in_drawable_canvas_subtree =
+             context_.is_in_drawable_canvas_subtree;
+         clip_path_state.local_transform_space = context_.current.transform;
+@@ -2505,7 +2503,6 @@
+   CHECK(context_.current.clip);
+   CHECK(context_.current.transform);
+   EffectPaintPropertyNode::State state;
+-  state.is_in_tainted_subtree = context_.is_in_tainted_subtree;
+   state.is_in_drawable_canvas_subtree = context_.is_in_drawable_canvas_subtree;
+   state.direct_compositing_reasons = {CompositingReason::kElementCapture};
+   state.local_transform_space = context_.current.transform;
+@@ -2526,7 +2523,6 @@
+ 
+     if (transition) {
+       EffectPaintPropertyNode::State state;
+-      state.is_in_tainted_subtree = context_.is_in_tainted_subtree;
+       state.is_in_drawable_canvas_subtree =
+           context_.is_in_drawable_canvas_subtree;
+       state.local_transform_space = context_.current.transform;
+@@ -2585,7 +2581,6 @@
+       DCHECK(transition);
+ 
+       EffectPaintPropertyNode::State state;
+-      state.is_in_tainted_subtree = context_.is_in_tainted_subtree;
+       state.is_in_drawable_canvas_subtree =
+           context_.is_in_drawable_canvas_subtree;
+       state.direct_compositing_reasons = {
+@@ -2688,6 +2683,12 @@
+ 
+ static bool NeedsFilter(const LayoutObject& object,
+                         const PaintPropertyTreeBuilderContext& full_context) {
++  // Filters don't apply to elements that are descendants of a <clipPath>.
++  if (full_context.has_svg_hidden_container_ancestor && object.IsSVGChild() &&
++      IsClipPathDescendant(object)) {
++    return false;
++  }
++
+   if (full_context.direct_compositing_reasons.HasAny(
+           CompositingReasonCombos::kDirectReasonsForFilterProperty)) {
+     return true;
+@@ -2701,10 +2702,7 @@
+   } else if (object.IsSVGChild() && !object.IsText() &&
+              SVGResources::GetClient(object)) {
+     if (object.Style().HasFilter()) {
+-      // Filters don't apply to elements that are descendants of a <clipPath>.
+-      if (!full_context.has_svg_hidden_container_ancestor ||
+-          !IsClipPathDescendant(object))
+-        return true;
++      return true;
+     }
+   }
+   return false;
+@@ -2752,25 +2750,20 @@
+ 
+ void FragmentPaintPropertyTreeBuilder::UpdateFilter() {
+   DCHECK(properties_);
+-  bool was_tainted = properties_->Filter() && properties_->Filter()->Filter() &&
+-                     properties_->Filter()->Filter()->OriginTainted();
+   if (NeedsPaintPropertyUpdate()) {
+     if (NeedsFilter(object_, full_context_)) {
+       EffectPaintPropertyNode::State state;
+-      state.is_in_tainted_subtree = context_.is_in_tainted_subtree;
+       state.is_in_drawable_canvas_subtree =
+           context_.is_in_drawable_canvas_subtree;
+       state.local_transform_space = context_.current.transform;
+       EffectPaintPropertyNode::FilterInfo filter_info;
+       UpdateFilterEffect(object_, properties_->Filter(), filter_info);
+-      bool is_filter_tainted = filter_info.operations.OriginTainted();
+-      bool is_filter_disallowed =
+-          state.is_in_drawable_canvas_subtree && is_filter_tainted;
++      bool is_filter_disallowed = filter_info.operations.OriginTainted() &&
++                                  IsOriginTaintedFilterDisallowed();
+       if (!(filter_info.operations.IsEmpty() || is_filter_disallowed)) {
+         state.filter_info =
+             std::make_unique<EffectPaintPropertyNode::FilterInfo>(
+                 std::move(filter_info));
+-        state.is_in_tainted_subtree |= is_filter_tainted;
+       }
+ 
+       // The CSS filter spec didn't specify how filters interact with overflow
+@@ -2831,25 +2824,14 @@
+     }
+   }
+ 
+-  bool is_tainted = false;
+   if (properties_->Filter()) {
+     context_.current_effect = properties_->Filter();
+     if (const auto* input_clip = properties_->PixelMovingFilterClipExpander()) {
+       context_.current.clip = input_clip;
+     }
+-    if (auto* filter_ops = properties_->Filter()->Filter()) {
+-      if (filter_ops->OriginTainted()) {
+-        is_tainted = true;
+-        context_.is_in_tainted_subtree = true;
+-      }
+-    }
+   } else {
+     DCHECK(!properties_->PixelMovingFilterClipExpander());
+   }
+-  if (was_tainted != is_tainted) {
+-    full_context_.force_subtree_update_reasons |=
+-        PaintPropertyTreeBuilderContext::kSubtreeUpdateIsolationPiercing;
+-  }
+ }
+ 
+ static FloatRoundedRect ToSnappedClipRect(const PhysicalRect& rect) {
+@@ -3864,7 +3846,6 @@
+ 
+     if (needs_effect_node) {
+       EffectPaintPropertyNode::State effect_state;
+-      effect_state.is_in_tainted_subtree = context_.is_in_tainted_subtree;
+       effect_state.is_in_drawable_canvas_subtree =
+           context_.is_in_drawable_canvas_subtree;
+       effect_state.local_transform_space = context_.current.transform;
+@@ -3912,7 +3893,6 @@
+     // transition, for the same reason as explained above. Scroll corners
+     // are only painted for non-overlay scrollbars.
+     EffectPaintPropertyNode::State effect_state;
+-    effect_state.is_in_tainted_subtree = context_.is_in_tainted_subtree;
+     effect_state.is_in_drawable_canvas_subtree =
+         context_.is_in_drawable_canvas_subtree;
+     effect_state.local_transform_space = context_.current.transform;
+@@ -4662,6 +4642,12 @@
+   }
+ }
+ 
++bool FragmentPaintPropertyTreeBuilder::IsOriginTaintedFilterDisallowed() const {
++  return context_.is_in_drawable_canvas_subtree ||
++         (full_context_.has_svg_hidden_container_ancestor &&
++          object_.IsInCanvasSubtree());
++}
++
+ void FragmentPaintPropertyTreeBuilder::PopulateBackdropFilterIfNeeded(
+     EffectPaintPropertyNode::State& state,
+     CompositorElementId mask_compositor_element_id) const {
+@@ -4679,7 +4665,7 @@
+   }
+   if (!operations.IsEmpty()) {
+     bool is_filter_disallowed =
+-        state.is_in_drawable_canvas_subtree && operations.OriginTainted();
++        operations.OriginTainted() && IsOriginTaintedFilterDisallowed();
+     if (!is_filter_disallowed) {
+       state.backdrop_filter_info =
+           base::WrapUnique(new EffectPaintPropertyNode::BackdropFilterInfo{
+@@ -4767,8 +4753,6 @@
+           GetReferenceFilterNodes(properties);
+       if ((properties->Effect() &&
+            properties->Effect()->HasCanvasDrawableState()) ||
+-          (properties->Filter() && properties->Filter()->Filter() &&
+-           properties->Filter()->Filter()->OriginTainted()) ||
+           reference_filter_nodes != kReferenceFilterNone) {
+         context_.force_subtree_update_reasons |=
+             PaintPropertyTreeBuilderContext::kSubtreeUpdateIsolationPiercing;
+@@ -4792,11 +4776,7 @@
+     // SVG resources are painted within one or more other locations in the
+     // SVG during paint, and hence have their own independent paint property
+     // trees, paint offset, etc.
+-    bool is_in_drawable_canvas_subtree =
+-        context_.fragment_context.is_in_drawable_canvas_subtree;
+     context_.fragment_context = PaintPropertyTreeBuilderFragmentContext();
+-    context_.fragment_context.is_in_drawable_canvas_subtree =
+-        is_in_drawable_canvas_subtree;
+     context_.has_svg_hidden_container_ancestor = true;
+ 
+     PaintPropertyTreeBuilderFragmentContext& fragment_context =
+diff --git a/third_party/blink/renderer/core/paint/paint_property_tree_builder.h b/third_party/blink/renderer/core/paint/paint_property_tree_builder.h
+index bc55f89..0a589ee3 100644
+--- a/third_party/blink/renderer/core/paint/paint_property_tree_builder.h
++++ b/third_party/blink/renderer/core/paint/paint_property_tree_builder.h
+@@ -260,10 +260,6 @@
+   // all non-alias effects.
+   bool self_or_ancestor_participates_in_view_transition = false;
+ 
+-  // Set to true when we visit an object with filter operations that have a
+-  // tainted origin, and propagated to all its descendants.
+-  bool is_in_tainted_subtree = false;
+-
+   // Set to true when we visit a canvas child and is propagated to all
+   // descendant effects.
+   bool is_in_drawable_canvas_subtree = false;
+diff --git a/third_party/blink/renderer/core/paint/scoped_paint_state.cc b/third_party/blink/renderer/core/paint/scoped_paint_state.cc
+index 4bcc45a6..b9d020ea 100644
+--- a/third_party/blink/renderer/core/paint/scoped_paint_state.cc
++++ b/third_party/blink/renderer/core/paint/scoped_paint_state.cc
+@@ -144,9 +144,6 @@
+ 
+   PropertyTreeStateOrAlias contents_properties =
+       fragment_to_paint_->ContentsProperties();
+-  if (input_paint_info_.IsReadBackAllowedRendering()) {
+-    contents_properties.StripTaintedFilters();
+-  }
+ 
+   chunk_properties_.emplace(input_paint_info_.context.GetPaintController(),
+                             contents_properties, box,
+diff --git a/third_party/blink/renderer/core/paint/scoped_svg_paint_state.cc b/third_party/blink/renderer/core/paint/scoped_svg_paint_state.cc
+index d6478af3..9af90824 100644
+--- a/third_party/blink/renderer/core/paint/scoped_svg_paint_state.cc
++++ b/third_party/blink/renderer/core/paint/scoped_svg_paint_state.cc
+@@ -143,24 +143,22 @@
+   auto& paint_controller = paint_info_.context.GetPaintController();
+   auto state = paint_controller.CurrentPaintChunkProperties();
+ 
+-  if (const auto* filter = properties.Filter()) {
+-    state.SetEffect(*filter);
++  const bool should_apply_filter =
++      !paint_info_.IsRenderingClipPathAsMaskImage();
++  if (should_apply_filter && properties.Filter()) {
++    state.SetEffect(*properties.Filter());
+   } else if (const auto* effect = properties.Effect()) {
+     state.SetEffect(*effect);
+   }
+ 
+-  if (const auto* filter_clip = properties.PixelMovingFilterClipExpander()) {
+-    state.SetClip(*filter_clip);
++  if (should_apply_filter && properties.PixelMovingFilterClipExpander()) {
++    state.SetClip(*properties.PixelMovingFilterClipExpander());
+   } else if (const auto* mask_clip = properties.MaskClip()) {
+     state.SetClip(*mask_clip);
+   } else if (const auto* clip_path_clip = properties.ClipPathClip()) {
+     state.SetClip(*clip_path_clip);
+   }
+ 
+-  if (paint_info_.IsReadBackAllowedRendering()) {
+-    state.StripTaintedFilters();
+-  }
+-
+   scoped_paint_chunk_properties_.emplace(
+       paint_controller, state, display_item_client_,
+       DisplayItem::PaintPhaseToSVGEffectType(paint_info_.phase));
+@@ -168,7 +166,8 @@
+   // If SVG element has no content other than a reference filter, we still need
+   // to ensure a paint chunk is created so that the reference filter paints.
+   CHECK(paint_info_.phase == PaintPhase::kForeground);
+-  if ((paint_behavior_.Has(PaintComponent::kReferenceFilter)) &&
++  if (should_apply_filter &&
++      paint_behavior_.Has(PaintComponent::kReferenceFilter) &&
+       RuntimeEnabledFeatures::SvgFilterPaintsForHiddenContentEnabled() &&
+       properties.Filter() && properties.Filter()->HasReferenceFilter()) {
+     paint_info_.context.GetPaintController().EnsureChunk();
 diff --git a/third_party/blink/renderer/core/scroll/scrollable_area.h b/third_party/blink/renderer/core/scroll/scrollable_area.h
 index 079c3f28..a1cfa9b 100644
 --- a/third_party/blink/renderer/core/scroll/scrollable_area.h
@@ -2502,6 +2853,106 @@ index 8b2344f6..0abd38a 100644
    };
    enum ClearCaller {
      // Caller of ClearIfComposited is a user-level draw or clear call.
+diff --git a/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.cc b/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.cc
+index f9f5e54..b0ee47ed 100644
+--- a/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.cc
++++ b/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.cc
+@@ -71,7 +71,6 @@
+           other.self_or_ancestor_participates_in_view_transition ||
+       needs_effect_for_2d_scale_transform !=
+           other.needs_effect_for_2d_scale_transform ||
+-      is_in_tainted_subtree != other.is_in_tainted_subtree ||
+       is_in_drawable_canvas_subtree != other.is_in_drawable_canvas_subtree) {
+     return PaintPropertyChangeType::kChangedOnlyValues;
+   }
+diff --git a/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.h b/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.h
+index 5f0a137..dee5cc18 100644
+--- a/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.h
++++ b/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.h
+@@ -171,8 +171,6 @@
+ 
+     bool needs_effect_for_2d_scale_transform = false;
+ 
+-    bool is_in_tainted_subtree = false;
+-
+     bool is_in_drawable_canvas_subtree = false;
+ 
+     PaintPropertyChangeType ComputeChange(
+@@ -309,12 +307,12 @@
+         CompositingReason::kCanvasDrawableElement);
+   }
+ 
+-  bool IsInTaintedSubtree() const { return state_.is_in_tainted_subtree; }
+-
+   // True if this effect belongs to a `[drawable]` element or its subtree
+   // within a `<canvas content=drawable>`. This is false for canvas
+   // descendants outside of a `[drawable]` subtree (including after a nested
+-  // `<canvas>` resets the state) and for elements rendered in the top layer.
++  // `<canvas>` resets the state), for elements rendered in the top layer, and
++  // for descendants of SVG hidden containers (e.g., `<mask>`, `<pattern>`,
++  // `<clipPath>`).
+   bool IsInDrawableCanvasSubtree() const {
+     return state_.is_in_drawable_canvas_subtree;
+   }
+diff --git a/third_party/blink/renderer/platform/graphics/paint/property_tree_state.cc b/third_party/blink/renderer/platform/graphics/paint/property_tree_state.cc
+index 5b6e79cb..6eba534 100644
+--- a/third_party/blink/renderer/platform/graphics/paint/property_tree_state.cc
++++ b/third_party/blink/renderer/platform/graphics/paint/property_tree_state.cc
+@@ -190,29 +190,6 @@
+       scroll_range_dependent);
+ }
+ 
+-void PropertyTreeStateOrAlias::StripTaintedFilters() {
+-  if (Effect().Unalias().IsInDrawableCanvasSubtree()) {
+-    return;
+-  }
+-
+-  const EffectPaintPropertyNodeOrAlias* effect = &Effect();
+-  while (!effect->Unalias().IsInDrawableCanvasSubtree() &&
+-         effect->Unalias().IsInTaintedSubtree()) {
+-    effect = effect->Parent();
+-    DCHECK(effect);
+-  }
+-  SetEffect(*effect);
+-
+-  const ClipPaintPropertyNodeOrAlias* clip = &Clip();
+-  while (clip->Unalias().PixelMovingFilter() &&
+-         !clip->Unalias().PixelMovingFilter()->IsInDrawableCanvasSubtree() &&
+-         clip->Unalias().PixelMovingFilter()->IsInTaintedSubtree()) {
+-    clip = clip->Parent();
+-    DCHECK(clip);
+-  }
+-  SetClip(*clip);
+-}
+-
+ String PropertyTreeStateOrAlias::ToString() const {
+   return Format("t:{} c:{} e:{}", transform_, clip_, effect_);
+ }
+diff --git a/third_party/blink/renderer/platform/graphics/paint/property_tree_state.h b/third_party/blink/renderer/platform/graphics/paint/property_tree_state.h
+index 69e79db1..4b23787e9 100644
+--- a/third_party/blink/renderer/platform/graphics/paint/property_tree_state.h
++++ b/third_party/blink/renderer/platform/graphics/paint/property_tree_state.h
+@@ -175,12 +175,6 @@
+   using PropertyTreeStateOrAliasBase::PropertyTreeStateOrAliasBase;
+   using PropertyTreeStateOrAliasBase::operator=;
+ 
+-  // Walks `Effect()` up to the nearest untainted ancestor and strips trailing
+-  // tainted pixel-moving filter clip expanders from `Clip()` so origin-tainted
+-  // filter subtrees are excluded during read-back allowed rendering. No-op in
+-  // drawable canvas subtrees, where tainted filters are already disallowed.
+-  void StripTaintedFilters();
+-
+   String ToString() const;
+ #if DCHECK_IS_ON()
+   // Dumps the tree from this state up to the root as a string.
+@@ -221,7 +215,6 @@
+   }
+ 
+   PropertyTreeState Unalias() const = delete;
+-  void StripTaintedFilters() = delete;
+ 
+   const TransformPaintPropertyNode& Transform() const {
+     const auto& node = Super::Transform();
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 index 670d5a1..88284d99 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
