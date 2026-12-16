@@ -1,10 +1,10 @@
 Chromium 160.0.8195.76 + the later changes of its release branch, up to
-77c64c3137637c0aae4b5bae301acb7e3686c9a8 (refs/branch-heads/8195@{#1832}), for the
+5042b1d56bf5ff200b6a851e79b34c48f4acedba (refs/branch-heads/8195@{#1833}), for the
 160.0.8195.76 tree (the chromium-160.0.8195.44-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.44-to-160.0.8195.76.patch). The newest change it carries is
-8195@{#1832}.
+8195@{#1833}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..77c64c313763 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..5042b1d56bf5 and the
 dependencies whose DEPS revision changed: third_party/fontconfig/src
 bb21be622280..2be020f47423 (under third_party/fontconfig/src/), Skia
 76fcf8104f8e..834177a8f823 (under third_party/skia/), V8 0270a46d728e..450c1cf7be67 (under
@@ -49,6 +49,7 @@ Commits contributing to it (oldest first):
   43ee62ec448a [M160] [Actor] Encrypt and harden temporary FileUploadTool DLP scan files (8195@{#1828})
   08a38eca6fa7 [M160] Roll src/third_party/fontconfig/src/ bb21be622..2be020f47 (22 commits) (third_party/fontconfig/src bb21be622280..2be020f47423, 8195@{#1829})
   77c64c313763 [M160] Check Enrollment token for DM Token update (8195@{#1832})
+  5042b1d56bf5 [M160] Pre-paint the children of SVG roots in repeated content (8195@{#1833})
 Dependency commits of those rolls that touch kept files:
   77d0ebada5df Fix out-of-bounds access in FcCharSetMerge when merging page 0xffff (third_party/fontconfig/src: src/fccharset.c)
   abe3569c086f NEWS: record the 2.18.4 release (third_party/fontconfig/src: NEWS)
@@ -77,7 +78,7 @@ Dependency commits of those rolls that touch kept files:
   450c1cf7be67 Version 16.0.141.28 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.76 tree; every patched file is byte-identical to its
-version at 77c64c313763 (or third_party/fontconfig/src's 2be020f47423) (or Skia's
+version at 5042b1d56bf5 (or third_party/fontconfig/src's 2be020f47423) (or Skia's
 834177a8f823) (or V8's 450c1cf7be67).
 
 Apply with git apply.
@@ -5160,6 +5161,43 @@ index e8583c6..82a04cb 100644
  
    resource_clipper->ClearInvalidationMask();
    SECURITY_DCHECK(!resource_clipper->SelfNeedsFullLayout());
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_painter.cc b/third_party/blink/renderer/core/paint/paint_layer_painter.cc
+index de9d0c4..c40fcf4b 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_painter.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_painter.cc
+@@ -31,6 +31,7 @@
+ #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+ #include "third_party/blink/renderer/core/paint/scrollable_area_painter.h"
+ #include "third_party/blink/renderer/core/paint/svg_mask_painter.h"
++#include "third_party/blink/renderer/core/paint/svg_model_object_painter.h"
+ #include "third_party/blink/renderer/core/paint/timing/paint_timing_utils.h"
+ #include "third_party/blink/renderer/core/view_transition/view_transition.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/drawing_recorder.h"
+@@ -156,10 +157,21 @@
+     return;
+   }
+ 
++  const LayoutObject& layout_object = paint_layer_.GetLayoutObject();
++
+   // Early out if pre-paint has not finished.
+-  if (!paint_layer_.GetLayoutObject()
+-           .FirstFragment()
+-           .HasLocalBorderBoxProperties()) {
++  if (!layout_object.FirstFragment().HasLocalBorderBoxProperties()) {
++    return;
++  }
++
++  // A `<foreignObject>` layer may only be painted once, so only paint it for
++  // the first fragment of a repeated SVG root.
++  //
++  // TODO(crbug.com/434108536): Clone the physical fragments of SVG descendants
++  // along with a repeated SVG root, like other repeated content, so that
++  // `<foreignObject>` can be painted in every fragment.
++  if (layout_object.IsSVGForeignObject() &&
++      SVGModelObjectPainter::IsPaintingNonFirstFragmentOfSVGRoot(paint_info)) {
+     return;
+   }
+ 
 diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
 index 5764257a..160121a 100644
 --- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
@@ -5451,6 +5489,70 @@ index bc55f89..0a589ee3 100644
    // Set to true when we visit a canvas child and is propagated to all
    // descendant effects.
    bool is_in_drawable_canvas_subtree = false;
+diff --git a/third_party/blink/renderer/core/paint/pre_paint_tree_walk.cc b/third_party/blink/renderer/core/paint/pre_paint_tree_walk.cc
+index ada3260..b719583 100644
+--- a/third_party/blink/renderer/core/paint/pre_paint_tree_walk.cc
++++ b/third_party/blink/renderer/core/paint/pre_paint_tree_walk.cc
+@@ -1285,6 +1285,10 @@
+         // We end up here for collapsed text nodes, and also SVG subtrees that
+         // have forcefully been fragment-traversed due to repeated content. Just
+         // clear the paint flags.
++        //
++        // TODO(crbug.com/584008898): SVG subtrees only end up here if the
++        // `PrePaintRepeatedSvgRootChildren` flag is disabled. Update this
++        // comment when removing the flag.
+         for (const LayoutObject* fragmentless = child; fragmentless;
+              fragmentless = fragmentless->NextInPreOrder(child)) {
+           DCHECK(!fragmentless->HasInlineFragments());
+@@ -1377,17 +1381,37 @@
+       // custom stuff on the LayoutObject side of things, there may be
+       // correctness issues, such as e.g. event handling in repeated text input
+       // fields (but how's that supposed to work anyway...).
+-      if (!box->CanTraversePhysicalFragments() &&
+-          box->PhysicalFragmentCount() <= 1) {
+-        // Leave PhysicalBoxFragment-accompanied child LayoutObject traversal,
+-        // since this object doesn't support that. We need to switch back to
+-        // plain LayoutObject traversal for its children. We're then also
+-        // assuming that we're either not block-fragmenting, or that this is
+-        // monolithic content. We may re-enter PhysicalBoxFragment-accompanied
+-        // traversal if we get to a descendant that supports that.
+-        DCHECK(!box->ContainingFragmentationContextRoot() ||
+-               box->IsMonolithic());
+-        traversable_fragment = nullptr;
++      if (!box->CanTraversePhysicalFragments()) {
++        if (box->PhysicalFragmentCount() <= 1) {
++          // Leave PhysicalBoxFragment-accompanied child LayoutObject traversal,
++          // since this object doesn't support that. We need to switch back to
++          // plain LayoutObject traversal for its children. We're then also
++          // assuming that we're either not block-fragmenting, or that this is
++          // monolithic content. We may re-enter
++          // PhysicalBoxFragment-accompanied traversal if we get to a descendant
++          // that supports that.
++          DCHECK(!box->ContainingFragmentationContextRoot() ||
++                 box->IsMonolithic());
++          traversable_fragment = nullptr;
++        } else if (box->IsSVGRoot() &&
++                   RuntimeEnabledFeatures::
++                       PrePaintRepeatedSvgRootChildrenEnabled()) {
++          // The fragments of an SVG root don't link to the fragments of its
++          // descendants, so its children cannot be found by fragment
++          // traversal. Some SVG descendants (`<foreignObject>` and `<text>`)
++          // have physical fragments of their own, but those aren't repeated
++          // along with the SVG root, and every SVG descendant only has one
++          // `FragmentData`, no matter how many fragments the root has. Walk
++          // the children in plain LayoutObject tree order, once, along with
++          // the first fragment of the root, so that their paint properties and
++          // paint invalidation get updated. `<foreignObject>` layers are only
++          // painted for the first fragment of the root, to match (see
++          // `SVGModelObjectPainter::IsPaintingNonFirstFragmentOfSVGRoot()`).
++          if (!traversable_fragment->IsFirstForNode()) {
++            return;
++          }
++          traversable_fragment = nullptr;
++        }
+       }
+     } else if (box->PhysicalFragmentCount()) {
+       // Enter LayoutNGBoxFragment-accompanied child LayoutObject traversal if
 diff --git a/third_party/blink/renderer/core/paint/scoped_paint_state.cc b/third_party/blink/renderer/core/paint/scoped_paint_state.cc
 index 4bcc45a6..b9d020ea 100644
 --- a/third_party/blink/renderer/core/paint/scoped_paint_state.cc
@@ -5510,6 +5612,88 @@ index d6478af3..9af90824 100644
        RuntimeEnabledFeatures::SvgFilterPaintsForHiddenContentEnabled() &&
        properties.Filter() && properties.Filter()->HasReferenceFilter()) {
      paint_info_.context.GetPaintController().EnsureChunk();
+diff --git a/third_party/blink/renderer/core/paint/svg_model_object_painter.cc b/third_party/blink/renderer/core/paint/svg_model_object_painter.cc
+index 9ccad47..62fdbc5 100644
+--- a/third_party/blink/renderer/core/paint/svg_model_object_painter.cc
++++ b/third_party/blink/renderer/core/paint/svg_model_object_painter.cc
+@@ -8,6 +8,7 @@
+ #include "third_party/blink/renderer/core/paint/object_painter.h"
+ #include "third_party/blink/renderer/core/paint/paint_info.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_controller.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "ui/gfx/geometry/rect_conversions.h"
+ 
+ namespace blink {
+@@ -52,6 +53,15 @@
+   }
+ }
+ 
++// static
++bool SVGModelObjectPainter::IsPaintingNonFirstFragmentOfSVGRoot(
++    const PaintInfo& paint_info) {
++  // `SVGRootPainter` only passes a `FragmentData` override on to its
++  // descendants when painting a fragment other than the first one.
++  return paint_info.FragmentDataOverride() &&
++         RuntimeEnabledFeatures::PrePaintRepeatedSvgRootChildrenEnabled();
++}
++
+ void SVGModelObjectPainter::PaintOutline(const PaintInfo& paint_info) {
+   if (paint_info.phase != PaintPhase::kForeground)
+     return;
+diff --git a/third_party/blink/renderer/core/paint/svg_model_object_painter.h b/third_party/blink/renderer/core/paint/svg_model_object_painter.h
+index 63f6dc2..7369dae 100644
+--- a/third_party/blink/renderer/core/paint/svg_model_object_painter.h
++++ b/third_party/blink/renderer/core/paint/svg_model_object_painter.h
+@@ -27,6 +27,18 @@
+   static void RecordRegionCaptureData(const LayoutObject& svg_object,
+                                       const PaintInfo&);
+ 
++  // An SVG root inside repeated content (e.g. a repeated table header) has
++  // multiple fragments, but its descendants only have one `FragmentData`,
++  // which is pre-painted along with the first fragment of the SVG root (see
++  // `PrePaintTreeWalk::WalkChildren()`). Returns true if an SVG descendant is
++  // being painted for a fragment of its SVG root other than the first one.
++  // Descendants that may only be painted once (such as `<foreignObject>`
++  // layers) should then be skipped.
++  //
++  // TODO(crbug.com/434108536): Remove this once the physical fragments of SVG
++  // descendants are cloned along with a repeated SVG root.
++  static bool IsPaintingNonFirstFragmentOfSVGRoot(const PaintInfo&);
++
+   explicit SVGModelObjectPainter(
+       const LayoutSVGModelObject& layout_svg_model_object)
+       : layout_svg_model_object_(layout_svg_model_object) {}
+diff --git a/third_party/blink/renderer/core/paint/svg_root_painter.cc b/third_party/blink/renderer/core/paint/svg_root_painter.cc
+index 28d61a8..aa80794d 100644
+--- a/third_party/blink/renderer/core/paint/svg_root_painter.cc
++++ b/third_party/blink/renderer/core/paint/svg_root_painter.cc
+@@ -103,13 +103,24 @@
+     dark_mode_state.emplace(paint_info.context, pause_dark_mode);
+   }
+ 
++  // The descendants of an SVG root only have one `FragmentData`, which belongs
++  // to the first fragment of the SVG root (see
++  // `PrePaintTreeWalk::WalkChildren()`). Only pass on the `FragmentData`
++  // override when painting another fragment (e.g. in a repeated table header),
++  // so that descendants can tell that case apart in O(1) (see
++  // `SVGModelObjectPainter::IsPaintingNonFirstFragmentOfSVGRoot()`).
++  PaintInfo children_paint_info(paint_info);
++  if (paint_info.FragmentDataOverride() == &layout_svg_root_.FirstFragment()) {
++    children_paint_info.SetFragmentDataOverride(nullptr);
++  }
++
+   for (LayoutObject* child = layout_svg_root_.FirstChild(); child;
+        child = child->NextSibling()) {
+     if (auto* foreign_object = DynamicTo<LayoutSVGForeignObject>(child)) {
+       PaintLayerPainter(*foreign_object->Layer())
+-          .PaintLayerForReplacedNormalFlowStackingContext(paint_info);
++          .PaintLayerForReplacedNormalFlowStackingContext(children_paint_info);
+     } else {
+-      child->Paint(paint_info);
++      child->Paint(children_paint_info);
+     }
+   }
+ }
 diff --git a/third_party/blink/renderer/core/scroll/scrollable_area.h b/third_party/blink/renderer/core/scroll/scrollable_area.h
 index 079c3f28..a1cfa9b 100644
 --- a/third_party/blink/renderer/core/scroll/scrollable_area.h
@@ -5835,7 +6019,7 @@ index 69e79db1..4b23787e9 100644
    const TransformPaintPropertyNode& Transform() const {
      const auto& node = Super::Transform();
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 670d5a1..88284d99 100644
+index 670d5a1..32dc3376 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -1132,6 +1132,12 @@
@@ -5878,6 +6062,21 @@ index 670d5a1..88284d99 100644
        name: "ImageDocumentUseLayoutWidth",
        status: "stable",
      },
+@@ -5601,6 +5620,14 @@
+       status: "stable",
+     },
+     {
++      // Kill switch for pre-painting the children of an SVG root that has
++      // multiple fragments (e.g. inside a repeated table header). Lands in
++      // M161 (may be merged earlier); the kill switch can be removed in M163.
++      // https://crbug.com/584008898
++      name: "PrePaintRepeatedSvgRootChildren",
++      status: "stable",
++    },
++    {
+       // Used to allow chrome://flags to turn off prerendering. (Without using
+       // the user-facing preloading settings page to turn off other
+       // preloading.) See https://crbug.com/1494471.
 diff --git a/third_party/fontconfig/README.chromium b/third_party/fontconfig/README.chromium
 index abb18bc..4613d0e 100644
 --- a/third_party/fontconfig/README.chromium
