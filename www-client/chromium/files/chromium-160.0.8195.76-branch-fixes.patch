@@ -1,17 +1,17 @@
 Chromium 160.0.8195.76 + the later changes of its release branch, up to
-ae1023b6623e8fa874ed64190d86ca826527bcfd (refs/branch-heads/8195@{#1800}), for the
+3d42d834bc82869957363f78b3c09973c6d8e46d (refs/branch-heads/8195@{#1805}), for the
 160.0.8195.76 tree (the chromium-160.0.8195.11-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.11-to-160.0.8195.76.patch). The newest change it carries is
-8195@{#1800}.
+8195@{#1805}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..ae1023b6623e (no
-dependency's DEPS revision changes with kept files), as served by Gitiles, with
-scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.76
-tree's files): left out are files not in the release tarball,
-iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
-other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
-(the branch's "Incrementing VERSION" commits after the 160.0.8195.76 tag are not tags yet),
-the DEPS files and the stamp files stay at 160.0.8195.76.
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.76..3d42d834bc82 and the
+dependency whose DEPS revision changed: Skia 76fcf8104f8e..4a436a9a2f2c (under
+third_party/skia/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
+(filter.py --branch-fixes, against the 160.0.8195.76 tree's files): left out are files not
+in the release tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN
+files kept), translations other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer
+updates. chrome/VERSION (the branch's "Incrementing VERSION" commits after the 160.0.8195.76
+tag are not tags yet), the DEPS files and the stamp files stay at 160.0.8195.76.
 
 Commits contributing to it (oldest first):
   fc8d6b16ee4f [M160] Discard page activations rejected at commit time (8195@{#1788})
@@ -21,17 +21,639 @@ Commits contributing to it (oldest first):
   3c66a786f87f [M160] Prerender: Update FrameTree for proxy-only RenderViewHosts on activation (8195@{#1796})
   b0234ec04142 [M160] [unrar] Reset decoded item state in Unpack5MT (8195@{#1799})
   ae1023b6623e [M160] [DevTools] Avoid stale stylesheet iterators in more CSS agent paths (8195@{#1800})
+  2ef778997654 [M160] Prerender: Add kill switch for proxy-only RenderViewHost activation fix (8195@{#1802})
+  074a16dce98a [M160] Ref-count OmniboxEditModel::State to avoid RestoreState() UAF (8195@{#1804})
+  3d42d834bc82 Roll commits from side projects in M160 (Skia 76fcf8104f8e..4a436a9a2f2c, 8195@{#1805})
+Dependency commits of those rolls that touch kept files:
+  66632e836a29 [M160] [ganesh] Always key stroke cap for closed shapes (Skia: src/gpu/ganesh/GrStyle.cpp, src/gpu/ganesh/GrStyle.h, src/gpu/ganesh/geometry/GrStyledShape.cpp, src/gpu/ganesh/geometry/GrStyledShape.h)
+  4a436a9a2f2c [M160] [ganesh] Prevent OOB reads from SW clip mask subsets (Skia: src/gpu/ganesh/ClipStack.cpp, src/gpu/ganesh/effects/GrTextureEffect.cpp)
 
 Checked: applies to the 160.0.8195.76 tree; every patched file is byte-identical to its
-version at ae1023b6623e.
+version at 3d42d834bc82 (or Skia's 4a436a9a2f2c).
 
 Apply with git apply.
 
+diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.cc b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+index 83ac1df..a5be818 100644
+--- a/chrome/browser/ui/omnibox/omnibox_edit_model.cc
++++ b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+@@ -240,23 +240,21 @@
+ 
+ OmniboxEditModel::State::State(
+     bool user_input_in_progress,
+-    const std::u16string& user_text,
+-    const std::u16string& keyword,
+-    const std::u16string& keyword_placeholder,
++    std::u16string user_text,
++    std::u16string keyword,
++    std::u16string keyword_placeholder,
+     KeywordState keyword_state,
+     OmniboxEventProto::KeywordModeEntryMethod keyword_mode_entry_method,
+     OmniboxFocusState focus_state,
+-    const AutocompleteInput& autocomplete_input)
++    AutocompleteInput autocomplete_input)
+     : user_input_in_progress(user_input_in_progress),
+-      user_text(user_text),
+-      keyword(keyword),
+-      keyword_placeholder(keyword_placeholder),
++      user_text(std::move(user_text)),
++      keyword(std::move(keyword)),
++      keyword_placeholder(std::move(keyword_placeholder)),
+       keyword_state(keyword_state),
+       keyword_mode_entry_method(keyword_mode_entry_method),
+       focus_state(focus_state),
+-      autocomplete_input(autocomplete_input) {}
+-
+-OmniboxEditModel::State::State(const State& other) = default;
++      autocomplete_input(std::move(autocomplete_input)) {}
+ 
+ OmniboxEditModel::State::~State() = default;
+ 
+@@ -302,7 +300,8 @@
+   return controller_->client()->GetPageClassification(/*is_prefetch=*/false);
+ }
+ 
+-OmniboxEditModel::State OmniboxEditModel::GetStateForTabSwitch() const {
++scoped_refptr<OmniboxEditModel::State> OmniboxEditModel::GetStateForTabSwitch()
++    const {
+   // NOTE: it's important this doesn't attempt to access any state that
+   // may come from the active WebContents. At the time this is called, the
+   // active WebContents has already changed.
+@@ -326,12 +325,16 @@
+   } else {
+     user_text = user_text_;
+   }
+-  return State(user_input_in_progress_, user_text, keyword_,
+-               keyword_placeholder_, keyword_state_, keyword_mode_entry_method_,
+-               focus_state_, input_);
++  return base::MakeRefCounted<State>(
++      user_input_in_progress_, std::move(user_text), keyword_,
++      keyword_placeholder_, keyword_state_, keyword_mode_entry_method_,
++      focus_state_, input_);
+ }
+ 
+-void OmniboxEditModel::RestoreState(const State* state) {
++void OmniboxEditModel::RestoreState(scoped_refptr<const State> state) {
++  // Holding `state` by `scoped_refptr` keeps it alive without copying across
++  // `RevertAll()`, `SetFocusState()`, and `SetUserText()`, whose observer
++  // notifications may re-entrantly replace or destroy the tab's saved state.
+   TRACE_EVENT2("omnibox", "OmniboxEditModel::RestoreState",
+                "user_input_in_progress",
+                state ? state->user_input_in_progress : false, "is_focused",
+@@ -442,7 +445,12 @@
+ }
+ 
+ void OmniboxEditModel::SetUserText(const std::u16string& text) {
+-  SetInputInProgress(true);
++  // Defer observer notification until `user_text_` and the rest of the model
++  // state are updated, both so observers see consistent state and so a
++  // re-entrant observer cannot invalidate `text` before it is copied into
++  // `user_text_`.
++  const bool changed_to_user_input_in_progress =
++      SetInputInProgressNoNotify(true);
+   SetKeywordInfo(KeywordState::kNone, u"", u"", OmniboxEventProto::INVALID);
+   if (view_) {
+     view_->OnKeywordPlaceholderTextChange();
+@@ -451,6 +459,9 @@
+   GetInfoForCurrentText(&current_match_, nullptr);
+   paste_state_ = PasteState::kNone;
+   has_temporary_text_ = false;
++  if (changed_to_user_input_in_progress) {
++    NotifyObserversInputInProgress(true);
++  }
+ }
+ 
+ bool OmniboxEditModel::Unelide() {
+@@ -1965,8 +1976,8 @@
+   }
+ }
+ 
+-void OmniboxEditModel::InternalSetUserText(const std::u16string& text) {
+-  user_text_ = text;
++void OmniboxEditModel::InternalSetUserText(std::u16string text) {
++  user_text_ = std::move(text);
+   original_user_text_with_keyword_.clear();
+   just_deleted_text_ = false;
+   inline_autocompletion_.clear();
+diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.h b/chrome/browser/ui/omnibox/omnibox_edit_model.h
+index a7e1794..9b86569 100644
+--- a/chrome/browser/ui/omnibox/omnibox_edit_model.h
++++ b/chrome/browser/ui/omnibox/omnibox_edit_model.h
+@@ -15,7 +15,9 @@
+ #include "base/compiler_specific.h"
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/ref_counted.h"
+ #include "base/memory/sanitized_object.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/observer_list_types.h"
+ #include "base/time/time.h"
+@@ -53,19 +55,18 @@
+   SANITIZED_OBJECT();
+ 
+  public:
+-  struct State {
++  struct State : public base::RefCounted<State> {
+     State(bool user_input_in_progress,
+-          const std::u16string& user_text,
+-          const std::u16string& keyword,
+-          const std::u16string& keyword_placeholder,
++          std::u16string user_text,
++          std::u16string keyword,
++          std::u16string keyword_placeholder,
+           KeywordState keyword_state,
+           metrics::OmniboxEventProto::KeywordModeEntryMethod
+               keyword_mode_entry_method,
+           OmniboxFocusState focus_state,
+-          const AutocompleteInput& autocomplete_input);
+-    State(const State& other);
++          AutocompleteInput autocomplete_input);
++    State(const State&) = delete;
+     State& operator=(const State&) = delete;
+-    ~State();
+ 
+     bool user_input_in_progress;
+     const std::u16string user_text;
+@@ -76,6 +77,10 @@
+         keyword_mode_entry_method;
+     OmniboxFocusState focus_state;
+     const AutocompleteInput autocomplete_input;
++
++   private:
++    friend class base::RefCounted<State>;
++    ~State();
+   };
+ 
+   // Intended for view code to update itself when the model changes. Most view
+@@ -128,11 +133,11 @@
+ 
+   // Returns the current state.  This assumes we are switching tabs, and changes
+   // the internal state appropriately.
+-  State GetStateForTabSwitch() const;
++  scoped_refptr<State> GetStateForTabSwitch() const;
+ 
+   // Resets the tab state, then restores local state from |state|. |state| may
+   // be nullptr if there is no saved state.
+-  void RestoreState(const State* state);
++  void RestoreState(scoped_refptr<const State> state);
+ 
+   // Returns the match for the current text. If the user has not edited the text
+   // this is the match corresponding to the permanent text. Returns the
+@@ -191,7 +196,7 @@
+   bool user_input_in_progress() const { return user_input_in_progress_; }
+   bool has_temporary_text() const { return has_temporary_text_; }
+ 
+-  std::u16string user_text() const { return user_text_; }
++  const std::u16string& user_text() const { return user_text_; }
+ 
+   // Returns true if the user has an uncommitted draft: non-empty user text, or
+   // keyword mode, even with empty user text. In Full WebUI mode, a draft keeps
+@@ -754,7 +759,7 @@
+ 
+   // An internal method to set the user text. Notably, this differs from
+   // SetUserText because it does not change the user-input-in-progress state.
+-  void InternalSetUserText(const std::u16string& text);
++  void InternalSetUserText(std::u16string text);
+ 
+   // Conversion between user text and display text. User text is the text the
+   // user has input. Display text is the text being shown in the edit. The
+diff --git a/chrome/browser/ui/omnibox/omnibox_view.cc b/chrome/browser/ui/omnibox/omnibox_view.cc
+index aa6e2680..9de1e58 100644
+--- a/chrome/browser/ui/omnibox/omnibox_view.cc
++++ b/chrome/browser/ui/omnibox/omnibox_view.cc
+@@ -209,7 +209,17 @@
+ 
+ void OmniboxView::SetUserText(const std::u16string& text, bool update_popup) {
+   controller()->edit_model()->SetUserText(text);
+-  SetWindowTextAndCaretPos(text, text.size(), update_popup, true);
++  // If an observer notified during `SetUserText()` reverted the model (e.g.
++  // via `RevertAll()`), `Revert()` has already restored the permanent display
++  // text in the view and cleared `user_text()`; avoid overwriting it with an
++  // empty string.
++  if (!controller()->edit_model()->user_input_in_progress()) {
++    return;
++  }
++  // Use `user_text()` instead of `text`, as observer notifications during
++  // `SetUserText()` may have freed or mutated the caller's string.
++  const std::u16string& user_text = controller()->edit_model()->user_text();
++  SetWindowTextAndCaretPos(user_text, user_text.size(), update_popup, true);
+ }
+ 
+ void OmniboxView::RevertAll() {
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_view_full_webui.cc b/chrome/browser/ui/views/omnibox/omnibox_popup_view_full_webui.cc
+index 3e32ff6..0f066b9 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_view_full_webui.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_view_full_webui.cc
+@@ -11,6 +11,7 @@
+ 
+ #include "base/auto_reset.h"
+ #include "base/functional/callback.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/notreached.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+@@ -318,14 +319,12 @@
+                                    edit_model->user_text().empty() &&
+                                    !edit_model->is_keyword_selected();
+ 
+-  const OmniboxEditModel::State default_state =
++  scoped_refptr<OmniboxEditModel::State> state =
+       edit_model->GetStateForTabSwitch();
+-  std::unique_ptr<OmniboxEditModel::State> state;
+ 
+   const OmniboxFocusState target_focus_state =
+       logically_focused ? OMNIBOX_FOCUS_VISIBLE : OMNIBOX_FOCUS_NONE;
+ 
+-  state = std::make_unique<OmniboxEditModel::State>(default_state);
+   state->focus_state = target_focus_state;
+ 
+   if (was_cleared_by_user) {
+@@ -341,9 +340,10 @@
+     state->user_input_in_progress = false;
+   }
+ 
+-  tab->SetUserData(OmniboxTabHelper::kOmniboxStateKey,
+-                   std::make_unique<OmniboxState>(
+-                       *state, selection, saved_selection, show_full_url));
++  tab->SetUserData(
++      OmniboxTabHelper::kOmniboxStateKey,
++      std::make_unique<OmniboxState>(std::move(state), selection,
++                                     saved_selection, show_full_url));
+ }
+ 
+ void OmniboxPopupViewFullWebUI::OnTabChanged(content::WebContents* contents) {
+@@ -358,13 +358,24 @@
+   // waiting for the WebUI's `stopAutocomplete` IPC.
+   controller()->StopAutocomplete(/*clear_result=*/true);
+ 
+-  auto* state = static_cast<OmniboxState*>(
++  // Retain `model_state` by `scoped_refptr` and snapshot the POD fields up
++  // front, as observer notifications during `RestoreState()` or focus updates
++  // may re-entrantly replace or destroy the tab's saved `OmniboxState`.
++  const auto* raw_state = static_cast<OmniboxState*>(
+       contents->GetUserData(OmniboxTabHelper::kOmniboxStateKey));
++  const scoped_refptr<const OmniboxEditModel::State> model_state =
++      raw_state ? raw_state->model_state : nullptr;
++  const gfx::Range saved_selection =
++      raw_state ? raw_state->selection : gfx::Range();
++  const gfx::Range saved_selection_for_focus_change =
++      raw_state ? raw_state->saved_selection_for_focus_change
++                : gfx::Range::InvalidRange();
++  const bool saved_show_full_url = raw_state ? raw_state->show_full_url : false;
+   bool should_focus_popup = false;
+   // `user_input_in_progress` is true only if there's non-empty input in
+   // progress.
+   bool non_empty_user_input_in_progress =
+-      state ? state->model_state.user_input_in_progress : false;
++      model_state ? model_state->user_input_in_progress : false;
+ 
+   const bool is_first_tab_changed = !has_completed_first_tab_changed_;
+   has_completed_first_tab_changed_ = true;
+@@ -376,27 +387,25 @@
+ 
+   // Restore the selection saved when the tab's omnibox was blurred, like
+   // `OmniboxViewViews::OnTabChanged()`.
+-  saved_selection_for_focus_change_ =
+-      state ? state->saved_selection_for_focus_change
+-            : gfx::Range::InvalidRange();
++  saved_selection_for_focus_change_ = saved_selection_for_focus_change;
+   saved_show_full_url_for_focus_change_ =
+-      saved_selection_for_focus_change_.IsValid() && state->show_full_url;
++      saved_selection_for_focus_change_.IsValid() && saved_show_full_url;
+   // `OmniboxViewViews::OnTabChanged()` also applies the tab's selection to the
+   // view. If the WebUI can't be sent it yet (e.g. in a new window whose WebUI
+   // is still loading), hold onto it so the first sync once the WebUI is ready
+   // applies it rather than selecting all.
+-  if (state && !IsPopupHandlerReady() &&
++  if (model_state && !IsPopupHandlerReady() &&
+       !saved_selection_for_focus_change_.IsValid()) {
+-    saved_selection_for_focus_change_ = state->selection;
+-    saved_show_full_url_for_focus_change_ = state->show_full_url;
++    saved_selection_for_focus_change_ = saved_selection;
++    saved_show_full_url_for_focus_change_ = saved_show_full_url;
+   }
+ 
+-  if (state) {
++  if (model_state) {
+     // Restore the saved state for the tab, and only focus the popup if the
+     // omnibox was logically focused when the user switched tabs.
+-    controller()->edit_model()->RestoreState(&state->model_state);
++    controller()->edit_model()->RestoreState(model_state);
+     should_focus_popup =
+-        can_show_popup && state->model_state.focus_state != OMNIBOX_FOCUS_NONE;
++        can_show_popup && model_state->focus_state != OMNIBOX_FOCUS_NONE;
+   } else {
+     // No saved state. Revert the edit model and check if the tab should focus
+     // the location bar by default (e.g., New Tab Page).
+@@ -488,26 +497,27 @@
+   // Push the restored state to the WebUI handler so it can render the
+   // correct text and selection range for the newly selected tab.
+   if (auto* popup_handler = GetPopupHandler()) {
+-    std::u16string user_text = state ? state->model_state.user_text : u"";
+     std::u16string permanent_display_text =
+         controller()->edit_model()->GetPermanentDisplayText();
+-    std::u16string text =
+-        non_empty_user_input_in_progress ? user_text : permanent_display_text;
++    const std::u16string& text = non_empty_user_input_in_progress
++                                     ? model_state->user_text
++                                     : permanent_display_text;
+     // Only show the unelided URL while focused.
+-    bool show_full_url = state && should_focus_popup && state->show_full_url;
++    bool show_full_url =
++        model_state && should_focus_popup && saved_show_full_url;
+     const std::u16string full_url =
+         controller()->client()->GetFormattedFullURL();
+     gfx::Range selection =
+-        state ? state->selection : gfx::Range(0, text.length());
++        model_state ? saved_selection : gfx::Range(0, text.length());
+     searchbox::mojom::InputKeywordModelPtr keyword_model;
+-    if (state) {
++    if (model_state) {
+       keyword_model = CreateInputKeywordModel(
+-          state->model_state.keyword_state, state->model_state.keyword,
+-          state->model_state.keyword_placeholder,
++          model_state->keyword_state, model_state->keyword,
++          model_state->keyword_placeholder,
+           controller()->client()->GetTemplateURLService());
+     }
+-    const bool is_tab_switch =
+-        !is_first_tab_changed && (state != nullptr || !should_focus_popup);
++    const bool is_tab_switch = !is_first_tab_changed &&
++                               (model_state != nullptr || !should_focus_popup);
+     popup_handler->SetInputState(
+         base::UTF16ToUTF8(text), selection, non_empty_user_input_in_progress,
+         base::UTF16ToUTF8(full_url), should_focus_popup,
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+index 008ca39..846c6257 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+@@ -164,14 +164,17 @@
+ }  // namespace
+ 
+ // OmniboxState ---------------------------------------------------------------
+-OmniboxState::OmniboxState(const OmniboxEditModel::State& model_state,
+-                           const gfx::Range& selection,
+-                           const gfx::Range& saved_selection_for_focus_change,
+-                           const bool show_full_url)
+-    : model_state(model_state),
++OmniboxState::OmniboxState(
++    scoped_refptr<const OmniboxEditModel::State> model_state,
++    const gfx::Range& selection,
++    const gfx::Range& saved_selection_for_focus_change,
++    const bool show_full_url)
++    : model_state(std::move(model_state)),
+       selection(selection),
+       saved_selection_for_focus_change(saved_selection_for_focus_change),
+-      show_full_url(show_full_url) {}
++      show_full_url(show_full_url) {
++  CHECK(this->model_state);
++}
+ 
+ OmniboxState::~OmniboxState() = default;
+ 
+@@ -285,11 +288,11 @@
+ 
+   // NOTE: GetStateForTabSwitch() may affect GetSelectedRange(), so order is
+   // important.
+-  const OmniboxEditModel::State state =
++  scoped_refptr<const OmniboxEditModel::State> state =
+       controller()->edit_model()->GetStateForTabSwitch();
+   tab->SetUserData(
+       OmniboxTabHelper::kOmniboxStateKey,
+-      std::make_unique<OmniboxState>(state, GetSelectedRange(),
++      std::make_unique<OmniboxState>(std::move(state), GetSelectedRange(),
+                                      saved_selection_for_focus_change_));
+   UpdateAccessibleTextSelection();
+ }
+@@ -302,24 +305,31 @@
+   if (!IsFullWebUIOmnibox()) {
+     const OmniboxState* state = static_cast<OmniboxState*>(
+         web_contents->GetUserData(OmniboxTabHelper::kOmniboxStateKey));
+-    controller()->edit_model()->RestoreState(state ? &state->model_state
++    // Snapshot fields needed after `RestoreState()`, as observer notifications
++    // during `RestoreState()` may re-entrantly replace or destroy `state`.
++    const bool has_state = state != nullptr;
++    const bool should_select_all = has_state &&
++                                   state->model_state->user_input_in_progress &&
++                                   state->model_state->user_text.empty() &&
++                                   state->model_state->keyword.empty();
++    const gfx::Range selection = has_state ? state->selection : gfx::Range();
++    const gfx::Range saved_selection_for_focus_change =
++        has_state ? state->saved_selection_for_focus_change : gfx::Range();
++    controller()->edit_model()->RestoreState(state ? state->model_state
+                                                    : nullptr);
+-    if (state) {
++    if (has_state) {
+       // This assumes that the omnibox has already been focused or blurred as
+       // appropriate; otherwise, a subsequent OnFocus() or OnBlur() call could
+       // goof up the selection.  See comments on OnActiveTabChanged() call in
+       // Browser::ActiveTabChanged().
+-      if (state->model_state.user_input_in_progress &&
+-          state->model_state.user_text.empty() &&
+-          state->model_state.keyword.empty()) {
++      if (should_select_all) {
+         // See comment in OmniboxEditModel::GetStateForTabSwitch() for details
+         // on this.
+         SelectAll(true);
+         saved_selection_for_focus_change_ = gfx::Range();
+       } else {
+-        SetSelectedRange(state->selection);
+-        saved_selection_for_focus_change_ =
+-            state->saved_selection_for_focus_change;
++        SetSelectedRange(selection);
++        saved_selection_for_focus_change_ = saved_selection_for_focus_change;
+       }
+     }
+   }
+@@ -344,7 +354,7 @@
+                       ? std::min(cursor_position, text.length())
+                       : text.length();
+   const bool text_unchanged =
+-      existing_state && existing_state->model_state.user_text == text;
++      existing_state && existing_state->model_state->user_text == text;
+   // Preserve existing selection if text is unchanged and
+   // no custom cursor position was explicitly provided. Otherwise, set the
+   // cursor to the specified position.
+@@ -357,7 +367,7 @@
+   // Otherwise, start with a clean `AutocompleteInput` so it does not retain
+   // stale parsed URL components or types that mismatch the new draft text.
+   AutocompleteInput autocomplete_input =
+-      text_unchanged ? existing_state->model_state.autocomplete_input
++      text_unchanged ? existing_state->model_state->autocomplete_input
+                      : AutocompleteInput();
+   if (!text_unchanged) {
+     autocomplete_input.UpdateText(text, cursor, /*parts=*/url::Parsed());
+@@ -365,30 +375,31 @@
+ 
+   // Restore any existing state from the tab, setting defaults if none exists.
+   std::u16string keyword =
+-      existing_state ? existing_state->model_state.keyword : std::u16string();
++      existing_state ? existing_state->model_state->keyword : std::u16string();
+   std::u16string keyword_placeholder =
+-      existing_state ? existing_state->model_state.keyword_placeholder
++      existing_state ? existing_state->model_state->keyword_placeholder
+                      : std::u16string();
+   KeywordState keyword_state = existing_state
+-                                   ? existing_state->model_state.keyword_state
++                                   ? existing_state->model_state->keyword_state
+                                    : KeywordState::kNone;
+   metrics::OmniboxEventProto::KeywordModeEntryMethod keyword_mode_entry_method =
+       existing_state
+-          ? existing_state->model_state.keyword_mode_entry_method
++          ? existing_state->model_state->keyword_mode_entry_method
+           : metrics::OmniboxEventProto_KeywordModeEntryMethod_INVALID;
+   OmniboxFocusState focus_state = existing_state
+-                                      ? existing_state->model_state.focus_state
++                                      ? existing_state->model_state->focus_state
+                                       : OmniboxFocusState::OMNIBOX_FOCUS_NONE;
+ 
+-  OmniboxEditModel::State model_state(
++  auto model_state = base::MakeRefCounted<OmniboxEditModel::State>(
+       /*user_input_in_progress=*/true,
+-      /*user_text=*/text, keyword, keyword_placeholder, keyword_state,
+-      keyword_mode_entry_method, focus_state, autocomplete_input);
++      /*user_text=*/text, std::move(keyword), std::move(keyword_placeholder),
++      keyword_state, keyword_mode_entry_method, focus_state,
++      std::move(autocomplete_input));
+ 
+   web_contents->SetUserData(
+       OmniboxTabHelper::kOmniboxStateKey,
+       std::make_unique<OmniboxState>(
+-          model_state, selection,
++          std::move(model_state), selection,
+           existing_state ? existing_state->saved_selection_for_focus_change
+                          : gfx::Range::InvalidRange(),
+           existing_state ? existing_state->show_full_url : false));
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_view_views.h b/chrome/browser/ui/views/omnibox/omnibox_view_views.h
+index dd7350b..954d1e6 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.h
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.h
+@@ -14,6 +14,7 @@
+ 
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/scoped_observation.h"
+ #include "base/supports_user_data.h"
+ #include "base/time/time.h"
+@@ -60,14 +61,14 @@
+ 
+ // Stores omnibox state for each tab.
+ struct OmniboxState : public base::SupportsUserData::Data {
+-  OmniboxState(const OmniboxEditModel::State& model_state,
++  OmniboxState(scoped_refptr<const OmniboxEditModel::State> model_state,
+                const gfx::Range& selection,
+                const gfx::Range& saved_selection_for_focus_change,
+                const bool show_full_url = false);
+ 
+   ~OmniboxState() override;
+ 
+-  const OmniboxEditModel::State model_state;
++  const scoped_refptr<const OmniboxEditModel::State> model_state;
+ 
+   // We store both the actual selection and any saved selection (for when the
+   // omnibox is not focused).  This allows us to properly handle cases like
+diff --git a/chrome/browser/ui/views/omnibox/webui_readonly_omnibox.cc b/chrome/browser/ui/views/omnibox/webui_readonly_omnibox.cc
+index 7ef31adf..3c7b03ae 100644
+--- a/chrome/browser/ui/views/omnibox/webui_readonly_omnibox.cc
++++ b/chrome/browser/ui/views/omnibox/webui_readonly_omnibox.cc
+@@ -83,7 +83,7 @@
+ WebUIReadOnlyOmnibox::~WebUIReadOnlyOmnibox() = default;
+ 
+ void WebUIReadOnlyOmnibox::SaveStateToTab(content::WebContents* tab) {
+-  const OmniboxEditModel::State state =
++  scoped_refptr<const OmniboxEditModel::State> state =
+       controller()->edit_model()->GetStateForTabSwitch();
+   // We don't need the `saved_selection_for_focus_change` mechanism because
+   // <input> won't actually lose it on blur; though it turns out we have
+@@ -92,7 +92,7 @@
+   tab->SetUserData(
+       OmniboxTabHelper::kOmniboxStateKey,
+       std::make_unique<OmniboxState>(
+-          state, selection_,
++          std::move(state), selection_,
+           /*saved_selection_for_focus_change=*/gfx::Range::InvalidRange()));
+ }
+ 
+@@ -103,17 +103,23 @@
+ 
+   const OmniboxState* state = static_cast<OmniboxState*>(
+       web_contents->GetUserData(OmniboxTabHelper::kOmniboxStateKey));
+-  controller()->edit_model()->RestoreState(state ? &state->model_state
++  // Snapshot fields needed after `RestoreState()`, as observer notifications
++  // during `RestoreState()` may re-entrantly replace or destroy `state`.
++  const bool has_state = state != nullptr;
++  const bool should_select_all = has_state &&
++                                 state->model_state->user_input_in_progress &&
++                                 state->model_state->user_text.empty() &&
++                                 state->model_state->keyword.empty();
++  const gfx::Range selection = has_state ? state->selection : gfx::Range();
++  controller()->edit_model()->RestoreState(state ? state->model_state
+                                                  : nullptr);
+-  if (state) {
+-    if (state->model_state.user_input_in_progress &&
+-        state->model_state.user_text.empty() &&
+-        state->model_state.keyword.empty()) {
++  if (has_state) {
++    if (should_select_all) {
+       // See comment in OmniboxEditModel::GetStateForTabSwitch() for details on
+       // this.
+       SelectAll(true);
+     } else {
+-      selection_ = state->selection;
++      selection_ = selection;
+     }
+   }
+ 
+diff --git a/components/omnibox/browser/test_omnibox_client.h b/components/omnibox/browser/test_omnibox_client.h
+index 5637024..0e6bbddc 100644
+--- a/components/omnibox/browser/test_omnibox_client.h
++++ b/components/omnibox/browser/test_omnibox_client.h
+@@ -95,6 +95,7 @@
+   MOCK_METHOD(PrefService*, GetPrefs, (), (override));
+   MOCK_METHOD(const PrefService*, GetPrefs, (), (const, override));
+   MOCK_METHOD(bool, IsAimPopupEnabled, (), (const, override));
++  MOCK_METHOD(void, OnInputInProgress, (bool in_progress), (override));
+   MOCK_METHOD(void, OnPopupVisibilityChanged, (bool popup_is_open), (override));
+   MOCK_METHOD(void,
+               OpenUrl,
+diff --git a/content/browser/preloading/prerender/prerender_features.cc b/content/browser/preloading/prerender/prerender_features.cc
+index de21ba8..6597424 100644
+--- a/content/browser/preloading/prerender/prerender_features.cc
++++ b/content/browser/preloading/prerender/prerender_features.cc
+@@ -79,4 +79,7 @@
+ const base::FeatureParam<bool> kPrerender2CrossOriginIframesNesting{
+     &blink::features::kPrerender2CrossOriginIframes, "nesting", true};
+ 
++BASE_FEATURE(kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ }  // namespace features
+diff --git a/content/browser/preloading/prerender/prerender_features.h b/content/browser/preloading/prerender/prerender_features.h
+index 6535c9e..84ae77a5 100644
+--- a/content/browser/preloading/prerender/prerender_features.h
++++ b/content/browser/preloading/prerender/prerender_features.h
+@@ -79,6 +79,14 @@
+ CONTENT_EXPORT extern const base::FeatureParam<bool>
+     kPrerender2CrossOriginIframesNesting;
+ 
++// Kill switch for updating the FrameTree and visibility of proxy-only
++// RenderViewHosts (and clearing root pending-deletion RenderFrameHosts before
++// TakePrerenderedPage()) during prerender activation, along with the
++// corresponding checks in FrameTree::Shutdown(). See
++// https://crbug.com/596801153.
++CONTENT_EXPORT BASE_DECLARE_FEATURE(
++    kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation);
++
+ }  // namespace features
+ 
+ #endif  // CONTENT_BROWSER_PRELOADING_PRERENDER_PRERENDER_FEATURES_H_
 diff --git a/content/browser/preloading/prerender/prerender_host.cc b/content/browser/preloading/prerender/prerender_host.cc
-index bd7d59f8..564cdb75 100644
+index bd7d59f8..d195da9 100644
 --- a/content/browser/preloading/prerender/prerender_host.cc
 +++ b/content/browser/preloading/prerender/prerender_host.cc
-@@ -915,23 +915,31 @@
+@@ -915,23 +915,34 @@
    std::vector<FrameTreeNode*> subframe_nodes(std::next(node_range.begin()),
                                               node_range.end());
  
@@ -69,11 +691,14 @@ index bd7d59f8..564cdb75 100644
    //
    // TODO(crbug.com/40177949): Consider moving these RenderFrameHosts to
    // `target_frame_tree` instead, so that their unload handlers can complete.
-+  GetFrameTree()->root()->render_manager()->ClearRFHsPendingShutdown();
++  if (base::FeatureList::IsEnabled(
++          features::kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation)) {
++    GetFrameTree()->root()->render_manager()->ClearRFHsPendingShutdown();
++  }
    for (FrameTreeNode* subframe_node : subframe_nodes) {
      subframe_node->render_manager()->ClearRFHsPendingShutdown();
    }
-@@ -1002,28 +1010,49 @@
+@@ -1002,28 +1013,55 @@
    }
  
    // Iterate over the root RenderFrameHost's subframes and update the
@@ -103,9 +728,12 @@ index bd7d59f8..564cdb75 100644
 +  // Note that `page->render_view_hosts()` can also contain RenderViewHosts from
 +  // inner FrameTrees (e.g., fenced frames), whose FrameTree must not be
 +  // changed.
-+  for (const auto& rvh : page->render_view_hosts()) {
-+    if (rvh->frame_tree() == GetFrameTree()) {
-+      rvh->SetFrameTree(target_frame_tree);
++  if (base::FeatureList::IsEnabled(
++          features::kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation)) {
++    for (const auto& rvh : page->render_view_hosts()) {
++      if (rvh->frame_tree() == GetFrameTree()) {
++        rvh->SetFrameTree(target_frame_tree);
++      }
 +    }
 +  }
 +
@@ -131,26 +759,40 @@ index bd7d59f8..564cdb75 100644
 +  // Also update proxy-only RenderViewHosts that have no RenderFrameHost in the
 +  // moved subtree. SetFrameTreeVisibility() is a no-op for RenderViewHosts
 +  // already updated above.
-+  for (const auto& rvh : page->render_view_hosts()) {
-+    rvh->SetFrameTreeVisibility(visibility);
++  if (base::FeatureList::IsEnabled(
++          features::kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation)) {
++    for (const auto& rvh : page->render_view_hosts()) {
++      rvh->SetFrameTreeVisibility(visibility);
++    }
 +  }
  
    for (auto& observer : observers_) {
      observer.OnActivated();
 diff --git a/content/browser/renderer_host/frame_tree.cc b/content/browser/renderer_host/frame_tree.cc
-index edbb00f2..4fd9affb 100644
+index edbb00f2..429d2ea 100644
 --- a/content/browser/renderer_host/frame_tree.cc
 +++ b/content/browser/renderer_host/frame_tree.cc
-@@ -1182,6 +1182,12 @@
+@@ -25,6 +25,7 @@
+ #include "base/trace_event/optional_trace_event.h"
+ #include "base/trace_event/typed_macros.h"
+ #include "base/unguessable_token.h"
++#include "content/browser/preloading/prerender/prerender_features.h"
+ #include "content/browser/renderer_host/batched_proxy_ipc_sender.h"
+ #include "content/browser/renderer_host/navigation_controller_impl.h"
+ #include "content/browser/renderer_host/navigation_entry_impl.h"
+@@ -1182,6 +1183,15 @@
      CHECK(!root_.navigation_request(), base::NotFatalUntil::M152);
      CHECK(!root_manager->speculative_frame_host(), base::NotFatalUntil::M152);
      manager_delegate_->OnFrameTreeNodeDestroyed(&root_);
 +
-+    // Every surviving RenderViewHost must have been moved to the target
-+    // FrameTree before this FrameTree is destroyed; otherwise it would retain
-+    // a dangling pointer to `this`.
-+    CHECK(render_view_host_map_.empty());
-+    CHECK(!speculative_render_view_host_);
++    if (base::FeatureList::IsEnabled(
++            features::kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation)) {
++      // Every surviving RenderViewHost must have been moved to the target
++      // FrameTree before this FrameTree is destroyed; otherwise it would retain
++      // a dangling pointer to `this`.
++      CHECK(render_view_host_map_.empty());
++      CHECK(!speculative_render_view_host_);
++    }
      return;
    }
  
@@ -747,3 +1389,170 @@ index 3d3fde59..1e7b7b6 100644
    while (Item<Border)
    {
      UnpPtr=WrapUp(UnpPtr);
+diff --git a/third_party/skia/src/gpu/ganesh/ClipStack.cpp b/third_party/skia/src/gpu/ganesh/ClipStack.cpp
+index c49f545..0bd8786 100644
+--- a/third_party/skia/src/gpu/ganesh/ClipStack.cpp
++++ b/third_party/skia/src/gpu/ganesh/ClipStack.cpp
+@@ -1529,6 +1529,12 @@
+         bool hasSWMask = false;
+         if ((sdc->numSamples() <= 1 && !sdc->canUseDynamicMSAA() && maskRequiresAA) ||
+             stencilUnavailable) {
++            // The SW mask is only valid inside scissorBounds, so always scissor the draw to
++            // prevent ops whose GPU geometry rasterizes past op->bounds() from sampling outside
++            // the mask subset.
++            if (!out->hardClip().addScissor(scissorBounds, bounds)) {
++                return Effect::kClippedOut;
++            }
+             // Must use a texture mask to represent the combined clip elements since the stencil
+             // cannot be used, or cannot handle smooth clips.
+             std::tie(hasSWMask, clipFP) = GetSWMaskFP(
+@@ -1693,11 +1699,9 @@
+     auto m = SkMatrix::Translate(-maskBounds.fLeft, -maskBounds.fTop);
+     auto subset = SkRect::Make(bounds);
+     subset.offset(-maskBounds.fLeft, -maskBounds.fTop);
+-    // We scissor to bounds. The mask's texel centers are aligned to device space
+-    // pixel centers. Hence this domain of texture coordinates.
+-    auto domain = subset.makeInset(0.5, 0.5);
++    // Omit domain so GrTextureEffect enforces subset clamp/border on approx-fit masks.
+     auto fp = GrTextureEffect::MakeSubset(std::move(maskProxy), kPremul_SkAlphaType, m,
+-                                          samplerState, subset, domain, *context->priv().caps());
++                                          samplerState, subset, *context->priv().caps());
+     fp = GrFragmentProcessor::DeviceSpace(std::move(fp));
+ 
+     // Must combine the coverage sampled from the texture effect with the previous coverage
+diff --git a/third_party/skia/src/gpu/ganesh/GrStyle.cpp b/third_party/skia/src/gpu/ganesh/GrStyle.cpp
+index d1bdcf5..79a42f8 100644
+--- a/third_party/skia/src/gpu/ganesh/GrStyle.cpp
++++ b/third_party/skia/src/gpu/ganesh/GrStyle.cpp
+@@ -89,12 +89,9 @@
+         static_assert(SkStrokeRec::kStyleCount <= (1 << kStyleBits));
+         static_assert(SkPaint::kJoinCount <= (1 << kJoinBits));
+         static_assert(SkPaint::kCapCount <= (1 << kCapBits));
+-        // The cap type only matters for unclosed shapes. However, a path effect could unclose
+-        // the shape before it is stroked.
+-        SkPaint::Cap cap = SkPaint::kDefault_Cap;
+-        if (!(flags & kClosed_KeyFlag) || style.pathEffect()) {
+-            cap = style.strokeRec().getCap();
+-        }
++        // Closed contours still depend on the cap: zero-length ones draw square/round caps (and
++        // nothing for butt), and degenerate curves collapse differently per cap in SkStroke
++        SkPaint::Cap cap = style.strokeRec().getCap();
+         SkScalar miter = -1.f;
+         SkPaint::Join join = SkPaint::kDefault_Join;
+ 
+diff --git a/third_party/skia/src/gpu/ganesh/GrStyle.h b/third_party/skia/src/gpu/ganesh/GrStyle.h
+index 17c7397..8ae8e00 100644
+--- a/third_party/skia/src/gpu/ganesh/GrStyle.h
++++ b/third_party/skia/src/gpu/ganesh/GrStyle.h
+@@ -63,8 +63,6 @@
+      * style settings that don't affect particular classes of geometry.
+      */
+     enum KeyFlags {
+-        // The shape being styled has no open contours.
+-        kClosed_KeyFlag = 0x1,
+         // The shape being styled doesn't have any joins and so isn't affected by join type.
+         kNoJoins_KeyFlag = 0x2
+     };
+diff --git a/third_party/skia/src/gpu/ganesh/effects/GrTextureEffect.cpp b/third_party/skia/src/gpu/ganesh/effects/GrTextureEffect.cpp
+index a9e71bf..21fe579 100644
+--- a/third_party/skia/src/gpu/ganesh/effects/GrTextureEffect.cpp
++++ b/third_party/skia/src/gpu/ganesh/effects/GrTextureEffect.cpp
+@@ -68,15 +68,25 @@
+     struct Span {
+         float fA = 0.f, fB = 0.f;
+ 
+-        Span makeInset(float o) const {
+-            Span r = {fA + o, fB - o};
+-            if (r.fA > r.fB) {
+-                r.fA = r.fB = (r.fA + r.fB) / 2;
+-            }
+-            return r;
++        // Inset by o + kInsetEpsilon, rounding in by 1 ULP if necessary to prevent large
++        // coordinates from absorbing kInsetEpsilon. Allows the resulting endpoints to be
++        // inverted.
++        Span makeInsetWithEpsilon(float o) const {
++            return {std::max(fA + (o + kInsetEpsilon),
++                             std::nextafter(fA + o, SK_FloatInfinity)),
++                    std::min(fB - (o + kInsetEpsilon),
++                             std::nextafter(fB - o, SK_FloatNegativeInfinity))};
+         }
+ 
+-        bool contains(Span r) const { return fA <= r.fA && fB >= r.fB; }
++        // Whether this Span contains r. If this Span or r is inverted, returns false.
++        bool contains(Span r) const { return fA <= r.fA && fB >= r.fB && r.fA <= r.fB; }
++
++        // If endpoints are inverted, collapse them to their midpoint.
++        void collapseIfInverted() {
++            if (fA > fB) {
++                fA = fB = (fA + fB) / 2;
++            }
++        }
+     };
+     struct Result1D {
+         ShaderMode fShaderMode = ShaderMode::kNone;
+@@ -145,19 +155,16 @@
+         }
+ 
+         r.fShaderSubset = subset;
+-        bool domainIsSafe = false;
+         if (filter == Filter::kNearest) {
+             Span isubset{std::floor(subset.fA), std::ceil(subset.fB)};
+             // This inset prevents sampling neighboring texels that could occur when
+             // texture coords fall exactly at texel boundaries (depending on precision
+             // and GPU-specific snapping at the boundary).
+-            r.fShaderClamp = isubset.makeInset(0.5f + kInsetEpsilon);
++            r.fShaderClamp = isubset.makeInsetWithEpsilon(0.5f);
+         } else {
+-            r.fShaderClamp = subset.makeInset(linearFilterInset + kInsetEpsilon);
++            r.fShaderClamp = subset.makeInsetWithEpsilon(linearFilterInset);
+         }
+-        if (r.fShaderClamp.contains(domain)) {
+-            domainIsSafe = true;
+-        }
++        const bool domainIsSafe = r.fShaderClamp.contains(domain);
+         if (!alwaysUseShaderTileMode && domainIsSafe) {
+             // The domain of coords that will be used won't access texels outside of the subset.
+             // So the wrap mode effectively doesn't matter. We use kClamp since it is always
+@@ -167,6 +174,13 @@
+             r.fShaderSubset = r.fShaderClamp = {0, 0};
+             return r;
+         }
++
++        // The span can become inverted (lower endpoint > higher endpoint) for narrow subsets
++        // (e.g., 1px isubset under kNearest or < 2 * (linearFilterInset + kInsetEpsilon) px subset
++        // under kLinear). If so, collapse it to its midpoint to prevent undefined shader clamp()
++        // behavior.
++        r.fShaderClamp.collapseIfInverted();
++
+         r.fShaderMode = GetShaderMode(wrap, filter, mm);
+         r.fHWWrap = Wrap::kClamp;
+         return r;
+diff --git a/third_party/skia/src/gpu/ganesh/geometry/GrStyledShape.cpp b/third_party/skia/src/gpu/ganesh/geometry/GrStyledShape.cpp
+index ca05238..363664b 100644
+--- a/third_party/skia/src/gpu/ganesh/geometry/GrStyledShape.cpp
++++ b/third_party/skia/src/gpu/ganesh/geometry/GrStyledShape.cpp
+@@ -277,9 +277,6 @@
+             }
+         }
+         uint32_t styleKeyFlags = 0;
+-        if (parent.knownToBeClosed()) {
+-            styleKeyFlags |= GrStyle::kClosed_KeyFlag;
+-        }
+         if (parent.asLine(nullptr, nullptr)) {
+             styleKeyFlags |= GrStyle::kNoJoins_KeyFlag;
+         }
+diff --git a/third_party/skia/src/gpu/ganesh/geometry/GrStyledShape.h b/third_party/skia/src/gpu/ganesh/geometry/GrStyledShape.h
+index 626f823..f32ecd8 100644
+--- a/third_party/skia/src/gpu/ganesh/geometry/GrStyledShape.h
++++ b/third_party/skia/src/gpu/ganesh/geometry/GrStyledShape.h
+@@ -237,8 +237,8 @@
+     }
+ 
+     /**
+-     * Is it known that the unstyled geometry has no unclosed contours. This means that it will
+-     * not have any caps if stroked (modulo the effect of any path effect).
++     * Is it known that the unstyled geometry has no unclosed contours. Stroking may still add
++     * caps, e.g. to zero-length closed contours.
+      */
+     bool knownToBeClosed() const {
+         // This refers to the base shape and does not depend on invertedness.
