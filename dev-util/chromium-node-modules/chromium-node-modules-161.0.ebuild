@@ -254,6 +254,42 @@ JS_SOURCES=(
 	"weakmap-polyfill polygonplanet/weakmap-polyfill 2f2258b58ca3c73a884cf3b5c9101ad5a66f936d"
 	"es6-promise stefanpenner/es6-promise 1e68dce6f674e5613f4a1797aedd55dc70ac1dcb"
 	"core-js zloirock/core-js 633931af9d6bf6d6d6ad1a191839a66ee998b8c8"
+	# WebUI's d3 (dist/d3.min.js; 161 and later) and its dependencies, as d3 7.8.4's
+	# yarn.lock pins them (without d3-dsv's command-line tools' ones)
+	"d3 d3/d3 v7.8.4"
+	"d3-array d3/d3-array v3.2.3"
+	"d3-axis d3/d3-axis v3.0.0"
+	"d3-brush d3/d3-brush v3.0.0"
+	"d3-chord d3/d3-chord v3.0.1"
+	"d3-color d3/d3-color v3.1.0"
+	"d3-contour d3/d3-contour v4.0.2"
+	"d3-delaunay d3/d3-delaunay v6.0.4"
+	"d3-dispatch d3/d3-dispatch v3.0.1"
+	"d3-drag d3/d3-drag v3.0.0"
+	"d3-dsv d3/d3-dsv v3.0.1"
+	"d3-ease d3/d3-ease v3.0.1"
+	"d3-fetch d3/d3-fetch v3.0.1"
+	"d3-force d3/d3-force v3.0.0"
+	"d3-format d3/d3-format v3.1.0"
+	"d3-geo d3/d3-geo v3.1.0"
+	"d3-hierarchy d3/d3-hierarchy v3.1.2"
+	"d3-interpolate d3/d3-interpolate v3.0.1"
+	"d3-path d3/d3-path v3.1.0"
+	"d3-polygon d3/d3-polygon v3.0.1"
+	"d3-quadtree d3/d3-quadtree v3.0.1"
+	"d3-random d3/d3-random v3.0.1"
+	"d3-scale d3/d3-scale v4.0.2"
+	"d3-scale-chromatic d3/d3-scale-chromatic v3.0.0"
+	"d3-selection d3/d3-selection v3.0.0"
+	"d3-shape d3/d3-shape v3.2.0"
+	"d3-time d3/d3-time v3.1.0"
+	"d3-time-format d3/d3-time-format v4.1.0"
+	"d3-timer d3/d3-timer v3.0.1"
+	"d3-transition d3/d3-transition v3.0.1"
+	"d3-zoom d3/d3-zoom v3.0.0"
+	"delaunator mapbox/delaunator v5.0.0"
+	"internmap mbostock/internmap v2.0.3"
+	"robust-predicates mourner/robust-predicates v3.0.1"
 )
 
 PYTHON_COMPAT=( python3_{12..15} )
@@ -514,6 +550,9 @@ BDEPEND="
 # checks their package.json's version, or if it has none, README.chromium's).
 REPLACED_PACKAGES=(
 	"third_party/node/node_modules/terser 5.37.0"
+	# third_party/node/node_modules/d3 has no package.json: its version is
+	# third_party/d3/README.chromium's
+	"third_party/d3 7.8.4"
 	"third_party/node/node_modules/postcss-selector-parser 6.1.2"
 	"third_party/chromium-bidi/node_modules/@rollup/plugin-node-resolve 16.0.3"
 	"third_party/chromium-bidi/node_modules/rollup-plugin-cleanup 3.2.1"
@@ -617,8 +656,10 @@ _dir() {
 # packages to source paths (or an absolute path; "external" leaves the import
 # as it is), into ${WORKDIR}/image/tree/<output> (or <output>, if absolute).
 # Arguments starting with "--" are passed to esbuild. Formats: esm, cjs,
-# and cjs-default (module.exports is the entry's default export, as with
-# rollup's "exports: default").
+# cjs-default (module.exports is the entry's default export, as with
+# rollup's "exports: default"), and iife:<global> (for browsers: the entry's
+# exports are merged into globalThis.<global>, as with rollup's UMD output and
+# "extend: true", also when loaded as an ES module).
 _bundle() {
 	local format=${1} output=${2} entry=${3}
 	shift 3
@@ -634,6 +675,17 @@ _bundle() {
 			args+=( --format=esm --banner:js="import { createRequire as __createRequire } from 'module'; const require = __createRequire(import.meta.url);" )
 			;;
 		cjs) args+=( --format=cjs ) ;;
+		iife:*)
+			local global=${format#iife:} shim="${T}/${output//\//_}.shim.mjs"
+			cat > "${shim}" <<-EOF || die
+				import * as exports from '${entry}';
+				globalThis.${global} = Object.assign(globalThis.${global} || {}, exports);
+			EOF
+			entry=${shim}
+			args=( "${args[@]/--platform=node/--platform=browser}" )
+			args=( "${args[@]/--target=node18/--target=esnext}" )
+			args+=( --format=iife )
+			;;
 		cjs-default)
 			local shim="${T}/${output//\//_}.shim.cjs"
 			echo "module.exports = require('${entry}').default;" > "${shim}" || die
@@ -1658,6 +1710,22 @@ src_compile() {
 	# DevTools' legacy-javascript 13.8.0 (see SRC_URI)
 	_legacy_javascript "${LEGACY_JAVASCRIPT_COMMIT}" "${image}/${fe}/legacy-javascript/lib/legacy-javascript.js"
 
+	# WebUI's d3 (upstream: d3's rollup.config.js, bundle.js as a UMD bundle extending the
+	# global d3, minified with terser), from its sources and its dependencies'.
+	# robust-predicates' esm/ modules are the output of its compile.js (macro expansion).
+	pushd "$(_dir robust-predicates)" >/dev/null || die
+	mkdir esm || die
+	edo node compile.js
+	popd >/dev/null || die
+	local d3_deps=( delaunator=delaunator internmap=internmap robust-predicates=robust-predicates ) d3_mod
+	for d3_mod in array axis brush chord color contour delaunay dispatch drag dsv ease fetch force \
+		format geo hierarchy interpolate path polygon quadtree random scale scale-chromatic \
+		selection shape time time-format timer transition zoom; do
+		d3_deps+=( d3-${d3_mod}=d3-${d3_mod} )
+	done
+	_bundle iife:d3 ${webui}/d3/dist/d3.min.js d3:bundle.js "${d3_deps[@]}" --minify \
+		--banner:js="// https://d3js.org v7.8.4 Copyright 2010-2023 Mike Bostock"
+
 	local pkg
 	for pkg in "${REPLACED_PACKAGES[@]}"; do
 		echo "${pkg}" >> "${WORKDIR}/image/VERSIONS" || die
@@ -1695,6 +1763,17 @@ src_test() {
 		"${T}/node-resolve.mjs" "${i}/${bidi}/rollup-plugin-cleanup/dist/rollup-plugin-cleanup.js" \
 		"${i}/${bidi}/rollup-plugin-license/dist/index.js" \
 		"${i}/${dt}/js-yaml/dist/js-yaml.mjs" "${T}/uuid.mjs"
+	# d3, as WebUI loads it (an ES module setting globalThis.d3)
+	cp "${i}/${webui}/d3/dist/d3.min.js" "${T}/d3.mjs" || die
+	edo node -e '
+		const assert = require("assert");
+		import(process.argv[1]).then(() => {
+			assert.equal(d3.version, "7.8.4");
+			assert.equal(d3.scaleLinear().domain([0, 10]).range([0, 100])(5), 50);
+			assert.deepEqual(d3.extent([3, 1, 2]), [1, 3]);
+			assert.equal(d3.Delaunay.from([[0, 0], [1, 0], [0, 1]]).triangles.length, 3);
+		}).catch((e) => { console.error(e); process.exit(1); });
+	' "${T}/d3.mjs"
 }
 
 src_install() {
