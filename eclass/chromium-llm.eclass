@@ -121,6 +121,15 @@
 # chromium_crubit_rustfmt, and no rust_crubit_clang_format GN argument (the patch's; upstream
 # formats Crubit's output only with its own toolchain). Unset: the ebuild's Crubit patch.
 
+# @ECLASS_VARIABLE: CHROMIUM_RUST_API_FROM_CPP
+# @PRE_INHERIT
+# @DEFAULT_UNSET
+# @DESCRIPTION:
+# Set (161 and later) when the build uses Crubit's rust_api_from_cpp (rs_bindings_from_cc,
+# Rust bindings for C++ code; 161's CBOR reader and writer need it): the dev-util/crubit
+# dependency then needs USE=rust-api-from-cpp. Unset: only cc_bindings_from_rs (copium's
+# patches turn rust_api_from_cpp off).
+
 # @ECLASS_VARIABLE: CHROMIUM_PDFIUM_SRC_SUBDIR
 # @DEFAULT_UNSET
 # @DESCRIPTION:
@@ -570,14 +579,14 @@ DEPEND="${COMMON_DEPEND}
 # until its Crubit is installed too. pkg_setup builds with the newest Rust whose Crubit is
 # installed.
 _chromium_crubit_dep() {
-	local slot r list
+	local slot r list usedep=${CHROMIUM_RUST_API_FROM_CPP:+[rust-api-from-cpp]}
 	for slot in "${LLVM_COMPAT[@]}"; do
 		list=()
 		for r in "${_RUST_SLOTS[@]}"; do
 			# Releases only: no live or beta Rust.
 			[[ ${r} == *9999* || ${r} == *beta* ]] && continue
 			[[ ${_RUST_LLVM_MAP[${r}]} == "${slot}" ]] &&
-				list+=( "~dev-util/crubit-${r}_p${CRUBIT_DATE}" )
+				list+=( "~dev-util/crubit-${r}_p${CRUBIT_DATE}${usedep}" )
 		done
 		[[ ${#list[@]} -gt 0 ]] || die "No Rust for LLVM ${slot} within RUST_MIN_VER/RUST_MAX_VER"
 		echo "llvm_slot_${slot}? ( || ( ${list[*]} ) )"
@@ -816,18 +825,19 @@ chromium-llm_pkg_setup() {
 			# The newest Rust of the LLVM slot whose Crubit is installed (see
 			# _chromium_crubit_dep), unless the user picked one with ERUST_SLOT_OVERRIDE.
 			local ERUST_SLOT_OVERRIDE=${ERUST_SLOT_OVERRIDE} ERUST_TYPE_OVERRIDE=${ERUST_TYPE_OVERRIDE}
+			local crubit_usedep=${CHROMIUM_RUST_API_FROM_CPP:+[rust-api-from-cpp]}
 			if [[ -z ${ERUST_SLOT_OVERRIDE} ]]; then
 				local r
 				for r in "${_RUST_SLOTS[@]}"; do
 					[[ ${r} == *9999* || ${r} == *beta* ]] && continue
 					[[ ${_RUST_LLVM_MAP[${r}]} == "${LLVM_SLOT}" ]] || continue
-					if has_version -b "~dev-util/crubit-${r}_p${CRUBIT_DATE}"; then
+					if has_version -b "~dev-util/crubit-${r}_p${CRUBIT_DATE}${crubit_usedep}"; then
 						ERUST_SLOT_OVERRIDE=${r} ERUST_TYPE_OVERRIDE=source
 						break
 					fi
 				done
 				[[ -n ${ERUST_SLOT_OVERRIDE} ]] ||
-					die "No dev-util/crubit-<Rust>_p${CRUBIT_DATE} is installed for a Rust of LLVM ${LLVM_SLOT}"
+					die "No dev-util/crubit-<Rust>_p${CRUBIT_DATE}${crubit_usedep} is installed for a Rust of LLVM ${LLVM_SLOT}"
 			fi
 			rust_pkg_setup
 
@@ -842,8 +852,8 @@ chromium-llm_pkg_setup() {
 				die "Crubit requires dev-lang/rust (not rust-bin)"
 			fi
 			CRUBIT_PV="${RUST_SLOT}_p${CRUBIT_DATE}"
-			if ! has_version -b "~dev-util/crubit-${CRUBIT_PV}"; then
-				eerror "dev-util/crubit-${CRUBIT_PV} is required to build with Rust ${RUST_SLOT}."
+			if ! has_version -b "~dev-util/crubit-${CRUBIT_PV}${crubit_usedep}"; then
+				eerror "dev-util/crubit-${CRUBIT_PV}${crubit_usedep} is required to build with Rust ${RUST_SLOT}."
 				eerror "Install it, or select a Rust slot that has it with ERUST_SLOT_OVERRIDE."
 				die "dev-util/crubit-${CRUBIT_PV} is not installed"
 			fi
@@ -852,6 +862,15 @@ chromium-llm_pkg_setup() {
 				die "${crubit_bin} is missing; reinstall dev-util/crubit:${CRUBIT_PV}"
 			"${crubit_bin}" --help >/dev/null ||
 				die "cc_bindings_from_rs does not run; rebuild dev-util/crubit:${CRUBIT_PV} (dev-lang/rust:${RUST_SLOT} was probably rebuilt; emerge @preserved-rebuild does it when preserve-libs is on)"
+			if [[ -n ${CHROMIUM_RUST_API_FROM_CPP} ]]; then
+				crubit_bin="${BROOT}/usr/lib/crubit/${CRUBIT_PV}/bin/rs_bindings_from_cc"
+				[[ -x ${crubit_bin} ]] ||
+					die "${crubit_bin} is missing; reinstall dev-util/crubit:${CRUBIT_PV} with USE=rust-api-from-cpp"
+				"${crubit_bin}" --help >/dev/null ||
+					die "rs_bindings_from_cc does not run; rebuild dev-util/crubit:${CRUBIT_PV}"
+				[[ -f ${BROOT}/usr/lib/crubit/${CRUBIT_PV}/clang-resource-dir/include/stddef.h ]] ||
+					die "rs_bindings_from_cc's Clang builtin headers (${BROOT}/usr/lib/crubit/${CRUBIT_PV}/clang-resource-dir) are missing; reinstall dev-util/crubit:${CRUBIT_PV}"
+			fi
 
 			if tc-ld-is-mold; then
 				ewarn "Mold is currently not supported, it will not be used"
@@ -1469,6 +1488,13 @@ print(d["@polymer/polymer"], d["@webcomponents/shadycss"])' "${S}/third_party/po
 	ln -s "${devtools_ts}" "${S}/third_party/devtools-frontend/src/node_modules/typescript/lib/typescript.js" ||
 		die "Failed to symlink ${devtools_ts}"
 
+	# 161's DevTools has a prebuilt Lighthouse bundle for its stand-alone MCP server
+	# (front_end/third_party/lighthouse/lighthouse-devtools-mcp-bundle.js), which only for_agents/
+	# uses, a group outside the Chromium build (if (!build_with_chromium)): delete it, so that
+	# nothing can use it unnoticed (prebuilt JavaScript is a blob).
+	rm -f third_party/devtools-frontend/src/front_end/third_party/lighthouse/lighthouse-devtools-mcp-bundle.js ||
+		die
+
 	# Other generated files of npm packages (terser's library bundle, chromium-bidi's rollup
 	# plugins, ...): dev-util/chromium-node-modules builds them from their sources, as
 	# self-contained bundles, at the paths of the files they replace. The packages they include
@@ -1602,6 +1628,9 @@ chromium_regenerated_outputs() {
 	# ICU4X's baked data, Linux's (icu4x_datagen)
 	[[ -n ${ICU4X_DATAGEN_CLDR_VER} ]] &&
 		echo third_party/rust/icu4x_data/{sources.gni,src/lib.rs,src/data/common/}
+	# and, since 161, the Temporal IANA normalizer's data (icu4x_datagen's temporal.rs)
+	[[ -f tools/crates/icu4x_datagen/src/temporal.rs ]] &&
+		echo third_party/rust/icu4x_data/temporal/
 	# Dawn's (Tint's) generated BUILD.gn files; src/tint/BUILD.gn is written by hand
 	echo 'third_party/dawn/src/tint/*/**/BUILD.gn'
 	# abseil's BUILD.gn files (convert_bazel_to_gn.py; of the root BUILD.gn, only two lists)
@@ -1672,7 +1701,7 @@ chromium_regenerated_outputs() {
 		third_party/re2/src/re2/{unicode_groups,unicode_casefold,perl_groups}.cc
 	# Bison's and Ragel's output
 	echo third_party/blink/renderer/core/xml/xpath_grammar_generated.{cc,h} \
-		third_party/emoji-segmenter/src/emoji_presentation_scanner.c
+		third_party/emoji-segmenter/$(_chromium_emoji_segmenter_dir)/emoji_presentation_scanner.c
 	use !system-harfbuzz &&
 		echo third_party/harfbuzz/src/src/hb-{buffer-deserialize-json,buffer-deserialize-text-glyphs}.hh \
 			third_party/harfbuzz/src/src/hb-{buffer-deserialize-text-unicode,number-parser}.hh \
@@ -1690,7 +1719,7 @@ chromium_regenerated_outputs() {
 			third_party/harfbuzz/src/src/hb-{ucd-table,unicode-emoji-table}.hh \
 			third_party/harfbuzz/src/src/hb-ot-shaper-{indic-table,vowel-constraints}.cc
 	fi
-	use !prebuilt-chromedriver-atoms && echo third_party/selenium-atoms/atoms.{h,cc}
+	use !prebuilt-chromedriver-atoms && echo "$(_chromium_selenium_atoms_dir)"/atoms.{h,cc}
 	# nasm's tables (its PERLREQ_CLEANABLE), configure output and zlib's tables; config/config.h is
 	# Chromium's own, config/config-mac.h only edited
 	local n=third_party/nasm
@@ -1768,8 +1797,8 @@ chromium_regenerated_outputs() {
 	# --- chromium_compile ---
 	# protobuf's Python modules (its C++ code is protoc's bootstrap)
 	echo third_party/protobuf/python/google/protobuf/{descriptor_pb2.py,compiler/plugin_pb2.py,internal/python_edition_defaults.py}
-	# net's effective_tld_names.gperf
-	echo net/base/registry_controlled_domains/effective_tld_names.gperf
+	# net's effective_tld_names.gperf (161 makes it in the build instead)
+	_chromium_tld_gperf_checked_in && echo net/base/registry_controlled_domains/effective_tld_names.gperf
 	# TensorFlow Lite's and LiteRT's FlatBuffers headers (FlatBuffers' reflection header is flatc's
 	# bootstrap) and builtin op lists
 	echo third_party/tflite/src/tensorflow/compiler/mlir/lite/schema/{schema,conversion_metadata}_generated.h \
@@ -1880,12 +1909,30 @@ chromium_regen_icu4x_data() {
 		"${d}/unicode/emoji/emoji-sequences.txt" || die
 	tar -xzf "${DISTDIR}/tzdata${ICU4X_DATAGEN_TZDB_VER}.tar.gz" -C "${d}/tzdb" || die
 	touch third_party/rust/icu4x_data/sources.gni || die
+	# 161 and later (icu4x_datagen's temporal.rs) also bakes the Temporal IANA normalizer from the
+	# tzdb (ICU4X_TZDB_DIR, which must be the TZVersion of third_party/icu/source/data/misc/
+	# zoneinfo64.txt: ICU4X_DATAGEN_TZDB_VER), and formats it itself with
+	# third_party/rust-toolchain/bin/rustfmt, in two steps the tree's rustfmt could not redo
+	# afterwards. Without that bundled toolchain, provide the selected Rust's rustfmt there for the
+	# run.
+	local tmp_rustfmt=
+	if [[ -f tools/crates/icu4x_datagen/src/temporal.rs && ! -e third_party/rust-toolchain/bin/rustfmt ]]; then
+		local rustfmt="${BROOT}/usr/bin/rustfmt-$([[ ${RUST_TYPE} == binary ]] && echo bin-)${RUST_SLOT}"
+		[[ -x ${rustfmt} ]] || die "${rustfmt} not found"
+		mkdir -p third_party/rust-toolchain/bin || die
+		ln -s "${rustfmt}" third_party/rust-toolchain/bin/rustfmt || die
+		tmp_rustfmt=1
+	fi
 	ICU4X_CLDR_DIR="${DISTDIR}/cldr-${ICU4X_DATAGEN_CLDR_VER}-json-full.zip" \
 		ICU4X_ICUEXPORT_DIR="${DISTDIR}/icu4x-icuexportdata-${ICU4X_DATAGEN_ICUEXPORT_VER}.zip" \
 		ICU4X_UNICODE_DIR="${d}/unicode" ICU4X_TZDB_DIR="${d}/tzdb" \
 		ICU4X_SEGMENTER_LSTM_DIR="${DISTDIR}/lstm_word_segmentation-${ICU4X_DATAGEN_LSTM_VER}-models.zip" \
 		"${BROOT}/usr/lib/chromium-icu4x-datagen/${CHROMIUM_ICU4X_DATAGEN_SLOT:-${PV%%.*}}/icu4x_datagen" generate --platforms common \
 		> "${T}/icu4x_datagen.log" 2>&1 || die "icu4x_datagen failed (see ${T}/icu4x_datagen.log)"
+	if [[ -n ${tmp_rustfmt} ]]; then
+		rm third_party/rust-toolchain/bin/rustfmt || die
+		rmdir --ignore-fail-on-non-empty third_party/rust-toolchain/bin third_party/rust-toolchain || die
+	fi
 	if [[ ! -e third_party/rust-toolchain/bin/rustfmt ]]; then
 		# As icu4x_datagen formats them (its mod.rs starts with @generated, which rustfmt skips
 		# in a file but not on stdin).
@@ -2472,7 +2519,8 @@ chromium_regen_bison_ragel() {
 	# the overlay's dev-util/ragel:6 (ragel-6).
 	local ragel=ragel-6
 	has_version -b "=dev-util/ragel-6.10*:0" && ragel=ragel
-	( cd third_party/emoji-segmenter/src && "${ragel}" -F1 emoji_presentation_scanner.rl ) ||
+	( cd "third_party/emoji-segmenter/$(_chromium_emoji_segmenter_dir)" &&
+		"${ragel}" -F1 emoji_presentation_scanner.rl ) ||
 		die "Failed to regenerate the emoji presentation scanner"
 	if use !system-harfbuzz; then
 		pushd third_party/harfbuzz/src/src >/dev/null || die
@@ -2644,6 +2692,25 @@ chromium_regen_harfbuzz_tables() {
 	fi
 }
 
+# Whether net's effective_tld_names.gperf is checked in (made by hand with tld_cleanup) rather
+# than made in the build (161's compiled_action generate_effective_tld_names_gperf). Decided by
+# the BUILD.gn, as the checked-in copy is moved out of the tree in src_prepare.
+_chromium_tld_gperf_checked_in() {
+	! grep -q generate_effective_tld_names_gperf net/base/registry_controlled_domains/BUILD.gn
+}
+
+# The directories of the emoji presentation scanner's sources and of chromedriver's atoms, which
+# 161 moved (third_party/emoji-segmenter/src to upstream/, third_party/selenium-atoms/atoms.* to
+# src/).
+_chromium_emoji_segmenter_dir() {
+	[[ -d third_party/emoji-segmenter/upstream ]] && echo upstream || echo src
+}
+_chromium_selenium_atoms_dir() {
+	# The directory, not atoms.h: src_prepare moves that out before the atoms are rebuilt.
+	[[ -d third_party/selenium-atoms/src ]] && echo third_party/selenium-atoms/src ||
+		echo third_party/selenium-atoms
+}
+
 chromium_regen_selenium_atoms() {
 	if use !prebuilt-chromedriver-atoms; then
 		# chromedriver's atoms (third_party/selenium-atoms/atoms.{h,cc}: JavaScript it runs in pages
@@ -2657,10 +2724,13 @@ chromium_regen_selenium_atoms() {
 		grep -qx "Revision: ${SELENIUM_COMMIT}" third_party/selenium-atoms/README.chromium ||
 			die "third_party/selenium-atoms is not from Selenium ${SELENIUM_COMMIT}"
 		local selenium="${WORKDIR}/selenium-${SELENIUM_COMMIT}"
-		patch -d "${selenium}" -p1 < third_party/selenium-atoms/patch.diff > "${T}/selenium-patch.log" ||
-			die "Failed to apply third_party/selenium-atoms/patch.diff"
+		# 161 moved the patch to patches/ and the atoms to src/.
+		local patch=third_party/selenium-atoms/patch.diff
+		[[ -f ${patch} ]] || patch=third_party/selenium-atoms/patches/patch.diff
+		patch -d "${selenium}" -p1 < "${patch}" > "${T}/selenium-patch.log" ||
+			die "Failed to apply ${patch}"
 		"${EPYTHON}" -B "${FILESDIR}/chromium-selenium-atoms.py" "${selenium}" \
-			"${BROOT}/usr/bin/esbuild-${ESBUILD_VER}" third_party/selenium-atoms ||
+			"${BROOT}/usr/bin/esbuild-${ESBUILD_VER}" "$(_chromium_selenium_atoms_dir)" ||
 			die "Failed to build chromedriver's Selenium atoms"
 	fi
 }
@@ -3714,6 +3784,12 @@ chromium_configure() {
 		gn_system_libraries+=( zstd )
 	fi
 
+	# 161 moved minizip out of third_party/zlib (whose unbundling covered it) into
+	# third_party/minizip, with its own unbundling shim: the system's (sys-libs/zlib[minizip]).
+	if [[ -f build/linux/unbundle/minizip.gn ]]; then
+		gn_system_libraries+=( minizip )
+	fi
+
 	build/linux/unbundle/replace_gn_files.py --system-libraries "${gn_system_libraries[@]}" ||
 		die "Failed to replace GN files for system libraries"
 
@@ -3758,8 +3834,24 @@ chromium_configure() {
 			'custom_toolchain="//build/toolchain/linux/unbundle:default"'
 			# From M127 we need to provide a location for libclang and the clang resource dir so that bindgen can find them
 			"bindgen_libclang_path=\"$(get_llvm_prefix)/$(get_libdir)\""
-			"bindgen_clang_resource_dir=\"${EPREFIX}/usr/lib/clang/${LLVM_SLOT}/include\""
-			"bindgen_extra_clang_args=[\"-I${EPREFIX}/usr/lib/clang/${LLVM_SLOT}/include\"]"
+		)
+		if [[ -n ${CHROMIUM_RUST_API_FROM_CPP} ]]; then
+			# rs_bindings_from_cc gets bindgen's Clang arguments too, and parses C++ with
+			# Chromium's libc++: an -I of Clang's builtin headers would come before libc++'s
+			# (-isystem), and its <cstddef> fails. The resource directory itself instead, as
+			# upstream passes it; rs_bindings_from_cc gets the one of its own Clang
+			# (chromium-161-rust-api-from-cpp-clang-resource-dir.patch).
+			myconf_gn+=(
+				"bindgen_clang_resource_dir=\"${BROOT}/usr/lib/clang/${LLVM_SLOT}\""
+				"rust_api_from_cpp_clang_resource_dir=\"${BROOT}/usr/lib/crubit/${CRUBIT_PV}/clang-resource-dir\""
+			)
+		else
+			myconf_gn+=(
+				"bindgen_clang_resource_dir=\"${EPREFIX}/usr/lib/clang/${LLVM_SLOT}/include\""
+				"bindgen_extra_clang_args=[\"-I${EPREFIX}/usr/lib/clang/${LLVM_SLOT}/include\"]"
+			)
+		fi
+		myconf_gn+=(
 			"clang_base_path=\"${EPREFIX}/usr/lib/clang/${LLVM_SLOT}/\""
 			"clang_version=\"${LLVM_SLOT}\""
 			# M156: V8 parses its headers with libclang at build time (metagen);
@@ -4209,8 +4301,9 @@ chromium_compile() {
 
 	# net's effective_tld_names.gperf is made from effective_tld_names.dat (the Public Suffix
 	# List) by net/tools/tld_cleanup, which is built from the tree: build and run it first, ninja
-	# then rebuilds what depends on it.
-	if [[ ! -e ${WORKDIR}/.tld-regenerated ]]; then
+	# then rebuilds what depends on it. Since 161 the build does that itself (a compiled_action),
+	# and the tree has no copy.
+	if _chromium_tld_gperf_checked_in && [[ ! -e ${WORKDIR}/.tld-regenerated ]]; then
 		local net_tld=tld_cleanup
 		tc-is-cross-compiler && net_tld=host/tld_cleanup
 		chromium_eninja -C "${CHROMIUM_OUT}" "${net_tld}"

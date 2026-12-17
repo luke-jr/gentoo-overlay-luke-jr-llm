@@ -83,6 +83,11 @@ Notes per user:
   and `build_crubit.py` builds only `cc_bindings_from_rs` (`CRUBIT_BINS`). M157 starts building `rs_bindings_from_cc`
   (`ENABLE_BUILDING_RS_BINDINGS_FROM_CC=True`, which needs LLVM/Clang, Abseil and Protobuf). copium's `cr157-crubit-fix-rs_bindings_from_cc-breakages.patch`
   turns it back off; "nothing in Chromium uses rs_bindings_from_cc yet".
+* **161 uses `rs_bindings_from_cc`** (`rust_api_from_cpp`): its CBOR reader and writer
+  (`components/cbor`) are Rust with no C++ fallback, and its WebSocket extension parser (feature
+  flag, off by default) too. `dev-util/crubit`'s `USE=rust-api-from-cpp` builds it, against
+  `llvm-core/clang:23`'s shared libraries, and the 161 ebuild sets `CHROMIUM_RUST_API_FROM_CPP=1`
+  (see `doc/chromium.md`'s 161 section).
 
 **Verdict:** category-2 users exist (font_format, web_package_rust), so we use Crubit. With Crubit,
 every user above simply follows upstream.

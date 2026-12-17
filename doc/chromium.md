@@ -35,9 +35,10 @@ masked) keeps the previous set and its packages.
    newer versions are `~amd64`). The Beta (`SLOT="beta"`) and the next major's builds before it (Canary: `SLOT="canary"`, Dev: `SLOT="unstable"`) have no keywords: accept them with `**`
    (e.g. `=www-client/chromium-161* **` in `package.accept_keywords`; there is no Beta while the Linux Beta is the Early Stable,
    as 160.0.8195.19 was from 2026-12-09 to 2026-12-16), and the same for the overlay package versions only they
-   build with (none now: 160's, e.g. `gn-0.2658` and `dev-util/crubit-*_p20261126`, are `~amd64`
-   since 160 became Early Stable; `emerge` names any it is missing; gn is one slot and 159 can't
-   use 160's gn, so building 159 swaps gn back to 0.2616). Don't unmask `www-client/chromium`: since
+   build with (161's: `gn-0.2672` and the `:161` slots of `chromium-node-modules`, `chromium-rust-crates` and
+   `chromium-icu4x-datagen`; `emerge` names any it is missing. 161 also needs `dev-util/crubit` with
+   `USE=rust-api-from-cpp`. gn is one slot and each major needs its own (159: 0.2616, 160: 0.2658,
+   161: 0.2672), so building another major swaps gn). Don't unmask `www-client/chromium`: since
    2026-11-05 (bug #982204), `::gentoo`'s `profiles/package.mask` masks only
    `<www-client/chromium-151.0.7922.169-r1`, and an unmask entry would also override the
    overlay's `profiles/package.mask`, which masks versions with known unfixed vulnerabilities.
@@ -384,6 +385,53 @@ Google's Linux Canary (160.0.8191.0, 2026-11-29, `SLOT="canary"`), which had rep
   the Gentoo patchset's `cr151-dawn-system-go.patch` and (8191) `cr151-fdiagnostics-show-inlining-chain.patch`
   (LLVM 22); the others apply as they are.
 - The `WebUIOmniboxPopup` feature (and the native omnibox popup) is still there.
+
+## 161
+
+`161.0.8219.9_p199_pre` is 161's Beta build: the 161.0.8219.9 tag (the newest of 161's release
+branch, `refs/branch-heads/8219`: 8219@{#105}) plus the branch up to 8219@{#199}
+(`files/chromium-161.0.8219.9-branch-fixes.patch`), from Google's lite tarball of 161.0.8219.8
+(the newest of 161) plus `files/chromium-161.0.8219.8-to-161.0.8219.9.patch`: `SLOT="beta/fixes"`
+since 161.0.8219.4 became the Linux Beta (2026-12-16), no keywords. No fixes are carried beyond the
+branch (the Beta is ported early to shorten the bleeding edge's time on the Early Stable, not for
+its own fixes). Differences from 160:
+- Pins: gn 0.2672 (`DEPS`), the bundled clang's sub-revision 3, Vulkan-Headers 27673755 and
+  Vulkan-Docs v1.4.371, OpenXR 1.1.62, and the tzdb 2026f that 161's `icu4x_datagen` bakes; the
+  Rust and Crubit revisions (20261126), Node, esbuild, tsgo, TypeScript, Rollup, ICU and HarfBuzz
+  are 160's.
+- Crubit's `rust_api_from_cpp` (`rs_bindings_from_cc`, C++ to Rust bindings) is on, as upstream
+  configures it: 161's CBOR reader and writer are Rust with no C++ fallback (and its WebSocket
+  extension parser, behind a feature flag that is off by default). `CHROMIUM_RUST_API_FROM_CPP=1`
+  needs `dev-util/crubit[rust-api-from-cpp]` (Clang 23) and drops copium's two
+  `cr160-*rust_api_from_cpp` patches; `rs_bindings_from_cc` gets its own Clang's resource directory
+  (`chromium-161-rust-api-from-cpp-clang-resource-dir.patch`: it is linked with Clang 23, whatever
+  Clang compiles Chromium), and the generated `cc_std` crate enables `drop_guard`
+  (`chromium-161-crubit-cc-std-drop-guard.patch`; stable only since Rust 1.100).
+- New bundled sources kept: `third_party/tink` (the tab context sync encrypts with Tink's AEAD) and
+  TFLite's include shims (`third_party/tflite/shims/{,generated/}third_party/tflite`): 161 builds
+  TFLite from LiteRT, and these hand-written headers, under nested `third_party` directories the
+  unbundling would delete, point the TensorFlow Lite includes at LiteRT's (without them, code
+  compiled against the old TFLite's headers). 161 dropped ANGLE's ceval, openscreen's tinycbor and
+  simplejson.
+- minizip moved from `third_party/zlib` to `third_party/minizip`, with its own unbundling shim:
+  the eclass adds it to the system libraries, and the Gentoo patchset's `cr109-system-zlib.patch`
+  is not needed.
+- Layout changes the regeneration follows: the emoji presentation scanner's sources moved to
+  `third_party/emoji-segmenter/upstream/`, chromedriver's atoms to `third_party/selenium-atoms/src/`.
+  `effective_tld_names.gperf` is no longer checked in: the build makes it. `icu4x_datagen` also
+  bakes the Temporal time zone identifier normalizer (`third_party/rust/icu4x_data/temporal/`).
+- WebUI's d3 moved to `third_party/node/node_modules/d3` (only its prebuilt `d3.min.js`, also
+  checked in since 156 under `third_party/d3/src`): `chromium-node-modules:161` builds it from source,
+  and 161 has its own npm keep list (157's plus d3, minus DevTools' uuid, whose
+  only importer is no longer a dependency of chrome). DevTools' new prebuilt
+  `lighthouse-devtools-mcp-bundle.js`, used only by its stand-alone MCP server outside the Chromium
+  build, is deleted.
+- gn gen: `chromium-161-test-data-without-webui-json.patch` adds a test data file 161's GN reads
+  (the lite tarball drops it), and `chromium-161-remoting-benchmark-enable-remoting.patch` keeps a
+  test-only remoting benchmark from making GN evaluate the remoting host (which needs PipeWire).
+  The hand-written `glic_private.d.ts` is kept as source (`CHROMIUM_TS_DEFINITIONS_KEPT`).
+- Patches rebased: `chromium-161-no-runtime-executable-downloads.patch` (Screen AI's registration
+  moved into one internal function); the others apply as they are.
 
 ## Known issues / TODO
 

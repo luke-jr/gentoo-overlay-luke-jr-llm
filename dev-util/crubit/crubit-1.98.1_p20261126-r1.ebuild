@@ -3,11 +3,21 @@
 
 EAPI=8
 
-# Only `cc_bindings_from_rs` (Chromium's `cpp_api_from_rust`) is built.
+# `cc_bindings_from_rs` (Chromium's `cpp_api_from_rust`) is always built.
 # Chromium's tools/rust/build_crubit.py also builds `rs_bindings_from_cc`
-# (`rust_api_from_cpp`), which Chromium 160 enables (build/config/rust.gni), but
-# only uses for the Rust ORB content sniffers (behind a feature flag that is off
-# by default): the Chromium ebuild turns rust_api_from_cpp off (copium's patches).
+# (`rust_api_from_cpp`): with USE=rust-api-from-cpp, this does too. Chromium 160
+# enables it (build/config/rust.gni), but only uses it for the Rust ORB content
+# sniffers (behind a feature flag that is off by default), so its ebuild turns
+# rust_api_from_cpp off (copium's patches). 161's CBOR reader and writer (Rust,
+# with no C++ fallback since 160) need it.
+#
+# rs_bindings_from_cc parses C++ headers with Clang's libraries (LibTooling). It
+# links the system's llvm-core/clang:${CRUBIT_LLVM_SLOT} (the shared libclang-cpp
+# and libLLVM; Crubit's cargo build looks for static libraries, which Gentoo
+# doesn't install): Crubit's CMake build targets LLVM 23.1, and its Clang API
+# guards (rs_bindings_from_cc/clang_compat_macros.h) only go back to 2026-05-27,
+# so LLVM 22 is too old. It needs no particular dev-lang/rust (no rustc_driver),
+# and it is independent of the LLVM that builds Chromium.
 #
 # Version scheme: <dev-lang/rust version>_p<crubit commit date>, and one SLOT per
 # version (installed in /usr/lib/crubit/${PV}):
@@ -22,7 +32,8 @@ EAPI=8
 CRUBIT_COMMIT="eb002c31665fa41c640479d29dc5655919900c72"
 
 # Generated from Crubit's Cargo.lock (all registry packages; cargo resolves the
-# whole workspace offline even though only 42 of these are compiled), minus
+# whole workspace offline even though only 42 of these are compiled for
+# cc_bindings_from_rs, and some more for rs_bindings_from_cc), minus
 # CARGO_STUB_CRATES.
 CRATES="
 	aho-corasick@1.1.5
@@ -139,9 +150,9 @@ RUST_MAX_VER="${RUST_MIN_VER}"
 
 PYTHON_COMPAT=( python3_{12..15} )
 
-inherit cargo cargo-stubs rust-toolchain
+inherit cargo cargo-stubs flag-o-matic rust-toolchain
 
-DESCRIPTION="Crubit's cc_bindings_from_rs (C++ bindings for Rust crates), for Chromium"
+DESCRIPTION="Crubit's cc_bindings_from_rs and rs_bindings_from_cc (Rust/C++ bindings), for Chromium"
 HOMEPAGE="https://github.com/google/crubit"
 SRC_URI="
 	https://github.com/google/crubit/archive/${CRUBIT_COMMIT}.tar.gz -> ${PN}-${CRUBIT_COMMIT}.gh.tar.gz
@@ -149,13 +160,21 @@ SRC_URI="
 "
 S="${WORKDIR}/${PN}-${CRUBIT_COMMIT}"
 
+# The LLVM that rs_bindings_from_cc links (USE=rust-api-from-cpp), and the date of its
+# branch (CRUBIT_LLVM_DEV_DATE: Crubit's cmake/rs_bindings_from_cc/hashes.cmake,
+# _crubit_llvm_branch_date_23).
+CRUBIT_LLVM_SLOT=23
+CRUBIT_LLVM_DEV_DATE=20260714
+
 LICENSE="Apache-2.0-with-LLVM-exceptions"
-# Dependent crate licenses (only the crates linked into cc_bindings_from_rs)
+# Dependent crate licenses (only the crates linked into cc_bindings_from_rs; the
+# ones rs_bindings_from_cc adds are all MIT or Apache-2.0)
 LICENSE+=" Apache-2.0 MIT Unicode-3.0 || ( MIT Unlicense )"
 SLOT="${PV}"
 # The dev-lang/rust slot this is built against.
 CRUBIT_RUST_SLOT="$(ver_cut 1-3)"
 KEYWORDS="~amd64 ~arm64"
+IUSE="rust-api-from-cpp"
 # Crubit's tests need googletest + Bazel-only fixtures; Chromium doesn't run them either.
 RESTRICT="test"
 
@@ -170,10 +189,27 @@ BDEPEND="
 		dev-lang/rust:${CRUBIT_RUST_SLOT}[dist(-)]
 	)
 "
+BDEPEND+="
+	rust-api-from-cpp? ( llvm-core/clang:${CRUBIT_LLVM_SLOT} )
+"
 # Run time: the librustc_driver-<hash>.so this was linked against.
-RDEPEND="dev-lang/rust:${CRUBIT_RUST_SLOT}"
+RDEPEND="
+	dev-lang/rust:${CRUBIT_RUST_SLOT}
+	rust-api-from-cpp? (
+		llvm-core/clang:${CRUBIT_LLVM_SLOT}=
+		llvm-core/llvm:${CRUBIT_LLVM_SLOT}=
+	)
+"
+DEPEND="${RDEPEND}"
 
-QA_FLAGS_IGNORED="usr/lib/crubit/${PV}/bin/cc_bindings_from_rs"
+QA_FLAGS_IGNORED="usr/lib/crubit/${PV}/bin/cc_bindings_from_rs usr/lib/crubit/${PV}/bin/rs_bindings_from_cc"
+
+PATCHES=(
+	# For rs_bindings_from_cc (USE=rust-api-from-cpp): link the system's shared Clang and LLVM.
+	"${FILESDIR}"/crubit-20261126-clang-shared-libs.patch
+	# rs_bindings_from_cc follows LLVM's main branch: also build against LLVM 23.1.
+	"${FILESDIR}"/crubit-20261126-llvm-23.patch
+)
 
 src_prepare() {
 	default
@@ -246,6 +282,8 @@ src_compile() {
 	# rustc_private and Crubit's other nightly features on a stable compiler.
 	# (Chromium already exports RUSTC_BOOTSTRAP=1 for its own build.)
 	local -x RUSTC_BOOTSTRAP=1
+	# RUSTFLAGS as Portage gave them, for rs_bindings_from_cc (see below).
+	CRUBIT_BASE_RUSTFLAGS="${RUSTFLAGS}"
 	# --sysroot (private one only): see src_prepare. rpath: like build_crubit.py's
 	# GetRustcDriverRpathFlags(), but pointing at the system Rust slot.
 	# Not "local": cargo_env unsets RUSTFLAGS in a subshell after moving it into
@@ -268,6 +306,33 @@ src_compile() {
 	# Smoke test: loads the installed librustc_driver via the rpath.
 	"$(cargo_target_dir)"/cc_bindings_from_rs --help >/dev/null ||
 		die "cc_bindings_from_rs does not run"
+
+	use rust-api-from-cpp || return
+
+	# rs_bindings_from_cc: Crubit's cargo build (cargo/build/*.rs, see
+	# docs/overview/cargo_build.md) compiles its C++ parts with the cc crate,
+	# with the include directories in CLANG_INCLUDE_PATH, and links the Clang
+	# and LLVM libraries: the shared ones in CLANG_LIB_SHARED_PATH (see the
+	# patch), with an rpath, as LLVM's slot directory isn't in the default
+	# search path. Without the rustc_driver flags above (it doesn't link it).
+	local llvm_prefix="${ESYSROOT}/usr/lib/llvm/${CRUBIT_LLVM_SLOT}"
+	local -x CLANG_INCLUDE_PATH="${llvm_prefix}/include"
+	# Crubit's C++ uses Clang extensions (nullability qualifiers such as
+	# _Nullable): build it with that LLVM's Clang.
+	local -x CC="${BROOT}/usr/lib/llvm/${CRUBIT_LLVM_SLOT}/bin/clang"
+	local -x CXX="${BROOT}/usr/lib/llvm/${CRUBIT_LLVM_SLOT}/bin/clang++"
+	strip-unsupported-flags
+	local -x CLANG_LIB_SHARED_PATH="${llvm_prefix}/$(get_libdir)"
+	local -x CXXFLAGS="${CXXFLAGS} -DCRUBIT_LLVM_DEV_DATE=${CRUBIT_LLVM_DEV_DATE}"
+	RUSTFLAGS="${CRUBIT_BASE_RUSTFLAGS}"
+	RUSTFLAGS+=" -C link-arg=-Wl,-rpath,${EPREFIX}/usr/lib/llvm/${CRUBIT_LLVM_SLOT}/$(get_libdir)"
+	cargo_src_compile --locked -p rs_bindings_from_cc --bin rs_bindings_from_cc
+
+	"$(cargo_target_dir)"/rs_bindings_from_cc --help >/dev/null ||
+		die "rs_bindings_from_cc does not run"
+	# Where src_install points clang-resource-dir: that Clang's resource directory.
+	[[ $(realpath "$("${CC}" -print-resource-dir)") == "${BROOT}/usr/lib/clang/${CRUBIT_LLVM_SLOT}" ]] ||
+		die "Clang ${CRUBIT_LLVM_SLOT}'s resource directory is not ${BROOT}/usr/lib/clang/${CRUBIT_LLVM_SLOT}"
 }
 
 src_install() {
@@ -276,6 +341,14 @@ src_install() {
 	local root="/usr/lib/crubit/${PV}"
 	exeinto "${root}/bin"
 	doexe "$(cargo_target_dir)"/cc_bindings_from_rs
+	if use rust-api-from-cpp; then
+		doexe "$(cargo_target_dir)"/rs_bindings_from_cc
+		# Chromium passes rs_bindings_from_cc the resource directory (builtin headers such
+		# as stddef.h) of the Clang that compiles Chromium, which can be another version:
+		# this is the one of the Clang rs_bindings_from_cc is linked with, for Chromium's
+		# rust_api_from_cpp_clang_resource_dir.
+		dosym -r "/usr/lib/clang/${CRUBIT_LLVM_SLOT}" "${root}/clang-resource-dir"
+	fi
 
 	insinto "${root}/lib/third_party/crubit"
 	doins -r BUILD.gn LICENSE crubit.gni support
