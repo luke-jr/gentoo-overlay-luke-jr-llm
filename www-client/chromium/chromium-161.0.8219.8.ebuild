@@ -323,6 +323,11 @@ CHROMIUM_KEEPLIBS=(
 	third_party/sframe
 	# 161's tab context sync (components/sync_tab_context) encrypts with Tink's AEAD.
 	third_party/tink
+	# TFLite's include shims (hand-written): 161 builds TFLite from LiteRT (use_litert_tflite), and
+	# they point the TensorFlow Lite headers that code includes at LiteRT's. Without them, that code
+	# compiles against the old TFLite's headers in third_party/tflite/src instead.
+	third_party/tflite/shims/generated/third_party/tflite
+	third_party/tflite/shims/third_party/tflite
 )
 # 158 removed the schema of this extension API TypeScript declaration (ChromeOS' wallpaper API):
 # kept as source.
