@@ -43,10 +43,10 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 160.0.8195.76, the 160 branch's newest tag (8195@{#1786}), has no tarball: built from Google's
-# lite tarball of 160.0.8195.44, the newest of 160, plus
-# files/chromium-160.0.8195.44-to-160.0.8195.76.patch (see its header).
-CHROMIUM_TARBALL_PV="160.0.8195.44"
+# 160.0.8195.77, the 160 branch's newest tag (8195@{#1824}), has no tarball: built from Google's
+# lite tarball of 160.0.8195.45, the newest of 160, plus
+# files/chromium-160.0.8195.45-to-160.0.8195.77.patch (see its header).
+CHROMIUM_TARBALL_PV="160.0.8195.45"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
@@ -197,12 +197,12 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.76 tag, up to #1840 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.77 tag, up to #1844 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), V8's wasm try_table catch depth validation (crbug 595674994; on 161's V8) and the
 # context menu's initiator origin from PDF processes (crbug 596489066; on 161).
 CHROMIUM_FIXES=(
-	chromium-160.0.8195.76-branch-fixes.patch
+	chromium-160.0.8195.77-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-v8-wasm-try-table-catch-depth.patch
 	chromium-160-context-menu-pdf-initiator-origin.patch
