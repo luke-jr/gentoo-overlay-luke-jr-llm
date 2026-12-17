@@ -868,6 +868,8 @@ chromium-llm_pkg_setup() {
 					die "${crubit_bin} is missing; reinstall dev-util/crubit:${CRUBIT_PV} with USE=rust-api-from-cpp"
 				"${crubit_bin}" --help >/dev/null ||
 					die "rs_bindings_from_cc does not run; rebuild dev-util/crubit:${CRUBIT_PV}"
+				[[ -f ${BROOT}/usr/lib/crubit/${CRUBIT_PV}/clang-resource-dir/include/stddef.h ]] ||
+					die "rs_bindings_from_cc's Clang builtin headers (${BROOT}/usr/lib/crubit/${CRUBIT_PV}/clang-resource-dir) are missing; reinstall dev-util/crubit:${CRUBIT_PV}"
 			fi
 
 			if tc-ld-is-mold; then
@@ -3832,8 +3834,24 @@ chromium_configure() {
 			'custom_toolchain="//build/toolchain/linux/unbundle:default"'
 			# From M127 we need to provide a location for libclang and the clang resource dir so that bindgen can find them
 			"bindgen_libclang_path=\"$(get_llvm_prefix)/$(get_libdir)\""
-			"bindgen_clang_resource_dir=\"${EPREFIX}/usr/lib/clang/${LLVM_SLOT}/include\""
-			"bindgen_extra_clang_args=[\"-I${EPREFIX}/usr/lib/clang/${LLVM_SLOT}/include\"]"
+		)
+		if [[ -n ${CHROMIUM_RUST_API_FROM_CPP} ]]; then
+			# rs_bindings_from_cc gets bindgen's Clang arguments too, and parses C++ with
+			# Chromium's libc++: an -I of Clang's builtin headers would come before libc++'s
+			# (-isystem), and its <cstddef> fails. The resource directory itself instead, as
+			# upstream passes it; rs_bindings_from_cc gets the one of its own Clang
+			# (chromium-161-rust-api-from-cpp-clang-resource-dir.patch).
+			myconf_gn+=(
+				"bindgen_clang_resource_dir=\"${BROOT}/usr/lib/clang/${LLVM_SLOT}\""
+				"rust_api_from_cpp_clang_resource_dir=\"${BROOT}/usr/lib/crubit/${CRUBIT_PV}/clang-resource-dir\""
+			)
+		else
+			myconf_gn+=(
+				"bindgen_clang_resource_dir=\"${EPREFIX}/usr/lib/clang/${LLVM_SLOT}/include\""
+				"bindgen_extra_clang_args=[\"-I${EPREFIX}/usr/lib/clang/${LLVM_SLOT}/include\"]"
+			)
+		fi
+		myconf_gn+=(
 			"clang_base_path=\"${EPREFIX}/usr/lib/clang/${LLVM_SLOT}/\""
 			"clang_version=\"${LLVM_SLOT}\""
 			# M156: V8 parses its headers with libclang at build time (metagen);
