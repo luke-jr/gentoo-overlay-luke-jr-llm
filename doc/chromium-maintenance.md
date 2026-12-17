@@ -56,8 +56,8 @@ was added with (and 156 updated from .12 to .47).
     `chromium-icu4x-datagen-160.0` and the `crubit-*_p20261126` builds, until 160 became Early
     Stable) have no `KEYWORDS` either, and get `~amd64 ~arm64` with their Chromium: otherwise a user accepting `~amd64` for
     the Early Stable is upgraded to them for a Chromium they don't build.
-  - The line-up (2026-12-16): Stable 159.0.8154.107 (`amd64`), which replaced
-    159.0.8154.58 (2026-12-08; it had replaced 158.0.8127.107);
+  - The line-up (2026-12-17): Stable 159.0.8154.112 (`159.0.8154.112_pre`, `amd64`), which
+    replaced 159.0.8154.107 (2026-12-15; it had replaced 159.0.8154.58);
     Early Stable 160.0.8195.44 (`160.0.8195.44`, official, `~amd64`, Windows and Mac with
     .45, since 2026-12-16), which replaced 160.0.8195.19 (2026-12-09; masked since 2026-12-15 for
     lacking 65 of 159.0.8154.107's security fixes; it had replaced 159.0.8154.59);
