@@ -1,0 +1,141 @@
+Security fix for restricted crbugs 597839671/593738673 "[wasm][sandbox] Fix
+WasmMemoryObject::Grow underflow": with the in-sandbox maximum_pages of a
+WebAssembly memory corrupted below its current size (an attacker with a V8 heap
+corruption primitive), WasmMemoryObject::Grow's max_pages - old_pages
+underflowed (only a debug check guarded it), and a copy-growth of a memory
+without guard regions then reserved one page while committing and exposing the
+whole requested length: reads and writes outside the V8 sandbox. Grow now reads
+maximum_pages once and checks the bounds with SBXCHECKs (also when growing in
+place), the allocation checks the committed length against the reservation, and
+growing, copying and importing a memory use the backing store's out-of-sandbox
+memory64 flag instead of the in-sandbox address type.
+
+From V8 main a6f887459e4c57bdf10f5a52bfd28abdc3d1697e (refs/heads/main@{#113629}),
+merged to 161's V8 (16.1) as 7b79fede8b7cdeb169ccfd820beed65b33209009 but not to
+160's (16.0; 160 pins 450c1cf7be672b7f0dbdaf8a373cf5c7f2946244, Version 16.0.141.28),
+without its tests. Applies to 160's V8 with offsets (module-instantiate.cc -28
+lines, wasm-objects.cc +2). Drop this patch once 160's V8 has the fix.
+
+diff --git a/v8/src/objects/backing-store.cc b/v8/src/objects/backing-store.cc
+index 84af921..4090d37 100644
+--- a/v8/src/objects/backing-store.cc
++++ b/v8/src/objects/backing-store.cc
+@@ -308,6 +308,8 @@
+   if (maximum_pages > std::numeric_limits<size_t>::max() / page_size) {
+     return nullptr;
+   }
++  CHECK_LE(initial_pages, maximum_pages);
++  CHECK_LE(byte_length, max_byte_length);
+ 
+   // Cannot reserve 0 pages on some OSes.
+   if (maximum_pages == 0) maximum_pages = 1;
+@@ -489,14 +491,16 @@
+   return backing_store;
+ }
+ 
+-std::unique_ptr<BackingStore> BackingStore::CopyWasmMemory(
+-    Isolate* isolate, size_t new_pages, size_t max_pages,
+-    WasmMemoryFlag wasm_memory) {
++std::unique_ptr<BackingStore> BackingStore::CopyWasmMemory(Isolate* isolate,
++                                                           size_t new_pages,
++                                                           size_t max_pages) {
++  DCHECK(is_wasm_memory());
+   // Note that we could allocate uninitialized to save initialization cost here,
+   // but since Wasm memories are allocated by the page allocator, the zeroing
+   // cost is already built-in.
+   auto new_backing_store = BackingStore::AllocateWasmMemory(
+-      isolate, new_pages, max_pages, wasm_memory, SharedFlag(is_shared()));
++      isolate, new_pages, max_pages, wasm_memory_flag(),
++      SharedFlag(is_shared()));
+ 
+   if (!new_backing_store ||
+       new_backing_store->has_guard_regions() != has_guard_regions()) {
+@@ -553,7 +557,7 @@
+ 
+   size_t old_length = byte_length_.load(std::memory_order_seq_cst);
+   size_t current_pages = old_length / wasm::kWasmPageSize;
+-  DCHECK_LE(current_pages, max_pages);
++  SBXCHECK_LE(current_pages, max_pages);
+ 
+   // Check if we have exceeded the supplied maximum.
+   if (mode == GrowMode::kGrowBy && delta_pages > max_pages - current_pages) {
+diff --git a/v8/src/objects/backing-store.h b/v8/src/objects/backing-store.h
+index 151c9a4..8365c00 100644
+--- a/v8/src/objects/backing-store.h
++++ b/v8/src/objects/backing-store.h
+@@ -185,8 +185,7 @@
+   // contents of this backing store into it.
+   std::unique_ptr<BackingStore> CopyWasmMemory(Isolate* isolate,
+                                                size_t new_pages,
+-                                               size_t max_pages,
+-                                               WasmMemoryFlag wasm_memory);
++                                               size_t max_pages);
+ 
+   // Send asynchronous updates to attached memory objects in other isolates
+   // after the backing store has been grown. Memory objects in this
+diff --git a/v8/src/wasm/module-instantiate.cc b/v8/src/wasm/module-instantiate.cc
+index 1c2a184..582df0e 100644
+--- a/v8/src/wasm/module-instantiate.cc
++++ b/v8/src/wasm/module-instantiate.cc
+@@ -2317,9 +2317,12 @@
+     uint32_t imported_cur_pages =
+         static_cast<uint32_t>(backing_store->byte_length() / kWasmPageSize);
+     const WasmMemory* memory = &module_->memories[memory_index];
+-    if (memory->address_type != memory_object->address_type()) {
++    AddressType imported_address_type = backing_store->is_wasm_memory64()
++                                            ? AddressType::kI64
++                                            : AddressType::kI32;
++    if (memory->address_type != imported_address_type) {
+       thrower_->LinkError("cannot import %s memory as %s",
+-                          AddressTypeToStr(memory_object->address_type()),
++                          AddressTypeToStr(imported_address_type),
+                           AddressTypeToStr(memory->address_type));
+       return false;
+     }
+diff --git a/v8/src/wasm/wasm-objects.cc b/v8/src/wasm/wasm-objects.cc
+index 30769e4..69f99cc6 100644
+--- a/v8/src/wasm/wasm-objects.cc
++++ b/v8/src/wasm/wasm-objects.cc
+@@ -692,6 +692,7 @@
+   // corruption primitive could have modified it since then.
+   SBXCHECK_GE(byte_length, memory.min_memory_size);
+   SBXCHECK_EQ(memory.is_shared, backing_store->is_shared());
++  SBXCHECK_EQ(memory.is_memory64(), backing_store->is_wasm_memory64());
+ 
+   // For shared memories, store the address of the atomic byte_length_ so that
+   // JIT bounds checks and memory.size can observe dynamic growth atomically.
+@@ -1001,13 +1002,16 @@
+   size_t old_size = backing_store->byte_length(std::memory_order_seq_cst);
+   DCHECK_EQ(0, old_size % wasm::kWasmPageSize);
+   size_t old_pages = old_size / wasm::kWasmPageSize;
+-  size_t max_pages = memory_object->is_memory64() ? wasm::max_mem64_pages()
+-                                                  : wasm::max_mem32_pages();
+-  if (memory_object->has_maximum_pages()) {
+-    max_pages = std::min(max_pages,
+-                         static_cast<size_t>(memory_object->maximum_pages()));
++  size_t max_pages = backing_store->is_wasm_memory64()
++                         ? wasm::max_mem64_pages()
++                         : wasm::max_mem32_pages();
++  // Read once from the in-sandbox WasmMemoryObject to avoid a TOCTOU race
++  // between checking for a maximum and using the value.
++  int declared_max_pages = memory_object->maximum_pages();
++  if (declared_max_pages >= 0) {
++    max_pages = std::min(max_pages, static_cast<size_t>(declared_max_pages));
+   }
+-  DCHECK_GE(max_pages, old_pages);
++  SBXCHECK_GE(max_pages, old_pages);
+   if (mode == GrowMode::kGrowTo ? pages > max_pages
+                                 : pages > max_pages - old_pages) {
+     return -1;
+@@ -1111,10 +1115,7 @@
+   size_t new_capacity = std::min(max_pages, std::max(new_pages, min_growth));
+   DCHECK_LE(new_pages, new_capacity);
+   std::unique_ptr<BackingStore> new_backing_store =
+-      backing_store->CopyWasmMemory(isolate, new_pages, new_capacity,
+-                                    memory_object->is_memory64()
+-                                        ? WasmMemoryFlag::kWasmMemory64
+-                                        : WasmMemoryFlag::kWasmMemory32);
++      backing_store->CopyWasmMemory(isolate, new_pages, new_capacity);
+   if (!new_backing_store) {
+     // Crash on out-of-memory if the correctness fuzzer is running.
+     if (v8_flags.correctness_fuzzer_suppressions) {
