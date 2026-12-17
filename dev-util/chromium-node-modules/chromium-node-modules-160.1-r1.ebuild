@@ -128,11 +128,11 @@ JS_SOURCES=(
 	# chromium-bidi's BiDi mapper bundles these
 	"zod colinhacks/zod v4.6.5"
 	"mitt developit/mitt b240473b5707857ba2c6a8e6d707c28d1e39da49"
-	# DevTools' puppeteer-core 25.16.0 and @puppeteer/replay 4.0.2, and the packages
+	# DevTools' puppeteer-core 25.19.0 and @puppeteer/replay 4.0.2, and the packages
 	# puppeteer bundles (versions from its package-lock.json; by npm's gitHead).
 	# urlpattern-polyfill 10.1.0's commit was never published: its latest public
 	# commit is the change 10.1.0's build shows.
-	"puppeteer puppeteer/puppeteer a207faf527ce4305b33a6c0f9706b090c21c115e"
+	"puppeteer puppeteer/puppeteer 0e884d76e73b99dc6858c777162fb844e3cd1c82"
 	"replay puppeteer/replay 23ab6bc760bc6982d0dcbf3f832a2a7d54571f72"
 	"parsel LeaVerou/parsel e10f9c11667ee18cd1ab0bf5002becb2fd4d1b6e"
 	"rxjs ReactiveX/rxjs e5351d02e225e275ac0e497c7b66eaa5f0c88791"
@@ -254,6 +254,42 @@ JS_SOURCES=(
 	"weakmap-polyfill polygonplanet/weakmap-polyfill 2f2258b58ca3c73a884cf3b5c9101ad5a66f936d"
 	"es6-promise stefanpenner/es6-promise 1e68dce6f674e5613f4a1797aedd55dc70ac1dcb"
 	"core-js zloirock/core-js 486e8d62611aa2f5f2321329b0c168135bf22861"
+	# WebUI's d3 (third_party/d3/src/d3.min.js) and its dependencies, as d3 7.8.4's
+	# yarn.lock pins them (without d3-dsv's command-line tools' ones)
+	"d3 d3/d3 v7.8.4"
+	"d3-array d3/d3-array v3.2.3"
+	"d3-axis d3/d3-axis v3.0.0"
+	"d3-brush d3/d3-brush v3.0.0"
+	"d3-chord d3/d3-chord v3.0.1"
+	"d3-color d3/d3-color v3.1.0"
+	"d3-contour d3/d3-contour v4.0.2"
+	"d3-delaunay d3/d3-delaunay v6.0.4"
+	"d3-dispatch d3/d3-dispatch v3.0.1"
+	"d3-drag d3/d3-drag v3.0.0"
+	"d3-dsv d3/d3-dsv v3.0.1"
+	"d3-ease d3/d3-ease v3.0.1"
+	"d3-fetch d3/d3-fetch v3.0.1"
+	"d3-force d3/d3-force v3.0.0"
+	"d3-format d3/d3-format v3.1.0"
+	"d3-geo d3/d3-geo v3.1.0"
+	"d3-hierarchy d3/d3-hierarchy v3.1.2"
+	"d3-interpolate d3/d3-interpolate v3.0.1"
+	"d3-path d3/d3-path v3.1.0"
+	"d3-polygon d3/d3-polygon v3.0.1"
+	"d3-quadtree d3/d3-quadtree v3.0.1"
+	"d3-random d3/d3-random v3.0.1"
+	"d3-scale d3/d3-scale v4.0.2"
+	"d3-scale-chromatic d3/d3-scale-chromatic v3.0.0"
+	"d3-selection d3/d3-selection v3.0.0"
+	"d3-shape d3/d3-shape v3.2.0"
+	"d3-time d3/d3-time v3.1.0"
+	"d3-time-format d3/d3-time-format v4.1.0"
+	"d3-timer d3/d3-timer v3.0.1"
+	"d3-transition d3/d3-transition v3.0.1"
+	"d3-zoom d3/d3-zoom v3.0.0"
+	"delaunator mapbox/delaunator v5.0.0"
+	"internmap mbostock/internmap v2.0.3"
+	"robust-predicates mourner/robust-predicates v3.0.1"
 )
 
 PYTHON_COMPAT=( python3_{12..15} )
@@ -304,13 +340,13 @@ unset _spec src_id src_repo src_ref src_uri src_distfile src_dir
 # output for the CDDL of the WebDriver BiDi specs (tools/build.sh), at the commits of its
 # specs/ submodules ("name:repository:commit:files", the spec's source first):
 # regenerated, with the package's index.ts and the tsconfig.json of its release commit.
-WEBDRIVER_BIDI_PROTOCOL_VER=1.0.1
-WEBDRIVER_BIDI_PROTOCOL_COMMIT=53f73937b283c271c6f917947ec59060622af3e8
+WEBDRIVER_BIDI_PROTOCOL_VER=1.0.2
+WEBDRIVER_BIDI_PROTOCOL_COMMIT=f7f41b5a463df4c2d2fea7159c4cc6e74562b7c6
 WEBDRIVER_BIDI_SPECS="
-	main:w3c/webdriver-bidi:242588ec0f4320cda30ec8a7ca1093f86641d3c5:index.bs,scripts/cddl/generate.js,scripts/cddl/utils.js
+	main:w3c/webdriver-bidi:ff4f83dfae2c8c51482acd503c50fb5abfac2cca:index.bs,scripts/cddl/generate.js,scripts/cddl/utils.js
 	permissions:w3c/permissions:0051a836a92c4f8e37d016f261bbbed5b6312b96:index.html
 	web-bluetooth:WebBluetoothCG/web-bluetooth:2e451c162f6a3f2277f86104223de4630710506e:index.bs
-	ua-client-hints:WICG/ua-client-hints:6cf1025597fe4ee96063f32e94442613a7fa77f9:index.bs
+	ua-client-hints:WICG/ua-client-hints:aa02e61058e0c8f73223d46c6b898c7c10be4ecd:index.bs
 "
 SRC_URI+="
 	https://registry.npmjs.org/webdriver-bidi-protocol/-/webdriver-bidi-protocol-${WEBDRIVER_BIDI_PROTOCOL_VER}.tgz
@@ -437,9 +473,9 @@ done
 # update-to-latest.sh does (inspector_protocol's convert_protocol_to_json.py, then
 # build-protocol-dts.mjs). Since September 2026 the generator is Chromium's
 # (third_party/blink/public/devtools_protocol/scripts): at the Chromium revision the release
-# was rolled from (r1704951; Gitiles' base64 of the files).
-PUPPETEER_DEVTOOLS_PROTOCOL_VER=0.0.1704951
-PUPPETEER_DEVTOOLS_PROTOCOL_CHROMIUM_COMMIT=92802374ec246ea2c764a47c0f09d7893c56c029
+# was rolled from (r1724436; Gitiles' base64 of the files).
+PUPPETEER_DEVTOOLS_PROTOCOL_VER=0.0.1724436
+PUPPETEER_DEVTOOLS_PROTOCOL_CHROMIUM_COMMIT=617cc6c9450794043a60ea399d9f5b10a920ce9e
 SRC_URI+=" https://registry.npmjs.org/devtools-protocol/-/devtools-protocol-${PUPPETEER_DEVTOOLS_PROTOCOL_VER}.tgz"
 for _f in protocol_dts_generator.ts protocol_schema.d.ts; do
 	SRC_URI+=" https://chromium.googlesource.com/chromium/src/+/${PUPPETEER_DEVTOOLS_PROTOCOL_CHROMIUM_COMMIT}/third_party/blink/public/devtools_protocol/scripts/${_f}?format=TEXT
@@ -473,7 +509,7 @@ LICENSE+=" MPL-2.0 BSD Unicode-3.0"
 # spdx-license-ids, spdx-exceptions (data)
 LICENSE+=" CC-BY-3.0 CC0-1.0"
 SLOT="${PV%%.*}"
-KEYWORDS="amd64 ~arm64"
+KEYWORDS="~amd64 ~arm64"
 IUSE="test"
 RESTRICT="!test? ( test )"
 
@@ -493,6 +529,9 @@ BDEPEND="
 # checks their package.json's version, or if it has none, README.chromium's).
 REPLACED_PACKAGES=(
 	"third_party/node/node_modules/terser 5.37.0"
+	# third_party/d3 (d3.min.js in src/) has no package.json: its version is
+	# third_party/d3/README.chromium's
+	"third_party/d3 7.8.4"
 	"third_party/node/node_modules/postcss-selector-parser 6.1.2"
 	"third_party/chromium-bidi/node_modules/@rollup/plugin-node-resolve 16.0.3"
 	"third_party/chromium-bidi/node_modules/rollup-plugin-cleanup 3.2.1"
@@ -534,7 +573,7 @@ REPLACED_PACKAGES=(
 	"third_party/devtools-frontend/src/front_end/third_party/wasmparser/package 5.4.0"
 	"third_party/chromium-bidi/node_modules/zod 4.6.5"
 	"third_party/chromium-bidi/node_modules/mitt 3.0.1"
-	"third_party/devtools-frontend/src/front_end/third_party/puppeteer/package 25.16.0"
+	"third_party/devtools-frontend/src/front_end/third_party/puppeteer/package 25.19.0"
 	"third_party/devtools-frontend/src/front_end/third_party/puppeteer-replay/package 4.0.2"
 	"third_party/devtools-frontend/src/front_end/third_party/lighthouse 13.6.0"
 	"third_party/devtools-frontend/src/front_end/third_party/legacy-javascript 0.0.4"
@@ -593,8 +632,10 @@ _dir() {
 # packages to source paths (or an absolute path; "external" leaves the import
 # as it is), into ${WORKDIR}/image/tree/<output> (or <output>, if absolute).
 # Arguments starting with "--" are passed to esbuild. Formats: esm, cjs,
-# and cjs-default (module.exports is the entry's default export, as with
-# rollup's "exports: default").
+# cjs-default (module.exports is the entry's default export, as with
+# rollup's "exports: default"), and iife:<global> (for browsers: the entry's
+# exports are merged into globalThis.<global>, as with rollup's UMD output and
+# "extend: true", also when loaded as an ES module).
 _bundle() {
 	local format=${1} output=${2} entry=${3}
 	shift 3
@@ -610,6 +651,17 @@ _bundle() {
 			args+=( --format=esm --banner:js="import { createRequire as __createRequire } from 'module'; const require = __createRequire(import.meta.url);" )
 			;;
 		cjs) args+=( --format=cjs ) ;;
+		iife:*)
+			local global=${format#iife:} shim="${T}/${output//\//_}.shim.mjs"
+			cat > "${shim}" <<-EOF || die
+				import * as exports from '${entry}';
+				globalThis.${global} = Object.assign(globalThis.${global} || {}, exports);
+			EOF
+			entry=${shim}
+			args=( "${args[@]/--platform=node/--platform=browser}" )
+			args=( "${args[@]/--target=node18/--target=esnext}" )
+			args+=( --format=iife )
+			;;
 		cjs-default)
 			local shim="${T}/${output//\//_}.shim.cjs"
 			echo "module.exports = require('${entry}').default;" > "${shim}" || die
@@ -1570,6 +1622,22 @@ src_compile() {
 		--outfile="${image}/${fe}/legacy-javascript/lib/legacy-javascript.js"
 	popd >/dev/null || die
 
+	# WebUI's d3 (upstream: d3's rollup.config.js, bundle.js as a UMD bundle extending the
+	# global d3, minified with terser), from its sources and its dependencies'.
+	# robust-predicates' esm/ modules are the output of its compile.js (macro expansion).
+	pushd "$(_dir robust-predicates)" >/dev/null || die
+	mkdir esm || die
+	edo node compile.js
+	popd >/dev/null || die
+	local d3_deps=( delaunator=delaunator internmap=internmap robust-predicates=robust-predicates ) d3_mod
+	for d3_mod in array axis brush chord color contour delaunay dispatch drag dsv ease fetch force \
+		format geo hierarchy interpolate path polygon quadtree random scale scale-chromatic \
+		selection shape time time-format timer transition zoom; do
+		d3_deps+=( d3-${d3_mod}=d3-${d3_mod} )
+	done
+	_bundle iife:d3 third_party/d3/src/d3.min.js d3:bundle.js "${d3_deps[@]}" --minify \
+		--banner:js="// https://d3js.org v7.8.4 Copyright 2010-2023 Mike Bostock"
+
 	local pkg
 	for pkg in "${REPLACED_PACKAGES[@]}"; do
 		echo "${pkg}" >> "${WORKDIR}/image/VERSIONS" || die
@@ -1607,6 +1675,17 @@ src_test() {
 		"${T}/node-resolve.mjs" "${i}/${bidi}/rollup-plugin-cleanup/dist/rollup-plugin-cleanup.js" \
 		"${i}/${bidi}/rollup-plugin-license/dist/index.js" \
 		"${i}/${dt}/js-yaml/dist/js-yaml.mjs" "${T}/uuid.mjs"
+	# d3, as WebUI loads it (an ES module setting globalThis.d3)
+	cp "${i}/third_party/d3/src/d3.min.js" "${T}/d3.mjs" || die
+	edo node -e '
+		const assert = require("assert");
+		import(process.argv[1]).then(() => {
+			assert.equal(d3.version, "7.8.4");
+			assert.equal(d3.scaleLinear().domain([0, 10]).range([0, 100])(5), 50);
+			assert.deepEqual(d3.extent([3, 1, 2]), [1, 3]);
+			assert.equal(d3.Delaunay.from([[0, 0], [1, 0], [0, 1]]).triangles.length, 3);
+		}).catch((e) => { console.error(e); process.exit(1); });
+	' "${T}/d3.mjs"
 }
 
 src_install() {
