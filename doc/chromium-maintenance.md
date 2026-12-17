@@ -62,8 +62,9 @@ was added with (and 156 updated from .12 to .47).
     .45, since 2026-12-16), which replaced 160.0.8195.19 (2026-12-09; masked since 2026-12-15 for
     lacking 65 of 159.0.8154.107's security fixes; it had replaced 159.0.8154.59);
     the bleeding edge 160.0.8195.77_p1857_pre-r1 (`stable/fixes`; `beta/fixes` from 2026-12-02, before
-    that `unstable/fixes`, and 160.0.8191.0, `canary`, until the branch point); the Linux Beta,
-    161.0.8219.4 (2026-12-16), is being ported.
+    that `unstable/fixes`, and 160.0.8191.0, `canary`, until the branch point); the Beta
+    161.0.8219.9_p199_pre (`beta/fixes`: the bleeding edge of 161's branch; the Linux Beta is
+    161.0.8219.4, since 2026-12-16).
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
     `chromium-<version>-linux.tar.xz` on GitHub, with a `.hashes` file) is the same content;
     an ebuild sets `CHROMIUM_TARBALL_SOURCE="linux-tarballs"` for it (159.0.8154.14_pre was
@@ -139,6 +140,11 @@ was added with (and 156 updated from .12 to .47).
    or the unbundling deletes it (157: `third_party/sframe`). When the build stops on a missing input,
    `ninja -C out/Release -t inputs chrome chromedriver chrome_sandbox` lists every input of the
    targets, so all missing ones can be found at once.
+   Headers aren't among those inputs (ninja learns them from the compiler's depfiles), and a
+   missing header can fall back silently to another of that name later on the include path: also
+   list the tarball's headers missing from the unbundled tree, and check those the previous
+   major's tree has (161: TFLite's hand-written include shims, under a nested `third_party`
+   directory, made code compile against the old TFLite's headers instead of LiteRT's).
 6. **Generated files:** new generated files in the tarball are classified with
    `scripts/chromium-delta/tarball-generated.py`; new checked-in generated sources need a
    regeneration step and a pattern in `chromium_regenerated_outputs`, or an entry in
