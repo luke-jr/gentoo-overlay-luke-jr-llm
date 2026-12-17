@@ -121,6 +121,15 @@
 # chromium_crubit_rustfmt, and no rust_crubit_clang_format GN argument (the patch's; upstream
 # formats Crubit's output only with its own toolchain). Unset: the ebuild's Crubit patch.
 
+# @ECLASS_VARIABLE: CHROMIUM_RUST_API_FROM_CPP
+# @PRE_INHERIT
+# @DEFAULT_UNSET
+# @DESCRIPTION:
+# Set (161 and later) when the build uses Crubit's rust_api_from_cpp (rs_bindings_from_cc,
+# Rust bindings for C++ code; 161's CBOR reader and writer need it): the dev-util/crubit
+# dependency then needs USE=rust-api-from-cpp. Unset: only cc_bindings_from_rs (copium's
+# patches turn rust_api_from_cpp off).
+
 # @ECLASS_VARIABLE: CHROMIUM_PDFIUM_SRC_SUBDIR
 # @DEFAULT_UNSET
 # @DESCRIPTION:
@@ -570,14 +579,14 @@ DEPEND="${COMMON_DEPEND}
 # until its Crubit is installed too. pkg_setup builds with the newest Rust whose Crubit is
 # installed.
 _chromium_crubit_dep() {
-	local slot r list
+	local slot r list usedep=${CHROMIUM_RUST_API_FROM_CPP:+[rust-api-from-cpp]}
 	for slot in "${LLVM_COMPAT[@]}"; do
 		list=()
 		for r in "${_RUST_SLOTS[@]}"; do
 			# Releases only: no live or beta Rust.
 			[[ ${r} == *9999* || ${r} == *beta* ]] && continue
 			[[ ${_RUST_LLVM_MAP[${r}]} == "${slot}" ]] &&
-				list+=( "~dev-util/crubit-${r}_p${CRUBIT_DATE}" )
+				list+=( "~dev-util/crubit-${r}_p${CRUBIT_DATE}${usedep}" )
 		done
 		[[ ${#list[@]} -gt 0 ]] || die "No Rust for LLVM ${slot} within RUST_MIN_VER/RUST_MAX_VER"
 		echo "llvm_slot_${slot}? ( || ( ${list[*]} ) )"
@@ -816,18 +825,19 @@ chromium-llm_pkg_setup() {
 			# The newest Rust of the LLVM slot whose Crubit is installed (see
 			# _chromium_crubit_dep), unless the user picked one with ERUST_SLOT_OVERRIDE.
 			local ERUST_SLOT_OVERRIDE=${ERUST_SLOT_OVERRIDE} ERUST_TYPE_OVERRIDE=${ERUST_TYPE_OVERRIDE}
+			local crubit_usedep=${CHROMIUM_RUST_API_FROM_CPP:+[rust-api-from-cpp]}
 			if [[ -z ${ERUST_SLOT_OVERRIDE} ]]; then
 				local r
 				for r in "${_RUST_SLOTS[@]}"; do
 					[[ ${r} == *9999* || ${r} == *beta* ]] && continue
 					[[ ${_RUST_LLVM_MAP[${r}]} == "${LLVM_SLOT}" ]] || continue
-					if has_version -b "~dev-util/crubit-${r}_p${CRUBIT_DATE}"; then
+					if has_version -b "~dev-util/crubit-${r}_p${CRUBIT_DATE}${crubit_usedep}"; then
 						ERUST_SLOT_OVERRIDE=${r} ERUST_TYPE_OVERRIDE=source
 						break
 					fi
 				done
 				[[ -n ${ERUST_SLOT_OVERRIDE} ]] ||
-					die "No dev-util/crubit-<Rust>_p${CRUBIT_DATE} is installed for a Rust of LLVM ${LLVM_SLOT}"
+					die "No dev-util/crubit-<Rust>_p${CRUBIT_DATE}${crubit_usedep} is installed for a Rust of LLVM ${LLVM_SLOT}"
 			fi
 			rust_pkg_setup
 
@@ -842,8 +852,8 @@ chromium-llm_pkg_setup() {
 				die "Crubit requires dev-lang/rust (not rust-bin)"
 			fi
 			CRUBIT_PV="${RUST_SLOT}_p${CRUBIT_DATE}"
-			if ! has_version -b "~dev-util/crubit-${CRUBIT_PV}"; then
-				eerror "dev-util/crubit-${CRUBIT_PV} is required to build with Rust ${RUST_SLOT}."
+			if ! has_version -b "~dev-util/crubit-${CRUBIT_PV}${crubit_usedep}"; then
+				eerror "dev-util/crubit-${CRUBIT_PV}${crubit_usedep} is required to build with Rust ${RUST_SLOT}."
 				eerror "Install it, or select a Rust slot that has it with ERUST_SLOT_OVERRIDE."
 				die "dev-util/crubit-${CRUBIT_PV} is not installed"
 			fi
@@ -852,6 +862,13 @@ chromium-llm_pkg_setup() {
 				die "${crubit_bin} is missing; reinstall dev-util/crubit:${CRUBIT_PV}"
 			"${crubit_bin}" --help >/dev/null ||
 				die "cc_bindings_from_rs does not run; rebuild dev-util/crubit:${CRUBIT_PV} (dev-lang/rust:${RUST_SLOT} was probably rebuilt; emerge @preserved-rebuild does it when preserve-libs is on)"
+			if [[ -n ${CHROMIUM_RUST_API_FROM_CPP} ]]; then
+				crubit_bin="${BROOT}/usr/lib/crubit/${CRUBIT_PV}/bin/rs_bindings_from_cc"
+				[[ -x ${crubit_bin} ]] ||
+					die "${crubit_bin} is missing; reinstall dev-util/crubit:${CRUBIT_PV} with USE=rust-api-from-cpp"
+				"${crubit_bin}" --help >/dev/null ||
+					die "rs_bindings_from_cc does not run; rebuild dev-util/crubit:${CRUBIT_PV}"
+			fi
 
 			if tc-ld-is-mold; then
 				ewarn "Mold is currently not supported, it will not be used"
