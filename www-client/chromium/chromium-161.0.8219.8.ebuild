@@ -322,6 +322,8 @@ CHROMIUM_KEEPLIBS=(
 # kept as source.
 CHROMIUM_TS_DEFINITIONS_KEPT=(
 	tools/typescript/definitions/wallpaper.d.ts
+	# Written by hand in 161 (no "Generated from:"; it also declares chrome.runtime.onConnectExternal).
+	chrome/browser/resources/glic/extension/glic_private.d.ts
 )
 # Those of the eclass's list that 161 no longer has.
 CHROMIUM_KEEPLIBS_DROP=(
