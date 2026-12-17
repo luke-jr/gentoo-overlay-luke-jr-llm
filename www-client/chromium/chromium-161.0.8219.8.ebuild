@@ -206,6 +206,8 @@ CHROMIUM_PATCHES=(
 	# TranslateKit, the WASM TTS engine, component-extension JS updates
 	# and the remote DevTools front-end.
 	chromium-161-no-runtime-executable-downloads.patch
+	# A file gn gen reads that the lite tarball doesn't have (see the patch).
+	chromium-161-test-data-without-webui-json.patch
 	chromium-157-v8-metagen-resource-dir.patch
 	# V8's keyword table generator, for the system gperf (see the eclass's src_prepare).
 	chromium-156-v8-keywords-gperf.patch
