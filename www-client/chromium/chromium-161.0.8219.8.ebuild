@@ -41,6 +41,9 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 # CRUBIT_REVISION in tools/rust/update_rust.py (each Crubit version has its own slot). BDEPEND
 # names the one for RUST_MIN_VER, the only Rust that goes with LLVM_COMPAT.
 CRUBIT_DATE="20261126"
+# 161's CBOR reader and writer (Rust, no C++ fallback) use Crubit's rust_api_from_cpp
+# (rs_bindings_from_cc, dev-util/crubit[rust-api-from-cpp]): upstream's GN configuration.
+CHROMIUM_RUST_API_FROM_CPP=1
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
 # 161.0.8219.8 (refs/branch-heads/8219@{#24}): the newest tag of 161's branch with a tarball, from
@@ -249,10 +252,9 @@ CHROMIUM_COPIUM_PATCHES=(
 	cr152-unbundle-opus-devtools.patch
 	cr153-unbundle-opus-iamf.patch
 	cr156-unbundle-icu-remoting.patch
-	# 160 turns on Crubit's rust_api_from_cpp (rs_bindings_from_cc), which dev-util/crubit doesn't
-	# build; only the Rust ORB content sniffers (behind a feature flag, off by default) use it.
-	cr160-crubit-gn-disable-rust_api_from_cpp.patch
-	cr160-orb_sniffers-no-rust_api_from_cpp.patch
+	# (Not cr160-crubit-gn-disable-rust_api_from_cpp.patch and
+	# cr160-orb_sniffers-no-rust_api_from_cpp.patch, which 160 uses: 161 needs Crubit's
+	# rust_api_from_cpp, see CHROMIUM_RUST_API_FROM_CPP.)
 	# 160.0.8191.0's .gn names a vendored Python as a list (script_executable = [ ... ]), which
 	# the eclass's one-line substitution can't replace; this makes it "python3" again.
 	cr160-no-python-vendoring.patch
