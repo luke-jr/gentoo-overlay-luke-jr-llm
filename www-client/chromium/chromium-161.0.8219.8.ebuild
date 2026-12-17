@@ -210,6 +210,8 @@ CHROMIUM_PATCHES=(
 	chromium-161-test-data-without-webui-json.patch
 	# Keeps gn gen from evaluating the remoting host, which needs PipeWire (see the patch).
 	chromium-161-remoting-benchmark-enable-remoting.patch
+	# GN argument rust_api_from_cpp_clang_resource_dir (see the eclass's CHROMIUM_RUST_API_FROM_CPP).
+	chromium-161-rust-api-from-cpp-clang-resource-dir.patch
 	chromium-157-v8-metagen-resource-dir.patch
 	# V8's keyword table generator, for the system gperf (see the eclass's src_prepare).
 	chromium-156-v8-keywords-gperf.patch
