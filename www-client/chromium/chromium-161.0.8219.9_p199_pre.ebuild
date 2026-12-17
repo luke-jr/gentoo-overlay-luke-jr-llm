@@ -46,9 +46,10 @@ CRUBIT_DATE="20261126"
 CHROMIUM_RUST_API_FROM_CPP=1
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 161.0.8219.8 (refs/branch-heads/8219@{#24}): the newest tag of 161's branch with a tarball, from
-# Google's lite tarball of it. Google's Linux Beta is 161.0.8219.4 (2026-12-16; 8219@{#11}); the
-# tags after it add translations and changes for other platforms.
+# 161.0.8219.9, the 161 branch's newest tag (8219@{#105}), has no tarball: built from Google's
+# lite tarball of 161.0.8219.8 (8219@{#30}), the newest of 161, plus
+# files/chromium-161.0.8219.8-to-161.0.8219.9.patch (see its header).
+CHROMIUM_TARBALL_PV="161.0.8219.8"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
 # the version its built-in symbols generator is written for. Its Vulkan back-end's shaders are
@@ -195,9 +196,16 @@ LICENSE+=" IJG ISC LGPL-2 LGPL-2.1 MIT MPL-1.1 MPL-2.0 Ms-PL Old-MIT PSF-2 SGI-B
 LICENSE+=" Unicode-DFS-2015 Unlicense UoI-NCSA ZLIB libtiff openssl"
 LICENSE+=" rar? ( unRAR )"
 
-# Google's Linux Beta: no keywords (doc/chromium.md).
-SLOT="beta"
+# 161 is Google's Linux Beta (161.0.8219.4, 2026-12-16): no keywords (doc/chromium.md).
+# Sub-slot "fixes": upstream changes from after Google's release (the branch's).
+# Masking www-client/chromium:beta/fixes keeps only the builds of Google's releases in this slot.
+SLOT="beta/fixes"
 KEYWORDS=""
+
+# The 161 branch's changes after the 161.0.8219.9 tag, up to #199 (see its header).
+CHROMIUM_FIXES=(
+	chromium-161.0.8219.9-branch-fixes.patch
+)
 
 # The overlay's patches, after the Gentoo patchset's common ones.
 CHROMIUM_PATCHES=(
