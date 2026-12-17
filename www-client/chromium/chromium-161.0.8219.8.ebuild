@@ -248,6 +248,8 @@ CHROMIUM_PATCHES=(
 	# Crubit's ctor (since 20261124) uses core::mem::DropGuard (stable only since Rust 1.100): allow the
 	# feature, which dev-util/crubit enables for older Rusts (see the patch).
 	chromium-160-crubit-drop-guard-feature.patch
+	# ... and so do Crubit's cc_std modules (rust_api_from_cpp): enabled in that crate.
+	chromium-161-crubit-cc-std-drop-guard.patch
 )
 
 # Copium's patches (with the system toolchain).
