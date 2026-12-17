@@ -1,9 +1,9 @@
 Chromium 161.0.8219.9 + the later changes of its release branch, up to
-9cfac5a0d0b68fac48fe6c2b355ca0a3d5461cc7 (refs/branch-heads/8219@{#224}), for the
+cd8b5a1b1e1ef4b44b0afe966d651cd559fb844e (refs/branch-heads/8219@{#236}), for the
 161.0.8219.9 tree (the chromium-161.0.8219.8-lite.tar.xz tarball, upgrade patches:
-chromium-161.0.8219.8-to-161.0.8219.9.patch). The newest change it carries is 8219@{#221}.
+chromium-161.0.8219.8-to-161.0.8219.9.patch). The newest change it carries is 8219@{#236}.
 
-Generated from the upstream diffs chromium/src refs/tags/161.0.8219.9..9cfac5a0d0b6 and the
+Generated from the upstream diffs chromium/src refs/tags/161.0.8219.9..cd8b5a1b1e1e and the
 dependencies whose DEPS revision changed: third_party/fontconfig/src
 bb21be622280..2be020f47423 (under third_party/fontconfig/src/), Skia
 8ab3318ee56e..140960a2cd66 (under third_party/skia/), V8 6b645a9c26e4..5c08698e9a53 (under
@@ -65,6 +65,12 @@ Commits contributing to it (oldest first):
   964e1eabfa08 [M161] [SASw][Desktop] Record account switching promo UI metrics (8219@{#219})
   859ff6d9bb81 [M161] [SASw][Desktop] Record confirmation bubble UI metrics (8219@{#220})
   0938aca0af24 [M161] [SASw][Desktop] Record switch-back row and dialog metrics (8219@{#221})
+  3f7668682843 [M161] Retarget boundary event targets removed from any shadow tree (8219@{#225})
+  6714b49aef09 [M161] [CustomizeChrome] Draw the color swatch focus ring around the circle (8219@{#227})
+  a2cf5e11fd72 [M161] [Omnibox Everywhere] [1/6] Add taskbar pin nudge prefs and eligibility (8219@{#228})
+  2655c72384fa [M161] [NTP] Stop trailing widget from widening the widget grid (8219@{#232})
+  42804a2a5aca [M161] [MediaStream] Use uint64_t component IDs and validate adapter map keys (8219@{#234})
+  cd8b5a1b1e1e [M161] [ContextualTasks] Inset clipped debug borders (8219@{#236})
 Dependency commits of those rolls that touch kept files:
   77d0ebada5df Fix out-of-bounds access in FcCharSetMerge when merging page 0xffff (third_party/fontconfig/src: src/fccharset.c)
   abe3569c086f NEWS: record the 2.18.4 release (third_party/fontconfig/src: NEWS)
@@ -90,7 +96,7 @@ Dependency commits of those rolls that touch kept files:
   5c08698e9a53 Version 16.1.169.2 (V8: include/v8-version.h)
 
 Checked: applies to the 161.0.8219.9 tree; every patched file is byte-identical to its
-version at 9cfac5a0d0b6 (or third_party/fontconfig/src's 2be020f47423) (or Skia's
+version at cd8b5a1b1e1e (or third_party/fontconfig/src's 2be020f47423) (or Skia's
 140960a2cd66) (or V8's 5c08698e9a53).
 
 Apply with git apply.
@@ -1281,10 +1287,10 @@ index 3b3d7d8e..9c7decc 100644
    override updated(changedProperties: PropertyValues<this>) {
 diff --git a/chrome/browser/resources/contextual_tasks/extension/debug_ui_borders.ts b/chrome/browser/resources/contextual_tasks/extension/debug_ui_borders.ts
 new file mode 100644
-index 0000000..242f071
+index 0000000..33388ce
 --- /dev/null
 +++ b/chrome/browser/resources/contextual_tasks/extension/debug_ui_borders.ts
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,190 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1293,12 +1299,25 @@ index 0000000..242f071
 +
 +const DEBUG_UI_BORDERS_ATTR = 'debug-ui-borders';
 +
++const BORDER_STYLE_PROPS = [
++  '--debug-ui-border-top',
++  '--debug-ui-border-right',
++  '--debug-ui-border-bottom',
++  '--debug-ui-border-left',
++  '--debug-ui-border-radius',
++] as const;
++
 +export interface DebugUiBorderOptions {
 +  // Border radius matching the host container's rounded clip (e.g. '50%',
 +  // '9999px', or '12px'). Defaults to '0'.
 +  borderRadius?: string;
++  // Border radius applied when the visible frame is at least 72x72.
++  largeBorderRadius?: string;
 +}
 +
++const SETTLE_REMEASURE_DELAY_MS = 400;
++
++let intersectionThresholds: number[]|null = null;
 +let activeObservers = 0;
 +
 +function isDebugUiBordersEnabled(): boolean {
@@ -1307,10 +1326,91 @@ index 0000000..242f071
 +      loadTimeData.getBoolean('debugUiBordersEnabled');
 +}
 +
++function getIntersectionThresholds(): number[] {
++  if (!intersectionThresholds) {
++    intersectionThresholds = Array.from({length: 101}, (_, i) => i / 100);
++  }
++  return intersectionThresholds;
++}
++
++function resolveBorderRadius(
++    width: number, height: number, options: DebugUiBorderOptions): string {
++  if (options.largeBorderRadius && width >= 72 && height >= 72) {
++    return options.largeBorderRadius;
++  }
++  return options.borderRadius ?? '0';
++}
++
++function applyBorderGeometry(
++    rect: DOMRectReadOnly, options: DebugUiBorderOptions) {
++  const vw = window.innerWidth;
++  const vh = window.innerHeight;
++  if (rect.width <= 0 || rect.height <= 0 || vw <= 0 || vh <= 0) {
++    return;
++  }
++
++  const rawLeft = Math.max(0, rect.left);
++  const rawTop = Math.max(0, rect.top);
++  const rawRight = Math.max(0, vw - rect.right);
++  const rawBottom = Math.max(0, vh - rect.bottom);
++
++  let left = rawLeft;
++  let top = rawTop;
++  let right = rawRight;
++  let bottom = rawBottom;
++
++  // Circular frames apply a symmetric inset on all four sides so the border
++  // stays centered on the icon inside any offset circular parent clip, unless
++  // the inset would collapse the box (e.g. partially scrolled offscreen).
++  // Non-circular clipped edges and heavily clipped circular frames add 1px so
++  // integer rounding of intersectionRect stays inside the ancestor clip.
++  const maxClip = Math.max(rawLeft, rawTop, rawRight, rawBottom);
++  const symmetricInset = maxClip > 0 ? maxClip + 0.5 : 0;
++  if (options.borderRadius === '50%' && symmetricInset * 2 < Math.min(vw, vh)) {
++    left = symmetricInset;
++    top = symmetricInset;
++    right = symmetricInset;
++    bottom = symmetricInset;
++  } else {
++    if (rawLeft > 0) {
++      left += 1;
++    }
++    if (rawTop > 0) {
++      top += 1;
++    }
++    if (rawRight > 0) {
++      right += 1;
++    }
++    if (rawBottom > 0) {
++      bottom += 1;
++    }
++  }
++
++  const style = document.documentElement.style;
++  style.setProperty('--debug-ui-border-top', `${top}px`);
++  style.setProperty('--debug-ui-border-right', `${right}px`);
++  style.setProperty('--debug-ui-border-bottom', `${bottom}px`);
++  style.setProperty('--debug-ui-border-left', `${left}px`);
++  style.setProperty(
++      '--debug-ui-border-radius',
++      resolveBorderRadius(rect.width, rect.height, options));
++}
++
++function clearBorderStyleProps() {
++  const style = document.documentElement.style;
++  for (const prop of BORDER_STYLE_PROPS) {
++    style.removeProperty(prop);
++  }
++}
++
 +/**
 + * Checks `loadTimeData` on mount to determine whether Chrome-rendered UI debug
-+ * borders are enabled for the current profile, outlining the frame via the
-+ * `debug-ui-borders` attribute on `document.documentElement`.
++ * borders are enabled for the current profile, outlining the visible bounds of
++ * the iframe via the `debug-ui-borders` attribute on
++ * `document.documentElement`.
++ *
++ * Uses `IntersectionObserver` to stay inside ancestor `overflow: hidden` clips
++ * and matches the container's `borderRadius` so dashed borders stay unclipped.
 + *
 + * Returns a cleanup callback to invoke from `disconnectedCallback()`.
 + */
@@ -1326,17 +1426,58 @@ index 0000000..242f071
 +  const root = document.documentElement;
 +  root.setAttribute(DEBUG_UI_BORDERS_ATTR, '');
 +  root.style.setProperty(
-+      '--debug-ui-border-radius', options.borderRadius ?? '0');
++      '--debug-ui-border-radius',
++      resolveBorderRadius(window.innerWidth, window.innerHeight, options));
++
++  let intersectionObserver: IntersectionObserver|null =
++      new IntersectionObserver(entries => {
++        if (!isActive) {
++          return;
++        }
++        const entry = entries[entries.length - 1];
++        if (entry) {
++          applyBorderGeometry(entry.intersectionRect, options);
++        }
++      }, {threshold: getIntersectionThresholds()});
++  intersectionObserver.observe(root);
++
++  const remeasure = () => {
++    if (!isActive || !intersectionObserver) {
++      return;
++    }
++    intersectionObserver.unobserve(root);
++    intersectionObserver.observe(root);
++  };
++
++  let resizeObserver: ResizeObserver|null = new ResizeObserver(remeasure);
++  resizeObserver.observe(root);
++  window.addEventListener('resize', remeasure);
++
++  // Re-measure once after initial mount so host container expand transitions
++  // settle to their final visible bounds.
++  let settleTimerId: number|null = window.setTimeout(() => {
++    settleTimerId = null;
++    remeasure();
++  }, SETTLE_REMEASURE_DELAY_MS);
 +
 +  return () => {
 +    if (!isActive) {
 +      return;
 +    }
 +    isActive = false;
++    if (settleTimerId !== null) {
++      window.clearTimeout(settleTimerId);
++      settleTimerId = null;
++    }
++    intersectionObserver?.disconnect();
++    intersectionObserver = null;
++    resizeObserver?.disconnect();
++    resizeObserver = null;
++    window.removeEventListener('resize', remeasure);
 +    activeObservers = Math.max(0, activeObservers - 1);
 +    if (activeObservers === 0) {
 +      document.documentElement.removeAttribute(DEBUG_UI_BORDERS_ATTR);
-+      document.documentElement.style.removeProperty('--debug-ui-border-radius');
++      clearBorderStyleProps();
 +    }
 +  };
 +}
@@ -1381,7 +1522,7 @@ index 1dc3c07..a9120f9 100644
  
    private isDarkModeEnabled_(): boolean {
 diff --git a/chrome/browser/resources/contextual_tasks/extension/lens_chip_app.ts b/chrome/browser/resources/contextual_tasks/extension/lens_chip_app.ts
-index 98bacfb0..44c0a07 100644
+index 98bacfb0..efce227a 100644
 --- a/chrome/browser/resources/contextual_tasks/extension/lens_chip_app.ts
 +++ b/chrome/browser/resources/contextual_tasks/extension/lens_chip_app.ts
 @@ -12,6 +12,7 @@
@@ -1400,16 +1541,18 @@ index 98bacfb0..44c0a07 100644
  
    override connectedCallback() {
      super.connectedCallback();
-@@ -67,6 +69,8 @@
+@@ -67,6 +69,10 @@
          callbackRouter.onLensCropUpdated.addListener((dataUri: Url) => {
            this.dataUri = dataUri;
          }));
-+    this.stopObservingDebugUiBorders_ =
-+        applyDebugUiBorders({borderRadius: '12px'});
++    this.stopObservingDebugUiBorders_ = applyDebugUiBorders({
++      borderRadius: '12px',
++      largeBorderRadius: '20px',
++    });
    }
  
    override disconnectedCallback() {
-@@ -77,6 +81,8 @@
+@@ -77,6 +83,8 @@
        callbackRouter.removeListener(id);
      }
      this.listenerIds_ = [];
@@ -2610,6 +2753,55 @@ index ae2dc381..448bdfa 100644
      const {callbackRouter} = launchpadProxyFactory.getInstance();
      this.listenerIds_.push(
          callbackRouter.onTasksChanged.addListener((tasks: LaunchpadTask[]) => {
+diff --git a/chrome/browser/resources/new_tab_page/modules/widget_platform/widget_platform.ts b/chrome/browser/resources/new_tab_page/modules/widget_platform/widget_platform.ts
+index 39ef3d5..44fde8f 100644
+--- a/chrome/browser/resources/new_tab_page/modules/widget_platform/widget_platform.ts
++++ b/chrome/browser/resources/new_tab_page/modules/widget_platform/widget_platform.ts
+@@ -484,11 +484,14 @@
+     const breakpointCols = this.computeBreakpointCols_();
+     // Of the columns that fit, use as many as pack the cards best: a single
+     // row of cards is centered without empty trailing tracks, and several
+-    // rows leave as few holes as possible. When trailing slotted elements are
+-    // present, keep the full breakpoint width so the final slotted element can
+-    // span any remaining columns. Cards can still be resized across all columns
+-    // that fit, since the column count follows their spans. All tracks share
+-    // the same width so spans are exact multiples of a cell;
++    // rows leave as few holes as possible. Below several rows of cards,
++    // trailing slotted elements never add columns of their own: they flow into
++    // the columns the cards use, so that they never sit in a column that holds
++    // no card. After a single row of cards, each one adds a single column to
++    // that row, as long as it fits, and with no cards at all, they get every
++    // column that fits. Cards can still be resized across all columns that
++    // fit, since the column count follows their spans. All tracks share the
++    // same width so spans are exact multiples of a cell;
+     // `<ntp-module-wrapper>` sizes each module and sets its `format` from its
+     // span.
+     let cols: number;
+@@ -496,12 +499,19 @@
+       // Keep the column count stable while dragging, so that the cached drag
+       // geometry stays valid, unless fewer columns fit now.
+       cols = Math.min(this.activeColumnCount_, breakpointCols);
+-    } else if (this.getSlottedElements_().length > 0) {
+-      cols = breakpointCols;
++    } else if (this.visibleEntries_.length === 0) {
++      cols = this.getSlottedElements_().length > 0 ? breakpointCols : 0;
+     } else {
+-      cols = pickOptimalColumns(
+-          this.visibleEntries_.map(entry => entry.key), breakpointCols,
+-          this.getCardSpans_(breakpointCols));
++      const order = this.visibleEntries_.map(entry => entry.key);
++      const spans = this.getCardSpans_(breakpointCols);
++      cols = pickOptimalColumns(order, breakpointCols, spans);
++      const totalColSpan =
++          [...spans.values()].reduce((sum, span) => sum + span.colSpan, 0);
++      // The cards fit a single row.
++      if (totalColSpan <= breakpointCols) {
++        cols =
++            Math.min(breakpointCols, cols + this.getSlottedElements_().length);
++      }
+     }
+ 
+     // Skip no-op recomputations, e.g. `resize` events that do not cross a
 diff --git a/chrome/browser/resources/new_tab_page/new_tab_page.ts b/chrome/browser/resources/new_tab_page/new_tab_page.ts
 index 8a48043..487e0c8 100644
 --- a/chrome/browser/resources/new_tab_page/new_tab_page.ts
@@ -2866,6 +3058,29 @@ index 9f9a5cc..281b5118 100644
        this.updateUrlEmphasisFromMatch_();
        this.popupPageHandler_.logEscapeAction(
            OmniboxEscapeAction.kRevertTemporaryText);
+diff --git a/chrome/browser/resources/side_panel/customize_chrome/appearance.css b/chrome/browser/resources/side_panel/customize_chrome/appearance.css
+index 454f6fc..ff35618 100644
+--- a/chrome/browser/resources/side_panel/customize_chrome/appearance.css
++++ b/chrome/browser/resources/side_panel/customize_chrome/appearance.css
+@@ -185,13 +185,16 @@
+     margin-top: 16px;
+   }
+ 
+-  /* No tile behind the color swatches, just a thin border on each. The
+-   * custom color swatch is filled until a color is picked. */
++  /* No tile behind the color swatches, just a thin border on each, and the
++   * focus ring hugs the swatch. The custom color swatch is filled until a
++   * color is picked. */
+   cr-theme-color-picker {
+     --color-theme-color-picker-option-background: transparent;
+     --cr-theme-color-picker-custom-color-background:
+         var(--color-sys-surface-container-lowest);
+     --cr-theme-color-swatch-border: 1px solid
+         var(--color-sys-surface-container-highest);
++    --cr-theme-color-swatch-focus-outline: 2px solid
++        var(--cr-focus-outline-color);
+   }
+ }
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/button_label.css b/chrome/browser/resources/side_panel/customize_chrome/button_label.css
 index 2b452a7..c108eec 100644
 --- a/chrome/browser/resources/side_panel/customize_chrome/button_label.css
@@ -4510,10 +4725,42 @@ index 9d2bddb9..396afc5 100644
    // presses escape.
    bool in_revert_ = false;
 diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn b/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn
-index 44e30e6..0e553e7 100644
+index 44e30e6..c301a114 100644
 --- a/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn
 +++ b/chrome/browser/ui/omnibox/omnibox_everywhere/BUILD.gn
-@@ -248,6 +248,9 @@
+@@ -50,6 +50,7 @@
+     "omnibox_everywhere_fre_controller.h",
+     "omnibox_everywhere_icon.h",
+     "omnibox_everywhere_region_select_overlay.h",
++    "omnibox_everywhere_taskbar_pin_controller.h",
+     "omnibox_everywhere_ui_manager.h",
+     "omnibox_everywhere_window_drag_controller.h",
+   ]
+@@ -92,6 +93,7 @@
+     "omnibox_everywhere_feedback.h",
+     "omnibox_everywhere_fre_controller.cc",
+     "omnibox_everywhere_region_select_overlay.cc",
++    "omnibox_everywhere_taskbar_pin_controller.cc",
+     "omnibox_everywhere_ui_manager.cc",
+     "omnibox_everywhere_widget_delegate.cc",
+     "omnibox_everywhere_widget_delegate.h",
+@@ -190,6 +192,7 @@
+       "omnibox_everywhere_icon_unittest.cc",
+       "omnibox_everywhere_prefs_unittest.cc",
+       "omnibox_everywhere_region_select_overlay_unittest.cc",
++      "omnibox_everywhere_taskbar_pin_controller_unittest.cc",
+       "omnibox_everywhere_ui_manager_unittest.cc",
+       "omnibox_everywhere_widget_delegate_unittest.cc",
+       "omnibox_everywhere_window_drag_controller_unittest.cc",
+@@ -232,6 +235,7 @@
+       "//components/vector_icons",
+       "//content/test:test_support",
+       "//skia",
++      "//testing/gmock",
+       "//testing/gtest",
+       "//third_party/blink/public/common:headers",
+       "//ui/base/emoji",
+@@ -248,6 +252,9 @@
        "//ui/views:test_support",
        "//ui/views/controls/webview",
      ]
@@ -4647,6 +4894,57 @@ index c59007e..6d0e9c9 100644
                         base::expected<CurrentWindow, WindowUnavailable> window);
  
    const raw_ref<DesktopWindowService> service_;
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.cc b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.cc
+index 30ede0740..fdd44c0 100644
+--- a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.cc
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.cc
+@@ -82,6 +82,9 @@
+   registry->RegisterBooleanPref(kOmniboxEverywhereEphemeralModel, false);
+ #endif
+   registry->RegisterFilePathPref(kLastTargetProfileDir, base::FilePath());
++  registry->RegisterIntegerPref(kTaskbarPinNudgeQueryCount, 0);
++  registry->RegisterBooleanPref(kTaskbarPinNudgeDismissed, false);
++  registry->RegisterIntegerPref(kTaskbarPinNudgeIgnoreCount, 0);
+ }
+ 
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -332,6 +335,9 @@
+       kOmniboxEverywhereLaunchOnStartup,
+       kOmniboxEverywhereEphemeralModel,
+       kLastTargetProfileDir,
++      kTaskbarPinNudgeQueryCount,
++      kTaskbarPinNudgeDismissed,
++      kTaskbarPinNudgeIgnoreCount,
+   };
+   for (std::string_view pref_name : kLocalStatePrefsToClear) {
+     if (local_state->FindPreference(pref_name)) {
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h
+index 59195fa..e83909d1 100644
+--- a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h
+@@ -89,6 +89,22 @@
+ inline constexpr char kLastTargetProfileDir[] =
+     "omnibox_everywhere.last_target_profile_dir";
+ 
++// Local State preferences for the Windows taskbar pinning nudge.
++//
++// Integer preference counting the queries completed toward the next offer of
++// the nudge. It stops at the offer threshold and restarts from zero when an
++// offer is ignored, so it is not a lifetime query count.
++inline constexpr char kTaskbarPinNudgeQueryCount[] =
++    "omnibox_everywhere.taskbar_pin_nudge_query_count";
++// Boolean preference specifying whether the nudge was permanently dismissed
++// and must never be offered again.
++inline constexpr char kTaskbarPinNudgeDismissed[] =
++    "omnibox_everywhere.taskbar_pin_nudge_dismissed";
++// Integer preference counting the offers of the nudge that the user saw and
++// ignored.
++inline constexpr char kTaskbarPinNudgeIgnoreCount[] =
++    "omnibox_everywhere.taskbar_pin_nudge_ignore_count";
++
+ // Boolean preference specifying whether the overall First Run Experience (FRE)
+ // modal for Omnibox Everywhere has been dismissed or completed.
+ inline constexpr char kFreDismissed[] = "omnibox_everywhere.fre_dismissed";
 diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_region_select_overlay.cc b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_region_select_overlay.cc
 index f89b842..d6a0278 100644
 --- a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_region_select_overlay.cc
@@ -4960,6 +5258,278 @@ index a4429e3..71995a6 100644
    // The widgets that show a screenshot, in the order of `display_slices_`.
    std::vector<std::unique_ptr<views::Widget>> widgets_;
    // The widgets on the displays that have to be shared first.
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_taskbar_pin_controller.cc b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_taskbar_pin_controller.cc
+new file mode 100644
+index 0000000..15504ae5
+--- /dev/null
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_taskbar_pin_controller.cc
+@@ -0,0 +1,157 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_taskbar_pin_controller.h"
++
++#include <utility>
++
++#include "base/callback_list.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
++#include "components/prefs/pref_service.h"
++
++namespace omnibox_everywhere {
++
++OmniboxEverywhereTaskbarPinController::OmniboxEverywhereTaskbarPinController(
++    PrefService& local_state,
++    ShouldOfferCallback should_offer_callback)
++    : local_state_(local_state),
++      should_offer_callback_(std::move(should_offer_callback)) {}
++
++OmniboxEverywhereTaskbarPinController::
++    ~OmniboxEverywhereTaskbarPinController() = default;
++
++bool OmniboxEverywhereTaskbarPinController::IsPersistentMode() const {
++  // TODO(crbug.com/575412280): Handle ephemeral mode changing while Chrome is
++  // running.
++  return !local_state_->GetBoolean(prefs::kOmniboxEverywhereEphemeralModel);
++}
++
++bool OmniboxEverywhereTaskbarPinController::IsRetired() const {
++  return local_state_->GetBoolean(prefs::kTaskbarPinNudgeDismissed) ||
++         local_state_->GetInteger(prefs::kTaskbarPinNudgeIgnoreCount) >=
++             kMaxIgnoreCount;
++}
++
++bool OmniboxEverywhereTaskbarPinController::IsPrefEligible() const {
++  if (!IsPersistentMode() || IsRetired()) {
++    return false;
++  }
++  const int threshold =
++      local_state_->GetInteger(prefs::kTaskbarPinNudgeIgnoreCount) == 0
++          ? kInitialQueryThreshold
++          : kRepromptQueryCooldown;
++  return local_state_->GetInteger(prefs::kTaskbarPinNudgeQueryCount) >=
++         threshold;
++}
++
++void OmniboxEverywhereTaskbarPinController::OnQueryCompleted() {
++  if (!IsPersistentMode() || IsRetired()) {
++    return;
++  }
++
++  if (state_ == TaskbarPinNudgeState::kOffer &&
++      std::exchange(impression_recorded_in_session_, false)) {
++    RecordIgnore();
++    SetState(TaskbarPinNudgeState::kHidden);
++    return;
++  }
++
++  // Counting past the threshold would only write Local State on every query
++  // for users the OS never lets us prompt.
++  if (!IsPrefEligible()) {
++    local_state_->SetInteger(
++        prefs::kTaskbarPinNudgeQueryCount,
++        local_state_->GetInteger(prefs::kTaskbarPinNudgeQueryCount) + 1);
++  }
++}
++
++void OmniboxEverywhereTaskbarPinController::MaybeCheckEligibility() {
++  if (!IsPrefEligible()) {
++    // The OS answer is only cached for the current run-up to an offer, so
++    // that a new one (e.g. after the preferences are reset) asks again.
++    os_ineligible_ = false;
++    return;
++  }
++  if (state_ != TaskbarPinNudgeState::kHidden || os_ineligible_ ||
++      !should_offer_check_.IsCancelled() || !should_offer_callback_) {
++    return;
++  }
++
++  should_offer_check_.Reset(base::BindOnce(
++      &OmniboxEverywhereTaskbarPinController::OnShouldOfferResult,
++      base::Unretained(this)));
++  should_offer_callback_.Run(should_offer_check_.callback());
++}
++
++bool OmniboxEverywhereTaskbarPinController::RecordImpression() {
++  if (state_ != TaskbarPinNudgeState::kOffer) {
++    return false;
++  }
++  impression_recorded_in_session_ = true;
++  return true;
++}
++
++void OmniboxEverywhereTaskbarPinController::OnDismissClicked() {
++  if (state_ == TaskbarPinNudgeState::kHidden) {
++    return;
++  }
++
++  should_offer_check_.Cancel();
++  impression_recorded_in_session_ = false;
++  local_state_->SetBoolean(prefs::kTaskbarPinNudgeDismissed, true);
++  SetState(TaskbarPinNudgeState::kHidden);
++}
++
++void OmniboxEverywhereTaskbarPinController::EndSession() {
++  // A result that arrives after the session ended must not show the offer,
++  // and the next session re-checks in case the user pinned Omnibox Everywhere
++  // manually in the meantime.
++  should_offer_check_.Cancel();
++  if (state_ != TaskbarPinNudgeState::kOffer) {
++    return;
++  }
++  if (std::exchange(impression_recorded_in_session_, false)) {
++    RecordIgnore();
++  }
++  SetState(TaskbarPinNudgeState::kHidden);
++}
++
++base::CallbackListSubscription
++OmniboxEverywhereTaskbarPinController::RegisterStateChangedCallback(
++    base::RepeatingCallback<void(TaskbarPinNudgeState)> callback) {
++  return state_changed_callbacks_.Add(std::move(callback));
++}
++
++void OmniboxEverywhereTaskbarPinController::SetState(
++    TaskbarPinNudgeState new_state) {
++  if (state_ == new_state) {
++    return;
++  }
++  state_ = new_state;
++  state_changed_callbacks_.Notify(state_);
++}
++
++void OmniboxEverywhereTaskbarPinController::RecordIgnore() {
++  should_offer_check_.Cancel();
++  local_state_->SetInteger(
++      prefs::kTaskbarPinNudgeIgnoreCount,
++      local_state_->GetInteger(prefs::kTaskbarPinNudgeIgnoreCount) + 1);
++  // Restart the count so that it measures the re-prompt cooldown.
++  local_state_->SetInteger(prefs::kTaskbarPinNudgeQueryCount, 0);
++}
++
++void OmniboxEverywhereTaskbarPinController::OnShouldOfferResult(
++    bool should_offer) {
++  if (!should_offer) {
++    os_ineligible_ = true;
++    return;
++  }
++  if (state_ == TaskbarPinNudgeState::kHidden && IsPrefEligible()) {
++    SetState(TaskbarPinNudgeState::kOffer);
++  }
++}
++
++}  // namespace omnibox_everywhere
+diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_taskbar_pin_controller.h b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_taskbar_pin_controller.h
+new file mode 100644
+index 0000000..20d47a6
+--- /dev/null
++++ b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_taskbar_pin_controller.h
+@@ -0,0 +1,103 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_OMNIBOX_OMNIBOX_EVERYWHERE_OMNIBOX_EVERYWHERE_TASKBAR_PIN_CONTROLLER_H_
++#define CHROME_BROWSER_UI_OMNIBOX_OMNIBOX_EVERYWHERE_OMNIBOX_EVERYWHERE_TASKBAR_PIN_CONTROLLER_H_
++
++#include "base/callback_list.h"
++#include "base/cancelable_callback.h"
++#include "base/functional/callback.h"
++#include "base/memory/raw_ref.h"
++
++class PrefService;
++
++namespace omnibox_everywhere {
++
++// Visual state of the Windows taskbar pinning nudge chin.
++enum class TaskbarPinNudgeState {
++  kHidden = 0,
++  kOffer = 1,
++};
++
++// Manages the query-count triggers, OS eligibility caching, and ignore
++// cooldown for the Omnibox Everywhere Windows taskbar pinning nudge.
++class OmniboxEverywhereTaskbarPinController {
++ public:
++  // Queries the user must complete before the nudge is first offered.
++  static constexpr int kInitialQueryThreshold = 2;
++  // Queries the user must complete after ignoring an offer before the nudge
++  // is offered again.
++  static constexpr int kRepromptQueryCooldown = 10;
++  // Offers the user can ignore before the nudge is never offered again.
++  static constexpr int kMaxIgnoreCount = 2;
++
++  using ShouldOfferCallback =
++      base::RepeatingCallback<void(base::OnceCallback<void(bool)>)>;
++
++  // `local_state` must outlive this controller.
++  OmniboxEverywhereTaskbarPinController(
++      PrefService& local_state,
++      ShouldOfferCallback should_offer_callback);
++  OmniboxEverywhereTaskbarPinController(
++      const OmniboxEverywhereTaskbarPinController&) = delete;
++  OmniboxEverywhereTaskbarPinController& operator=(
++      const OmniboxEverywhereTaskbarPinController&) = delete;
++  ~OmniboxEverywhereTaskbarPinController();
++
++  TaskbarPinNudgeState state() const { return state_; }
++
++  // Records a successful query completion in persistent mode. A query
++  // submitted while a seen offer is showing counts as ignoring that offer.
++  void OnQueryCompleted();
++
++  // Starts the asynchronous OS pin eligibility check if Local State
++  // preferences indicate the nudge is due and the OS has not already ruled it
++  // out in this Chrome session. Called when a session starts.
++  void MaybeCheckEligibility();
++
++  // Records that the nudge offer was visibly rendered in the current active
++  // session. Only an offer with a recorded impression counts as ignored when
++  // the session ends. Returns false if no offer is showing.
++  bool RecordImpression();
++
++  // Permanently dismisses the nudge after the user clicks "X".
++  void OnDismissClicked();
++
++  // Ends the current active session (called when the widget demotes,
++  // minimizes, closes, or is destroyed). Hides the offer, and records an
++  // ignore if it was shown without interaction.
++  void EndSession();
++
++  // Registers a callback notified whenever `state()` changes.
++  base::CallbackListSubscription RegisterStateChangedCallback(
++      base::RepeatingCallback<void(TaskbarPinNudgeState)> callback);
++
++ private:
++  bool IsPersistentMode() const;
++  // Whether the nudge was dismissed or ignored too often to ever be offered.
++  bool IsRetired() const;
++  bool IsPrefEligible() const;
++  void SetState(TaskbarPinNudgeState new_state);
++  void RecordIgnore();
++  void OnShouldOfferResult(bool should_offer);
++
++  const raw_ref<PrefService> local_state_;
++  ShouldOfferCallback should_offer_callback_;
++
++  TaskbarPinNudgeState state_ = TaskbarPinNudgeState::kHidden;
++  // Set when the OS reports that pinning cannot be offered (e.g. already
++  // pinned), which is not expected to change while Chrome is running. Cleared
++  // whenever the preferences say the nudge is not due.
++  bool os_ineligible_ = false;
++  bool impression_recorded_in_session_ = false;
++  // Pending while an OS eligibility check is in flight.
++  base::CancelableOnceCallback<void(bool)> should_offer_check_;
++
++  base::RepeatingCallbackList<void(TaskbarPinNudgeState)>
++      state_changed_callbacks_;
++};
++
++}  // namespace omnibox_everywhere
++
++#endif  // CHROME_BROWSER_UI_OMNIBOX_OMNIBOX_EVERYWHERE_OMNIBOX_EVERYWHERE_TASKBAR_PIN_CONTROLLER_H_
 diff --git a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_ui_manager.cc b/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_ui_manager.cc
 index cfe49225..a9e796c 100644
 --- a/chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_ui_manager.cc
@@ -8526,6 +9096,281 @@ index 12e444d..5d389342 100644
    ReplaceTextInNode(text_node, start.OffsetInContainerNode(),
                      end.OffsetInContainerNode() - start.OffsetInContainerNode(),
                      replacement_text, password_echo_behavior);
+diff --git a/third_party/blink/renderer/core/input/boundary_event_dispatcher.cc b/third_party/blink/renderer/core/input/boundary_event_dispatcher.cc
+index e8fe0da..9bdb529 100644
+--- a/third_party/blink/renderer/core/input/boundary_event_dispatcher.cc
++++ b/third_party/blink/renderer/core/input/boundary_event_dispatcher.cc
+@@ -14,6 +14,7 @@
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
+ #include "third_party/blink/renderer/core/input/event_handling_util.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ 
+@@ -39,6 +40,24 @@
+   return DynamicTo<HTMLFrameOwnerElement>(child_frame->Owner());
+ }
+ 
++bool AreSameDocumentOrOrigin(const Node& target, const Node& related) {
++  if (RuntimeEnabledFeatures::ClearCrossDocumentRelatedTargetEnabled()) {
++    return &target.GetDocument() == &related.GetDocument();
++  }
++  const ExecutionContext* target_context = target.GetExecutionContext();
++  const ExecutionContext* related_context = related.GetExecutionContext();
++  if (!target_context || !related_context) {
++    return false;
++  }
++  if (target_context == related_context) {
++    return true;
++  }
++  const SecurityOrigin* target_origin = target_context->GetSecurityOrigin();
++  const SecurityOrigin* related_origin = related_context->GetSecurityOrigin();
++  return target_origin->CanAccess(related_origin) &&
++         related_origin->CanAccess(target_origin);
++}
++
+ void BuildAncestorChain(EventTarget* target,
+                         HeapVector<Member<Node>, 20>* ancestors) {
+   if (!event_handling_util::IsInDocument(target))
+@@ -82,6 +101,78 @@
+ 
+ }  // namespace
+ 
++// Snapshots an Element and its enclosing shadow-host chain (innermost to
++// outermost) before dispatching events. Removing a node from a shadow tree
++// resets its TreeScope to the Document, which would stop
++// EventPath::AdjustForRelatedTarget() from retargeting it. Resolve() walks
++// outermost-to-innermost and falls back to the outermost host whose link broke
++// (matching TouchEventManager::ResolveValidTarget()).
++//
++// TODO(https://crbug.com/597446074): Consider replacing local tracking with a
++// closer integration of cached nodes with DOM changes.
++class BoundaryEventDispatcher::TrackedElement {
++  STACK_ALLOCATED();
++
++ public:
++  explicit TrackedElement(Element* element) : element_(element) {
++    if (!element_ ||
++        !RuntimeEnabledFeatures::RetargetBoundaryEventTargetsEnabled()) {
++      return;
++    }
++    for (Element* host = element_->OwnerShadowHost(); host;
++         host = host->OwnerShadowHost()) {
++      shadow_hosts_.push_back(host);
++    }
++  }
++
++  Element* Raw() const { return element_; }
++
++  Element* Resolve() const {
++    if (!element_ || shadow_hosts_.empty()) {
++      return element_;
++    }
++    for (wtf_size_t i = shadow_hosts_.size(); i > 0; --i) {
++      Element* host = shadow_hosts_[i - 1];
++      Element* inner = (i == 1) ? element_ : shadow_hosts_[i - 2].Get();
++      if (inner->OwnerShadowHost() != host) {
++        return host;
++      }
++    }
++    return element_;
++  }
++
++  // Resolves this element for use as `relatedTarget` of an event dispatched at
++  // `target`. Also re-checks the document/origin in case an earlier listener
++  // adopted either node into another document, since
++  // EventPath::AdjustForRelatedTarget() skips retargeting across documents.
++  Element* ResolveFor(const Node* target) const {
++    Element* resolved = Resolve();
++    if (!RuntimeEnabledFeatures::RetargetBoundaryEventTargetsEnabled() ||
++        !target || !resolved) {
++      return resolved;
++    }
++    if (RuntimeEnabledFeatures::ClearCrossOriginRelatedTargetEnabled() &&
++        !AreSameDocumentOrOrigin(*target, *resolved)) {
++      return FindFrameOwnerIfNested(target->GetDocument(),
++                                    resolved->GetDocument());
++    }
++    // Never pass a shadow-tree node across documents even if
++    // ClearCrossDocumentRelatedTarget (or ClearCrossOriginRelatedTarget) is
++    // disabled, because EventPath::AdjustForRelatedTarget() returns early
++    // without retargeting when documents differ.
++    if (&target->GetDocument() != &resolved->GetDocument()) {
++      while (Element* host = resolved->OwnerShadowHost()) {
++        resolved = host;
++      }
++    }
++    return resolved;
++  }
++
++ private:
++  Element* element_;
++  HeapVector<Member<Element>, 4> shadow_hosts_;
++};
++
+ void BoundaryEventDispatcher::SendBoundaryEvents(
+     Element* exited_target,
+     bool original_exited_target_removed,
+@@ -90,6 +181,9 @@
+     return;
+   }
+ 
++  TrackedElement tracked_exited(exited_target);
++  TrackedElement tracked_entered(entered_target);
++
+   // An Element must never be exposed to a cross-document (or
+   // cross-origin, depending on flags) Document through `relatedTarget`
+   // (e.g. the touch pointer stream is owned by the local-root frame's
+@@ -101,58 +195,41 @@
+   // the event in the inner document, or sibling/cousin frames), the related
+   // target is null.
+   if (RuntimeEnabledFeatures::ClearCrossOriginRelatedTargetEnabled() &&
+-      exited_target && entered_target) {
+-    bool is_same = false;
+-    if (RuntimeEnabledFeatures::ClearCrossDocumentRelatedTargetEnabled()) {
+-      is_same = &exited_target->GetDocument() == &entered_target->GetDocument();
+-    } else {
+-      const ExecutionContext* exited_context =
+-          exited_target->GetExecutionContext();
+-      const ExecutionContext* entered_context =
+-          entered_target->GetExecutionContext();
+-      if (exited_context && entered_context) {
+-        if (exited_context == entered_context) {
+-          is_same = true;
+-        } else {
+-          const SecurityOrigin* exited_origin =
+-              exited_context->GetSecurityOrigin();
+-          const SecurityOrigin* entered_origin =
+-              entered_context->GetSecurityOrigin();
+-          is_same = exited_origin->CanAccess(entered_origin) &&
+-                    entered_origin->CanAccess(exited_origin);
+-        }
+-      }
+-    }
+-    if (!is_same) {
+-      Element* exited_related_target = FindFrameOwnerIfNested(
+-          exited_target->GetDocument(), entered_target->GetDocument());
+-      Element* entered_related_target = FindFrameOwnerIfNested(
+-          entered_target->GetDocument(), exited_target->GetDocument());
+-      SendBoundaryEventsSameOrigin(
+-          exited_target, original_exited_target_removed, exited_related_target);
+-      SendBoundaryEventsSameOrigin(entered_related_target,
+-                                   /*original_exited_target_removed=*/false,
+-                                   entered_target);
+-      return;
+-    }
++      exited_target && entered_target &&
++      !AreSameDocumentOrOrigin(*exited_target, *entered_target)) {
++    TrackedElement exited_related_target(FindFrameOwnerIfNested(
++        exited_target->GetDocument(), entered_target->GetDocument()));
++    TrackedElement entered_related_target(FindFrameOwnerIfNested(
++        entered_target->GetDocument(), exited_target->GetDocument()));
++    SendBoundaryEventsSameOrigin(tracked_exited, original_exited_target_removed,
++                                 exited_related_target);
++    SendBoundaryEventsSameOrigin(entered_related_target,
++                                 /*original_exited_target_removed=*/false,
++                                 tracked_entered);
++    return;
+   }
+ 
+-  SendBoundaryEventsSameOrigin(exited_target, original_exited_target_removed,
+-                               entered_target);
++  SendBoundaryEventsSameOrigin(tracked_exited, original_exited_target_removed,
++                               tracked_entered);
+ }
+ 
+ void BoundaryEventDispatcher::SendBoundaryEventsSameOrigin(
+-    Element* exited_target,
++    const TrackedElement& exited_target,
+     bool original_exited_target_removed,
+-    Element* entered_target) {
+-  if (exited_target == entered_target && !original_exited_target_removed) {
++    const TrackedElement& entered_target) {
++  if (exited_target.Raw() == entered_target.Raw() &&
++      !original_exited_target_removed) {
+     return;
+   }
+ 
+   // Dispatch out event
+-  if (event_handling_util::IsInDocument(exited_target) &&
++  Element* current_exited = exited_target.Resolve();
++  if (event_handling_util::IsInDocument(current_exited) &&
+       !original_exited_target_removed) {
+-    Dispatch(exited_target, entered_target, out_event_, false);
++    Element* related_entered = entered_target.ResolveFor(current_exited);
++    if (current_exited != related_entered) {
++      Dispatch(current_exited, related_entered, out_event_, false);
++    }
+   }
+ 
+   // Create lists of all exited/entered ancestors, locate the common ancestor
+@@ -184,8 +261,8 @@
+   // See https://crbug.com/1501368.
+ 
+   BuildAncestorChainsAndFindCommonAncestors(
+-      exited_target, entered_target, &exited_ancestors, &entered_ancestors,
+-      &exited_ancestors_common_parent_index,
++      exited_target.Resolve(), entered_target.Resolve(), &exited_ancestors,
++      &entered_ancestors, &exited_ancestors_common_parent_index,
+       &entered_ancestors_common_parent_index);
+ 
+   bool exited_node_has_capturing_ancestor = false;
+@@ -198,13 +275,22 @@
+ 
+   // Dispatch leave events, in child-to-parent order.
+   for (wtf_size_t j = 0; j < exited_ancestors_common_parent_index; j++) {
+-    Dispatch(exited_ancestors[j], entered_target, leave_event_,
++    Dispatch(exited_ancestors[j],
++             entered_target.ResolveFor(exited_ancestors[j]), leave_event_,
+              !exited_node_has_capturing_ancestor);
+   }
+ 
+-  // Dispatch over event
+-  if (event_handling_util::IsInDocument(entered_target)) {
+-    Dispatch(entered_target, exited_target, over_event_, false);
++  // Dispatch over event. Skip if resolution collapsed two distinct targets to
++  // the same node (e.g. a shadow child removed while moving to its own host),
++  // because EventPath::ShrinkForRelatedTarget() does not suppress an event
++  // whose target and relatedTarget share the same TreeScope.
++  Element* current_entered = entered_target.Resolve();
++  if (event_handling_util::IsInDocument(current_entered)) {
++    Element* related_exited = exited_target.ResolveFor(current_entered);
++    if (current_entered != related_exited ||
++        exited_target.Raw() == entered_target.Raw()) {
++      Dispatch(current_entered, related_exited, over_event_, false);
++    }
+   }
+ 
+   // Defer locating capturing enter listener until /after/ dispatching the leave
+@@ -219,7 +305,8 @@
+ 
+   // Dispatch enter events, in parent-to-child order.
+   for (wtf_size_t i = entered_ancestors_common_parent_index; i > 0; i--) {
+-    Dispatch(entered_ancestors[i - 1], exited_target, enter_event_,
++    Dispatch(entered_ancestors[i - 1],
++             exited_target.ResolveFor(entered_ancestors[i - 1]), enter_event_,
+              !entered_node_has_capturing_ancestor);
+   }
+ }
+diff --git a/third_party/blink/renderer/core/input/boundary_event_dispatcher.h b/third_party/blink/renderer/core/input/boundary_event_dispatcher.h
+index eea14b1b..0cd5507e 100644
+--- a/third_party/blink/renderer/core/input/boundary_event_dispatcher.h
++++ b/third_party/blink/renderer/core/input/boundary_event_dispatcher.h
+@@ -40,9 +40,11 @@
+                         bool check_for_listener) = 0;
+ 
+  private:
+-  void SendBoundaryEventsSameOrigin(Element* exited_target,
++  class TrackedElement;
++
++  void SendBoundaryEventsSameOrigin(const TrackedElement& exited_target,
+                                     bool original_exited_target_removed,
+-                                    Element* entered_target);
++                                    const TrackedElement& entered_target);
+ 
+   const AtomicString& over_event_;
+   const AtomicString& out_event_;
 diff --git a/third_party/blink/renderer/core/layout/layout_object.cc b/third_party/blink/renderer/core/layout/layout_object.cc
 index 0fbe4e5..32c02a41 100644
 --- a/third_party/blink/renderer/core/layout/layout_object.cc
@@ -9016,6 +9861,74 @@ index c36c7f9..7dbc93b 100644
    return false;
  }
  
+diff --git a/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.cc b/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.cc
+index 87cddd6..939a21d 100644
+--- a/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.cc
++++ b/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.cc
+@@ -57,7 +57,7 @@
+     base::AutoLock scoped_lock(map->lock_);
+     // The adapter is stored in the track adapter map and we have |adapter|,
+     // so there must be at least two references to the adapter.
+-    DCHECK(!adapter->HasOneRef());
++    CHECK(!adapter->HasOneRef());
+     // Using a raw pointer instead of |adapter| allows the reference count to
+     // go down to one if this is the last |AdapterRef|.
+     blink::WebRtcMediaStreamTrackAdapter* adapter_ptr = adapter.get();
+@@ -69,11 +69,11 @@
+       // the primary or secondary key for removal.
+       DCHECK(adapter_ptr->is_initialized());
+       if (type == AdapterRef::Type::kLocal) {
+-        map->local_track_adapters_.EraseByPrimary(
+-            adapter_ptr->track()->UniqueId());
++        CHECK(map->local_track_adapters_.EraseByPrimary(
++            adapter_ptr->track()->UniqueId()));
+       } else {
+-        map->remote_track_adapters_.EraseByPrimary(
+-            adapter_ptr->webrtc_track().get());
++        CHECK(map->remote_track_adapters_.EraseByPrimary(
++            adapter_ptr->webrtc_track().get()));
+       }
+     }
+   }
+diff --git a/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.h b/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.h
+index 9107b72..5f57924 100644
+--- a/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.h
++++ b/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.h
+@@ -6,6 +6,7 @@
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_PEERCONNECTION_WEBRTC_MEDIA_STREAM_TRACK_ADAPTER_MAP_H_
+ 
+ #include <cstddef>
++#include <cstdint>
+ #include <memory>
+ 
+ #include "base/memory/scoped_refptr.h"
+@@ -141,12 +142,12 @@
+   // The adapter keeps the |webrtc::MediaStreamTrackInterface| alive with ref
+   // counting making it safe to use a raw pointer for key.
+   using LocalTrackAdapterMap = blink::TwoKeysAdapterMap<
+-      int,  // MediaStreamComponent::UniqueId()
++      uint64_t,  // MediaStreamComponent::UniqueId()
+       webrtc::MediaStreamTrackInterface*,
+       scoped_refptr<blink::WebRtcMediaStreamTrackAdapter>>;
+   using RemoteTrackAdapterMap = blink::TwoKeysAdapterMap<
+       webrtc::MediaStreamTrackInterface*,
+-      int,  // MediaStreamComponent::UniqueId()
++      uint64_t,  // MediaStreamComponent::UniqueId()
+       scoped_refptr<blink::WebRtcMediaStreamTrackAdapter>>;
+ 
+   // Invoke on the main thread.
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 8972cf37..f78de8b2 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -2444,6 +2444,7 @@
+     "mediastream/audio_service_audio_processor_proxy_test.cc",
+     "mediastream/media_stream_audio_level_calculator_unittest.cc",
+     "mediastream/media_stream_audio_test.cc",
++    "mediastream/media_stream_component_impl_test.cc",
+     "mediastream/transferred_media_stream_component_test.cc",
+     "mediastream/voice_isolation_effort_stats_accumulator_test.cc",
+     "mediastream/webrtc_uma_histograms_test.cc",
 diff --git a/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.h b/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.h
 index 26ca3c3..a0b8706 100644
 --- a/third_party/blink/renderer/platform/graphics/paint/effect_paint_property_node.h
@@ -9036,6 +9949,353 @@ index 26ca3c3..a0b8706 100644
    bool IsInDrawableCanvasSubtree() const {
      return state_.is_in_drawable_canvas_subtree;
    }
+diff --git a/third_party/blink/renderer/platform/mediastream/media_stream_component.h b/third_party/blink/renderer/platform/mediastream/media_stream_component.h
+index b382f2ba..037e640 100644
+--- a/third_party/blink/renderer/platform/mediastream/media_stream_component.h
++++ b/third_party/blink/renderer/platform/mediastream/media_stream_component.h
+@@ -32,6 +32,8 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_MEDIASTREAM_MEDIA_STREAM_COMPONENT_H_
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_MEDIASTREAM_MEDIA_STREAM_COMPONENT_H_
+ 
++#include <cstdint>
++
+ #include "base/functional/callback_forward.h"
+ #include "third_party/blink/public/platform/media/video_capture.h"
+ #include "third_party/blink/public/platform/modules/mediastream/web_media_stream_sink.h"
+@@ -63,8 +65,9 @@
+   // |RTCPeerConnection|s or a remote track ID is signaled to be added, removed
+   // and then re-added resulting in a new track object the second time around.
+   virtual String Id() const = 0;
+-  // Uniquely identifies this component.
+-  virtual int UniqueId() const = 0;
++  // Uniquely identifies this component within the process. Uninitialized
++  // transferred components return 0.
++  virtual uint64_t UniqueId() const = 0;
+   virtual MediaStreamSource::StreamType GetSourceType() const = 0;
+   virtual const String& GetSourceName() const = 0;
+   virtual MediaStreamSource::ReadyState GetReadyState() const = 0;
+diff --git a/third_party/blink/renderer/platform/mediastream/media_stream_component_impl.cc b/third_party/blink/renderer/platform/mediastream/media_stream_component_impl.cc
+index b56f93da..6ff450d 100644
+--- a/third_party/blink/renderer/platform/mediastream/media_stream_component_impl.cc
++++ b/third_party/blink/renderer/platform/mediastream/media_stream_component_impl.cc
+@@ -31,6 +31,9 @@
+ 
+ #include "third_party/blink/renderer/platform/mediastream/media_stream_component_impl.h"
+ 
++#include <atomic>
++#include <cstdint>
++#include <limits>
+ #include <memory>
+ #include <utility>
+ 
+@@ -52,7 +55,7 @@
+ 
+ namespace {
+ 
+-static int g_unique_media_stream_component_id = 0;
++constinit std::atomic<uint64_t> g_unique_media_stream_component_id{1};
+ 
+ void CheckSourceAndTrackSameType(
+     const MediaStreamSource* source,
+@@ -74,8 +77,18 @@
+ }  // namespace
+ 
+ // static
+-int MediaStreamComponentImpl::GenerateUniqueId() {
+-  return ++g_unique_media_stream_component_id;
++uint64_t MediaStreamComponentImpl::GenerateUniqueId() {
++  const uint64_t id = g_unique_media_stream_component_id.fetch_add(
++      1, std::memory_order_relaxed);
++  CHECK_NE(id, uint64_t{0});
++  CHECK_NE(id, std::numeric_limits<uint64_t>::max());
++  return id;
++}
++
++// static
++uint64_t MediaStreamComponentImpl::SetNextUniqueIdForTesting(uint64_t next_id) {
++  return g_unique_media_stream_component_id.exchange(next_id,
++                                                     std::memory_order_relaxed);
+ }
+ 
+ MediaStreamComponentImpl::MediaStreamComponentImpl(
+diff --git a/third_party/blink/renderer/platform/mediastream/media_stream_component_impl.h b/third_party/blink/renderer/platform/mediastream/media_stream_component_impl.h
+index ecea6a5..1522b534 100644
+--- a/third_party/blink/renderer/platform/mediastream/media_stream_component_impl.h
++++ b/third_party/blink/renderer/platform/mediastream/media_stream_component_impl.h
+@@ -32,6 +32,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_MEDIASTREAM_MEDIA_STREAM_COMPONENT_IMPL_H_
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_MEDIASTREAM_MEDIA_STREAM_COMPONENT_IMPL_H_
+ 
++#include <cstdint>
+ #include <memory>
+ #include <utility>
+ 
+@@ -59,9 +60,13 @@
+   USING_PRE_FINALIZER(MediaStreamComponentImpl, Dispose);
+ 
+  private:
+-  static int GenerateUniqueId();
++  static uint64_t GenerateUniqueId();
+ 
+  public:
++  // Overrides the next unique ID returned by `GenerateUniqueId()` and returns
++  // the previous next ID value. Callers should restore the previous value.
++  static uint64_t SetNextUniqueIdForTesting(uint64_t next_id);
++
+   MediaStreamComponentImpl(const String& id,
+                            MediaStreamSource*,
+                            std::unique_ptr<MediaStreamTrackPlatform>);
+@@ -78,7 +83,7 @@
+   MediaStreamSource* Source() const override { return source_.Get(); }
+ 
+   String Id() const override { return id_; }
+-  int UniqueId() const override { return unique_id_; }
++  uint64_t UniqueId() const override { return unique_id_; }
+   MediaStreamSource::StreamType GetSourceType() const override {
+     return Source()->GetType();
+   }
+@@ -124,7 +129,7 @@
+   Member<MediaStreamSource> source_;
+ 
+   const String id_;
+-  const int unique_id_;
++  const uint64_t unique_id_;
+   bool enabled_ = true;
+   WebMediaStreamTrack::ContentHintType content_hint_ =
+       WebMediaStreamTrack::ContentHintType::kNone;
+diff --git a/third_party/blink/renderer/platform/mediastream/transferred_media_stream_component.cc b/third_party/blink/renderer/platform/mediastream/transferred_media_stream_component.cc
+index 0c714ea..504cc1a4 100644
+--- a/third_party/blink/renderer/platform/mediastream/transferred_media_stream_component.cc
++++ b/third_party/blink/renderer/platform/mediastream/transferred_media_stream_component.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/platform/mediastream/transferred_media_stream_component.h"
+ 
++#include <cstdint>
+ #include <utility>
+ 
+ #include "base/check_op.h"
+@@ -85,7 +86,7 @@
+   return data_.id;
+ }
+ 
+-int TransferredMediaStreamComponent::UniqueId() const {
++uint64_t TransferredMediaStreamComponent::UniqueId() const {
+   if (component_) {
+     return component_->UniqueId();
+   }
+diff --git a/third_party/blink/renderer/platform/mediastream/transferred_media_stream_component.h b/third_party/blink/renderer/platform/mediastream/transferred_media_stream_component.h
+index c38c0cb..ed15b3c 100644
+--- a/third_party/blink/renderer/platform/mediastream/transferred_media_stream_component.h
++++ b/third_party/blink/renderer/platform/mediastream/transferred_media_stream_component.h
+@@ -5,6 +5,8 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_MEDIASTREAM_TRANSFERRED_MEDIA_STREAM_COMPONENT_H_
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_MEDIASTREAM_TRANSFERRED_MEDIA_STREAM_COMPONENT_H_
+ 
++#include <cstdint>
++
+ #include "base/functional/callback_forward.h"
+ #include "base/memory/raw_ptr.h"
+ #include "third_party/blink/public/platform/media/video_capture.h"
+@@ -48,7 +50,7 @@
+   MediaStreamSource* Source() const override;
+ 
+   String Id() const override;
+-  int UniqueId() const override;
++  uint64_t UniqueId() const override;
+   MediaStreamSource::StreamType GetSourceType() const override;
+   const String& GetSourceName() const override;
+   MediaStreamSource::ReadyState GetReadyState() const override;
+diff --git a/third_party/blink/renderer/platform/peerconnection/two_keys_adapter_map.h b/third_party/blink/renderer/platform/peerconnection/two_keys_adapter_map.h
+index edf5fe0..7d6e0fb1a 100644
+--- a/third_party/blink/renderer/platform/peerconnection/two_keys_adapter_map.h
++++ b/third_party/blink/renderer/platform/peerconnection/two_keys_adapter_map.h
+@@ -35,86 +35,110 @@
+   // Maps the primary key to the value, increasing |PrimarySize| by one and
+   // allowing lookup of the value based on primary key. Returns a pointer to the
+   // value in the map, the pointer is valid for as long as the value is in the
+-  // map. There must not already exist a mapping for this primary key, in other
+-  // words |!FindByPrimary(primary)| must hold.
++  // map. `primary` must be a valid blink::HashMap key and there must not
++  // already exist a mapping for this primary key, in other words
++  // |!FindByPrimary(primary)| must hold.
+   Value* Insert(PrimaryKey primary, Value value) {
+-    DCHECK(!entries_by_primary_.Contains(primary));
+-    auto* add_result =
+-        entries_by_primary_
+-            .insert(std::move(primary),
+-                    std::unique_ptr<Entry>(new Entry(std::move(value))))
+-            .stored_value;
+-    add_result->value->primary_key = add_result->key;
+-    return &add_result->value->value;
++    CHECK(PrimaryMap::IsValidKey(primary));
++    auto add_result = entries_by_primary_.insert(
++        std::move(primary), std::make_unique<Entry>(std::move(value)));
++    CHECK(add_result.is_new_entry);
++    return &add_result.stored_value->value->value;
+   }
+ 
+   // Maps the secondary key to the value mapped by the primary key, increasing
+   // |SecondarySize| by one and allowing lookup of the value based on secondary
+   // key.
+-  // There must exist a mapping for this primary key and there must not already
+-  // exist a mapping for this secondary key, in other words
++  // Both keys must be valid blink::HashMap keys, there must exist a mapping
++  // for this primary key without an existing secondary key, and there must not
++  // already exist a mapping for this secondary key, in other words
+   // |FindByPrimary(primary) && !FindBySecondary(secondary)| must hold.
+   void SetSecondaryKey(const PrimaryKey& primary, SecondaryKey secondary) {
++    CHECK(PrimaryMap::IsValidKey(primary));
++    CHECK(SecondaryMap::IsValidKey(secondary));
+     auto it = entries_by_primary_.find(primary);
+     CHECK(it != entries_by_primary_.end());
+-    DCHECK(entries_by_secondary_.find(secondary) ==
+-           entries_by_secondary_.end());
+     Entry* entry = it->value.get();
+-    auto* add_result =
+-        entries_by_secondary_.insert(std::move(secondary), entry).stored_value;
+-    entry->secondary_key = add_result->key;
++    CHECK(!entry->secondary_key.has_value());
++    auto add_result =
++        entries_by_secondary_.insert(std::move(secondary), it->key);
++    CHECK(add_result.is_new_entry);
++    entry->secondary_key = add_result.stored_value->key;
+   }
+ 
+   // Returns a pointer to the value mapped by the primary key, or null if the
+-  // primary key is not mapped to any value. The pointer is valid for as long as
+-  // the value is in the map.
++  // primary key is not a valid blink::HashMap key or is not mapped to any
++  // value. The pointer is valid for as long as the value is in the map.
+   Value* FindByPrimary(const PrimaryKey& primary) const {
+-    auto it = entries_by_primary_.find(primary);
+-    if (it == entries_by_primary_.end())
++    if (!PrimaryMap::IsValidKey(primary)) {
+       return nullptr;
++    }
++    auto it = entries_by_primary_.find(primary);
++    if (it == entries_by_primary_.end()) {
++      return nullptr;
++    }
+     return &it->value->value;
+   }
+ 
+   // Returns a pointer to the value mapped by the secondary key, or null if the
+-  // secondary key is not mapped to any value. The pointer is valid for as long
+-  // as the value is in the map.
++  // secondary key is not a valid blink::HashMap key or is not mapped to any
++  // value. The pointer is valid for as long as the value is in the map.
+   Value* FindBySecondary(const SecondaryKey& secondary) const {
+-    auto it = entries_by_secondary_.find(secondary);
+-    if (it == entries_by_secondary_.end())
++    if (!SecondaryMap::IsValidKey(secondary)) {
+       return nullptr;
+-    return &it->value->value;
++    }
++    auto it = entries_by_secondary_.find(secondary);
++    if (it == entries_by_secondary_.end()) {
++      return nullptr;
++    }
++    Value* value = FindByPrimary(it->value);
++    CHECK(value);
++    return value;
+   }
+ 
+   // Erases the value associated with the primary key, removing the mapping of
+-  // of its primary and secondary key, if it had one. Returns true on removal or
+-  // false if there was no value associated with the primary key.
++  // its primary and secondary key, if it had one. Returns true on removal or
++  // false if the primary key is not a valid blink::HashMap key or there was no
++  // value associated with it.
+   bool EraseByPrimary(const PrimaryKey& primary) {
+-    auto primary_it = entries_by_primary_.find(primary);
+-    if (primary_it == entries_by_primary_.end())
++    if (!PrimaryMap::IsValidKey(primary)) {
+       return false;
++    }
++    auto primary_it = entries_by_primary_.find(primary);
++    if (primary_it == entries_by_primary_.end()) {
++      return false;
++    }
+ 
+     if (primary_it->value->secondary_key.has_value()) {
+-      auto secondary_it =
+-          entries_by_secondary_.find(*primary_it->value->secondary_key);
+-      if (secondary_it != entries_by_secondary_.end())
+-        entries_by_secondary_.erase(secondary_it);
++      const SecondaryKey& secondary_key = *primary_it->value->secondary_key;
++      CHECK(SecondaryMap::IsValidKey(secondary_key));
++      auto secondary_it = entries_by_secondary_.find(secondary_key);
++      CHECK(secondary_it != entries_by_secondary_.end());
++      entries_by_secondary_.erase(secondary_it);
+     }
+     entries_by_primary_.erase(primary_it);
+     return true;
+   }
+ 
+   // Erases the value associated with the secondary key, removing the mapping of
+-  // of both its primary and secondary keys. Returns true on removal or false if
+-  // there was no value associated with the secondary key.
++  // both its primary and secondary keys. Returns true on removal or false if
++  // the secondary key is not a valid blink::HashMap key or there was no value
++  // associated with it.
+   bool EraseBySecondary(const SecondaryKey& secondary) {
+-    auto secondary_it = entries_by_secondary_.find(secondary);
+-    if (secondary_it == entries_by_secondary_.end())
++    if (!SecondaryMap::IsValidKey(secondary)) {
+       return false;
++    }
++    auto secondary_it = entries_by_secondary_.find(secondary);
++    if (secondary_it == entries_by_secondary_.end()) {
++      return false;
++    }
+ 
+-    auto primary_it =
+-        entries_by_primary_.find(secondary_it->value->primary_key);
+-    entries_by_primary_.erase(primary_it);
++    PrimaryKey primary_key = secondary_it->value;
+     entries_by_secondary_.erase(secondary_it);
++    CHECK(PrimaryMap::IsValidKey(primary_key));
++    auto primary_it = entries_by_primary_.find(primary_key);
++    CHECK(primary_it != entries_by_primary_.end());
++    entries_by_primary_.erase(primary_it);
+     return true;
+   }
+ 
+@@ -126,27 +150,19 @@
+ 
+  private:
+   struct Entry {
+-    Entry(Value value) : value(std::move(value)) {}
++    explicit Entry(Value value) : value(std::move(value)) {}
+ 
+     Value value;
+ 
+-    // The primary and secondary keys are cached here, instead of the
+-    // respective iterators, because blink::HashMap invalidates iterators
+-    // upon changes on the set (eg insertion, deletions).
+-    //
+-    // Entries are only created in TwoKeysAdapterMap::Insert, which initializes
+-    // |primary_key| right afterward (so it can never be read while
+-    // uninitialized).
+-    PrimaryKey primary_key;
+-
+-    // However, for |secondary_key|, calling EraseByPrimaryKey() can
+-    // read an uninitialized secondary_key in case it is left uninitialized.
+-    // Hence, it is guarded with std::optional.
++    // The secondary key is cached here instead of an iterator because
++    // blink::HashMap invalidates iterators upon modifications (e.g. insertions
++    // or deletions). Guarded with std::optional because EraseByPrimary() may be
++    // called before SetSecondaryKey().
+     std::optional<SecondaryKey> secondary_key;
+   };
+ 
+   using PrimaryMap = HashMap<PrimaryKey, std::unique_ptr<Entry>>;
+-  using SecondaryMap = HashMap<SecondaryKey, Entry*>;
++  using SecondaryMap = HashMap<SecondaryKey, PrimaryKey>;
+ 
+   PrimaryMap entries_by_primary_;
+   SecondaryMap entries_by_secondary_;
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 index bcfd050..b0c7d18 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
@@ -9588,6 +10848,43 @@ index 4fdb2ee1..08d435f 100644
    }
  
    // Returns the class that styles the badge on the type icon, or an empty
+diff --git a/ui/webui/resources/cr_components/theme_color_picker/theme_color.css b/ui/webui/resources/cr_components/theme_color_picker/theme_color.css
+index ed49abb..107d1b8 100644
+--- a/ui/webui/resources/cr_components/theme_color_picker/theme_color.css
++++ b/ui/webui/resources/cr_components/theme_color_picker/theme_color.css
+@@ -72,3 +72,32 @@
+     border-color: ButtonBorder;
+   }
+ }
++
++/* Hosts that hide the tile can set --cr-theme-color-swatch-focus-outline to
++ * an outline value to draw the focus ring around the round swatch instead.
++ * Set it on an ancestor, e.g. cr-theme-color-picker: the :host rules below
++ * query the parent. This has to stay after the forced colors block above,
++ * which has the same specificity. */
++@container style(--cr-theme-color-swatch-focus-outline) and
++    (not style(--cr-theme-color-swatch-focus-outline: none)) {
++  :host(:focus):host-context(.focus-outline-visible) {
++    box-shadow: none;
++  }
++
++  :host(:focus):host-context(.focus-outline-visible) svg {
++    outline: var(--cr-theme-color-swatch-focus-outline);
++    outline-offset: 2px;
++  }
++
++  @media (forced-colors: active) {
++    /* The ring is on the swatch instead. */
++    :host(:focus):host-context(.focus-outline-visible) {
++      outline: none !important;
++    }
++
++    /* The UA keeps SVG colors, so use the system focus ring color. */
++    :host(:focus):host-context(.focus-outline-visible) svg {
++      outline-color: Highlight;
++    }
++  }
++}
 diff --git a/third_party/fontconfig/src/.gitlab-ci.yml b/third_party/fontconfig/src/.gitlab-ci.yml
 index c4fbe5a..aa38ffe 100644
 --- a/third_party/fontconfig/src/.gitlab-ci.yml
