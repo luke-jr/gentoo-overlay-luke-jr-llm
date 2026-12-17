@@ -1,10 +1,10 @@
 Chromium 160.0.8195.77 + the later changes of its release branch, up to
-e974079bf5625ae4a5187d922555ee5b1905641e (refs/branch-heads/8195@{#1846}), for the
+4cdaf36feec5c4e3e500bd399bc14a8507a18e21 (refs/branch-heads/8195@{#1849}), for the
 160.0.8195.77 tree (the chromium-160.0.8195.45-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.45-to-160.0.8195.77.patch). The newest change it carries is
-8195@{#1844}.
+8195@{#1849}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.77..e974079bf562 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.77..4cdaf36feec5 and the
 dependencies whose DEPS revision changed: third_party/fontconfig/src
 bb21be622280..2be020f47423 (under third_party/fontconfig/src/), Skia
 4a436a9a2f2c..834177a8f823 (under third_party/skia/), as served by Gitiles, with
@@ -13,7 +13,8 @@ tree's files): left out are files not in the release tarball,
 iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
 other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
 (the branch's "Incrementing VERSION" commits after the 160.0.8195.77 tag are not tags yet),
-the DEPS files and the stamp files stay at 160.0.8195.77.
+the DEPS files and the stamp files stay at 160.0.8195.77. Dependencies whose revision
+changed with nothing kept: Dawn.
 
 Commits contributing to it (oldest first):
   b9cbf08b8d7c [M160] [ContextualTasks] Gate tab context helpers and UserData on Profile (8195@{#1825})
@@ -31,6 +32,7 @@ Commits contributing to it (oldest first):
   c8a9fa12ea77 [M160] [ContextualTasks] Gate Composebox and PageHandler tab lookups (8195@{#1841})
   794a1b72a9eb [M160] [ContextualTasks] Gate coordinator and extension TabHandle lookups (8195@{#1843})
   7303766e8736 [M160] [ContextualTasks] Profile-gate DesktopQueryContextualizerDelegate (8195@{#1844})
+  4cdaf36feec5 [M160] [Extensions] Don't upgrade withheld hosts for extension initiators (8195@{#1849})
 Dependency commits of those rolls that touch kept files:
   77d0ebada5df Fix out-of-bounds access in FcCharSetMerge when merging page 0xffff (third_party/fontconfig/src: src/fccharset.c)
   abe3569c086f NEWS: record the 2.18.4 release (third_party/fontconfig/src: NEWS)
@@ -55,7 +57,7 @@ Dependency commits of those rolls that touch kept files:
   834177a8f823 [M160] [ganesh] Fix stencil leak on non-AA rect clips under forceAA (Skia: src/gpu/ganesh/ClipStack.cpp, src/gpu/ganesh/ClipStack.h)
 
 Checked: applies to the 160.0.8195.77 tree; every patched file is byte-identical to its
-version at e974079bf562 (or third_party/fontconfig/src's 2be020f47423) (or Skia's
+version at 4cdaf36feec5 (or third_party/fontconfig/src's 2be020f47423) (or Skia's
 834177a8f823).
 
 Apply with git apply.
@@ -2491,6 +2493,65 @@ index 4697d75..c44f67c 100644
    // Indicates whether OnRendererProcessLockedStateUpdated() has been called for
    // the renderer process.
    bool did_update_renderer_locked_state_ = false;
+diff --git a/extensions/browser/api/web_request/web_request_permissions.cc b/extensions/browser/api/web_request/web_request_permissions.cc
+index b2cf96a3..ba8fe1d2 100644
+--- a/extensions/browser/api/web_request/web_request_permissions.cc
++++ b/extensions/browser/api/web_request/web_request_permissions.cc
+@@ -127,12 +127,16 @@
+       // withheld, check if the extension has access to the initiator. If it
+       // does, allow the extension to see the request. This is important for
+       // extensions with webRequest to work well with runtime host permissions.
++      // Exclude the extension's own origin as an initiator:
++      // GetHostAccessForURL() always returns kAllowed for it, so requests
++      // initiated by the extension itself must still require access to the
++      // target URL.
+       if (!is_navigation_request &&
+-          access == PermissionsData::PageAccess::kWithheld) {
++          access == PermissionsData::PageAccess::kWithheld && initiator &&
++          !initiator->opaque() &&
++          !initiator->IsSameOriginWith(extension->origin())) {
+         PermissionsData::PageAccess initiator_access =
+-            initiator
+-                ? GetHostAccessForURL(*extension, initiator->GetURL(), tab_id)
+-                : PermissionsData::PageAccess::kDenied;
++            GetHostAccessForURL(*extension, initiator->GetURL(), tab_id);
+         if (initiator_access == PermissionsData::PageAccess::kAllowed) {
+           access = PermissionsData::PageAccess::kAllowed;
+         }
+@@ -158,7 +162,12 @@
+         return request_access;
+       }
+ 
+-      if (!initiator || initiator->opaque()) {
++      // If there is no initiator, the initiator is opaque, or the request was
++      // initiated by the extension itself, evaluate access solely against the
++      // request URL. GetHostAccessForURL() always returns kAllowed for the
++      // extension's own origin, which must not upgrade a withheld target URL.
++      if (!initiator || initiator->opaque() ||
++          initiator->IsSameOriginWith(extension->origin())) {
+         return request_access;
+       }
+ 
+diff --git a/extensions/browser/api/web_request/web_request_permissions.h b/extensions/browser/api/web_request/web_request_permissions.h
+index 1eea473..d9b7b115 100644
+--- a/extensions/browser/api/web_request/web_request_permissions.h
++++ b/extensions/browser/api/web_request/web_request_permissions.h
+@@ -36,11 +36,13 @@
+     // No host permission check. Requests initiated by policy or user blocked
+     // hosts are still denied.
+     DO_NOT_CHECK_HOST = 0,
+-    // Permission needed for given request URL.
++    // Permission needed for given request URL. Sub-resource requests to
++    // withheld hosts are allowed if the extension has access to the request
++    // initiator (excluding the extension's own origin).
+     // TODO(karandeepb): Remove this checking mode.
+     REQUIRE_HOST_PERMISSION_FOR_URL,
+     // Same as REQUIRE_HOST_PERMISSION_FOR_URL but sub-resource requests will
+-    // also need access to the request initiator.
++    // also need access to the request initiator when present and non-opaque.
+     REQUIRE_HOST_PERMISSION_FOR_URL_AND_INITIATOR,
+     // Permission needed for <all_urls>.
+     REQUIRE_ALL_URLS
 diff --git a/third_party/blink/renderer/core/annotation/annotation_agent_container_impl.cc b/third_party/blink/renderer/core/annotation/annotation_agent_container_impl.cc
 index d2d273fe..74b2697e 100644
 --- a/third_party/blink/renderer/core/annotation/annotation_agent_container_impl.cc
