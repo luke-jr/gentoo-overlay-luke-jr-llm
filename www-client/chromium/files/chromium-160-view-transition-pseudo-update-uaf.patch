@@ -1,0 +1,89 @@
+Security fix for restricted crbug 594373173 "[ViewTransition] Avoid UAF in
+Element::UpdateTransitionPseudoElements": the loops over a ::view-transition
+or ::view-transition-group-children pseudo-element's view transition names
+iterated over the live list while updating the pseudo-elements, and re-entrant
+work in UpdatePseudoElement() could end the transition and free the list
+(renderer use-after-free, web-reachable). The names are now copied before
+iterating, and the updates stop once the transition is no longer active for
+the pseudo-element.
+
+From main 80a86e97e96845ce4333f2a83f9c0b2250f5cdb2 (refs/heads/main@{#1775366}),
+merged to 161 as f233905b8978 (8219@{#257}); 160's merge (CL 9010268, identical)
+is not merged yet. Without its tests. Applies to 160 cleanly. Drop this patch
+once 160's branch has the fix.
+
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index f1cf014..11f331f0 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -341,6 +341,7 @@
+ #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+ #include "third_party/blink/renderer/platform/wtf/text/text_position.h"
++#include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+ #include "ui/accessibility/ax_mode.h"
+ #include "ui/gfx/geometry/rect_conversions.h"
+@@ -13885,10 +13886,25 @@
+     return;
+   }
+ 
++  // Intervening UpdatePseudoElement() / UpdateTransitionPseudoElements() calls
++  // can trigger re-entrant work that ends the transition, so re-validate before
++  // continuing to sibling or child pseudo-elements.
++  auto ShouldStopUpdatingPseudos = [&]() {
++    return ViewTransitionUtils::GetTransition(*this) != transition ||
++           !transition->IsGeneratingPseudo(*transition_pseudo);
++  };
++
+   switch (GetPseudoId()) {
+     case kPseudoIdViewTransition: {
+-      for (const AtomicString& name :
+-           transition_pseudo->GetViewTransitionNames()) {
++      // Snapshot the names before iterating in case re-entrant work during
++      // UpdatePseudoElement() ends the transition and frees
++      // `view_transition_names_`.
++      const Vector<AtomicString> names(
++          transition_pseudo->GetViewTransitionNames());
++      for (const AtomicString& name : names) {
++        if (ShouldStopUpdatingPseudos()) {
++          break;
++        }
+         bool had_group = !!GetPseudoElement(kPseudoIdViewTransitionGroup, name);
+         const AtomicString& containing_group_name =
+             transition_pseudo->GetContainingGroupName(name);
+@@ -13911,8 +13927,12 @@
+     }
+ 
+     case kPseudoIdViewTransitionGroupChildren: {
+-      for (const AtomicString& name :
+-           transition_pseudo->GetViewTransitionNames()) {
++      const Vector<AtomicString> names(
++          transition_pseudo->GetViewTransitionNames());
++      for (const AtomicString& name : names) {
++        if (ShouldStopUpdatingPseudos()) {
++          break;
++        }
+         if (transition_pseudo->GetContainingGroupName(name) ==
+             transition_pseudo->view_transition_name()) {
+           bool had_group =
+@@ -13941,6 +13961,9 @@
+         image_pair->UpdateTransitionPseudoElements(style_recalc_change,
+                                                    style_recalc_context);
+       }
++      if (ShouldStopUpdatingPseudos()) {
++        break;
++      }
+       bool has_nested_groups = false;
+       for (const AtomicString& name :
+            transition_pseudo->GetViewTransitionNames()) {
+@@ -13971,6 +13994,9 @@
+           transition_pseudo->view_transition_name();
+       UpdatePseudoElement(kPseudoIdViewTransitionOld, style_recalc_change,
+                           style_recalc_context, group_name);
++      if (ShouldStopUpdatingPseudos()) {
++        break;
++      }
+       UpdatePseudoElement(kPseudoIdViewTransitionNew, style_recalc_change,
+                           style_recalc_context, group_name);
+       break;

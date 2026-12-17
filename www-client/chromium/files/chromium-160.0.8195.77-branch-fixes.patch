@@ -1,10 +1,10 @@
 Chromium 160.0.8195.77 + the later changes of its release branch, up to
-261c48dc6e64452ac3c14a6cbb6a1f6d56cfbb12 (refs/branch-heads/8195@{#1866}), for the
+5c637c955c0c1d883490bca6a098b6329635f43a (refs/branch-heads/8195@{#1870}), for the
 160.0.8195.77 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.77.patch). The newest change it carries is
-8195@{#1862}.
+8195@{#1870}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.77..261c48dc6e64 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.77..5c637c955c0c and the
 dependencies whose DEPS revision changed: third_party/fontconfig/src
 bb21be622280..2be020f47423 (under third_party/fontconfig/src/), Skia
 4a436a9a2f2c..834177a8f823 (under third_party/skia/), as served by Gitiles, with
@@ -39,6 +39,9 @@ Commits contributing to it (oldest first):
   e4dd60149e60 [M160] Validate connection state in CreateWebSocketQuicStreamAdapter (8195@{#1857})
   6d392bbf47de [M160] [editing] Copy text before tab-span style update (8195@{#1861})
   e2ecd8511756 [M160] audio: Handle captured tab closing during stream setup (8195@{#1862})
+  a9dbe28f5545 [M160] [tabs] Guard TabDialogManager teardown re-entrancy (8195@{#1868})
+  8c7ee31094ed [M160] Notify LocalFrameRoot PointerEventManager on subframe node removals (8195@{#1869})
+  5c637c955c0c [M160] Retarget boundary event targets removed from any shadow tree (8195@{#1870})
 Dependency commits of those rolls that touch kept files:
   77d0ebada5df Fix out-of-bounds access in FcCharSetMerge when merging page 0xffff (third_party/fontconfig/src: src/fccharset.c)
   abe3569c086f NEWS: record the 2.18.4 release (third_party/fontconfig/src: NEWS)
@@ -63,7 +66,7 @@ Dependency commits of those rolls that touch kept files:
   834177a8f823 [M160] [ganesh] Fix stencil leak on non-AA rect clips under forceAA (Skia: src/gpu/ganesh/ClipStack.cpp, src/gpu/ganesh/ClipStack.h)
 
 Checked: applies to the 160.0.8195.77 tree; every patched file is byte-identical to its
-version at 261c48dc6e64 (or third_party/fontconfig/src's 2be020f47423) (or Skia's
+version at 5c637c955c0c (or third_party/fontconfig/src's 2be020f47423) (or Skia's
 834177a8f823).
 
 Apply with git apply.
@@ -2032,6 +2035,130 @@ index 9b86569..9d2bddb9 100644
  
    explicit OmniboxEditModel(OmniboxController* controller);
    OmniboxEditModel(const OmniboxEditModel&) = delete;
+diff --git a/chrome/browser/ui/tabs/public/tab_dialog_manager.h b/chrome/browser/ui/tabs/public/tab_dialog_manager.h
+index 19dffde8..789e679 100644
+--- a/chrome/browser/ui/tabs/public/tab_dialog_manager.h
++++ b/chrome/browser/ui/tabs/public/tab_dialog_manager.h
+@@ -12,6 +12,7 @@
+ #include "base/callback_list.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/web_contents.h"
+@@ -36,8 +37,8 @@
+ 
+ // Class provides a mechanism to show a tab-scoped dialog on desktop platforms.
+ // Please file a bug if you encounter any issues.
+-class TabDialogManager : public content::WebContentsObserver,
+-                         public gfx::AnimationDelegate {
++class TabDialogManager final : public content::WebContentsObserver,
++                               public gfx::AnimationDelegate {
+  public:
+   DECLARE_USER_DATA(TabDialogManager);
+ 
+@@ -130,7 +131,8 @@
+   // Called in two different circumstances:
+   //  * From an internal WidgetObserver when the Widget is in the process of
+   //    being destroyed by external code.
+-  //  * From CloseDialog(), right before calling Close() on the widget.
++  //  * From CloseDialog(), right before calling Close() on the widget (if it is
++  //    still alive).
+   void WidgetDestroyed(views::Widget* widget);
+ 
+   // Returns the widget associated with the browser window. This widget is used
+@@ -207,6 +209,8 @@
+   std::unique_ptr<gfx::LinearAnimation> bounds_animation_;
+ 
+   ui::ScopedUnownedUserData<TabDialogManager> scoped_unowned_user_data_;
++
++  base::WeakPtrFactory<TabDialogManager> weak_ptr_factory_{this};
+ };
+ 
+ }  // namespace tabs
+diff --git a/chrome/browser/ui/tabs/tab_dialog_manager.cc b/chrome/browser/ui/tabs/tab_dialog_manager.cc
+index 009266b..160bdf2 100644
+--- a/chrome/browser/ui/tabs/tab_dialog_manager.cc
++++ b/chrome/browser/ui/tabs/tab_dialog_manager.cc
+@@ -10,6 +10,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/ptr_util.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -335,7 +336,14 @@
+       << "Animated widgets are not compatible with autosized.";
+ 
+   if (params_ && !params_->block_new_modal && widget_) {
++    base::WeakPtr<TabDialogManager> weak_this = weak_ptr_factory_.GetWeakPtr();
++    base::WeakPtr<views::Widget> weak_widget = widget->GetWeakPtr();
+     CloseDialog();
++    // Observers notified during CloseDialog() may synchronously destroy `this`,
++    // close or destroy the incoming widget, or show another dialog.
++    if (!weak_this || !weak_widget || weak_widget->IsClosed() || widget_) {
++      return;
++    }
+   }
+   widget_ = widget;
+   params_ = std::move(params);
+@@ -389,15 +397,17 @@
+ 
+ void TabDialogManager::CloseDialog() {
+   if (widget_) {
+-    views::Widget* widget = widget_;
++    base::WeakPtr<views::Widget> widget = widget_->GetWeakPtr();
+ 
+     // First reset all state tracked by this class.
+-    WidgetDestroyed(widget_);
++    WidgetDestroyed(widget_.get());
+ 
+-    // Now destroy the Widget. We don't know whether destruction will be
+-    // synchronous or asynchronous, but we no longer hold any state at this
+-    // point so it doesn't matter.
+-    widget->Close();
++    // Now destroy the Widget if it was not already destroyed while resetting
++    // state. Re-entrant observers inside WidgetDestroyed() may also have
++    // destroyed `this`, so do not access member state after this point.
++    if (widget) {
++      widget->Close();
++    }
+   }
+ }
+ 
+@@ -421,7 +431,12 @@
+   // Check if we had blocked the web contents in this iteration.
+   const bool did_block_web_contents = params_ && params_->disable_input;
+   widget_ = nullptr;
+-  params_.reset();
++  // Move state whose destruction may run callbacks into locals so re-entrant
++  // callbacks cannot observe stale state on `this`, and later resets cannot
++  // clobber a newly shown dialog or touch `this` after destruction.
++  std::unique_ptr<Params> params = std::move(params_);
++  std::unique_ptr<ScopedTabModalUI> showing_modal_ui =
++      std::move(showing_modal_ui_);
+   tab_dialog_widget_observer_.reset();
+   scoped_ignore_input_events_.reset();
+   web_contents_modal_dialog_host_observer_.reset();
+@@ -437,10 +452,15 @@
+           /*blocked=*/false);
+     }
+   }
++  // Destroy `params` after unblocking WebContents so callback destructors that
++  // open a new dialog do not get unblocked by SetWebContentsBlocked(...,
++  // false), and before releasing modal UI so callback-owned state is torn down
++  // before modal-UI observers run.
++  params.reset();
+   // Resetting ScopedTabModalUI may cause the showing of a new dialog.
+   // Leaving it at the end of the function to prevent its side effects
+   // from being overridden.
+-  showing_modal_ui_.reset();
++  showing_modal_ui.reset();
+ }
+ 
+ views::Widget* TabDialogManager::GetHostWidget() const {
 diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
 index 8ba1085..6c305e28 100644
 --- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
@@ -3289,6 +3416,377 @@ index 12e444d..5d389342 100644
    ReplaceTextInNode(text_node, start.OffsetInContainerNode(),
                      end.OffsetInContainerNode() - start.OffsetInContainerNode(),
                      replacement_text, password_echo_behavior);
+diff --git a/third_party/blink/renderer/core/input/boundary_event_dispatcher.cc b/third_party/blink/renderer/core/input/boundary_event_dispatcher.cc
+index e8fe0da..9bdb529 100644
+--- a/third_party/blink/renderer/core/input/boundary_event_dispatcher.cc
++++ b/third_party/blink/renderer/core/input/boundary_event_dispatcher.cc
+@@ -14,6 +14,7 @@
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
+ #include "third_party/blink/renderer/core/input/event_handling_util.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ 
+@@ -39,6 +40,24 @@
+   return DynamicTo<HTMLFrameOwnerElement>(child_frame->Owner());
+ }
+ 
++bool AreSameDocumentOrOrigin(const Node& target, const Node& related) {
++  if (RuntimeEnabledFeatures::ClearCrossDocumentRelatedTargetEnabled()) {
++    return &target.GetDocument() == &related.GetDocument();
++  }
++  const ExecutionContext* target_context = target.GetExecutionContext();
++  const ExecutionContext* related_context = related.GetExecutionContext();
++  if (!target_context || !related_context) {
++    return false;
++  }
++  if (target_context == related_context) {
++    return true;
++  }
++  const SecurityOrigin* target_origin = target_context->GetSecurityOrigin();
++  const SecurityOrigin* related_origin = related_context->GetSecurityOrigin();
++  return target_origin->CanAccess(related_origin) &&
++         related_origin->CanAccess(target_origin);
++}
++
+ void BuildAncestorChain(EventTarget* target,
+                         HeapVector<Member<Node>, 20>* ancestors) {
+   if (!event_handling_util::IsInDocument(target))
+@@ -82,6 +101,78 @@
+ 
+ }  // namespace
+ 
++// Snapshots an Element and its enclosing shadow-host chain (innermost to
++// outermost) before dispatching events. Removing a node from a shadow tree
++// resets its TreeScope to the Document, which would stop
++// EventPath::AdjustForRelatedTarget() from retargeting it. Resolve() walks
++// outermost-to-innermost and falls back to the outermost host whose link broke
++// (matching TouchEventManager::ResolveValidTarget()).
++//
++// TODO(https://crbug.com/597446074): Consider replacing local tracking with a
++// closer integration of cached nodes with DOM changes.
++class BoundaryEventDispatcher::TrackedElement {
++  STACK_ALLOCATED();
++
++ public:
++  explicit TrackedElement(Element* element) : element_(element) {
++    if (!element_ ||
++        !RuntimeEnabledFeatures::RetargetBoundaryEventTargetsEnabled()) {
++      return;
++    }
++    for (Element* host = element_->OwnerShadowHost(); host;
++         host = host->OwnerShadowHost()) {
++      shadow_hosts_.push_back(host);
++    }
++  }
++
++  Element* Raw() const { return element_; }
++
++  Element* Resolve() const {
++    if (!element_ || shadow_hosts_.empty()) {
++      return element_;
++    }
++    for (wtf_size_t i = shadow_hosts_.size(); i > 0; --i) {
++      Element* host = shadow_hosts_[i - 1];
++      Element* inner = (i == 1) ? element_ : shadow_hosts_[i - 2].Get();
++      if (inner->OwnerShadowHost() != host) {
++        return host;
++      }
++    }
++    return element_;
++  }
++
++  // Resolves this element for use as `relatedTarget` of an event dispatched at
++  // `target`. Also re-checks the document/origin in case an earlier listener
++  // adopted either node into another document, since
++  // EventPath::AdjustForRelatedTarget() skips retargeting across documents.
++  Element* ResolveFor(const Node* target) const {
++    Element* resolved = Resolve();
++    if (!RuntimeEnabledFeatures::RetargetBoundaryEventTargetsEnabled() ||
++        !target || !resolved) {
++      return resolved;
++    }
++    if (RuntimeEnabledFeatures::ClearCrossOriginRelatedTargetEnabled() &&
++        !AreSameDocumentOrOrigin(*target, *resolved)) {
++      return FindFrameOwnerIfNested(target->GetDocument(),
++                                    resolved->GetDocument());
++    }
++    // Never pass a shadow-tree node across documents even if
++    // ClearCrossDocumentRelatedTarget (or ClearCrossOriginRelatedTarget) is
++    // disabled, because EventPath::AdjustForRelatedTarget() returns early
++    // without retargeting when documents differ.
++    if (&target->GetDocument() != &resolved->GetDocument()) {
++      while (Element* host = resolved->OwnerShadowHost()) {
++        resolved = host;
++      }
++    }
++    return resolved;
++  }
++
++ private:
++  Element* element_;
++  HeapVector<Member<Element>, 4> shadow_hosts_;
++};
++
+ void BoundaryEventDispatcher::SendBoundaryEvents(
+     Element* exited_target,
+     bool original_exited_target_removed,
+@@ -90,6 +181,9 @@
+     return;
+   }
+ 
++  TrackedElement tracked_exited(exited_target);
++  TrackedElement tracked_entered(entered_target);
++
+   // An Element must never be exposed to a cross-document (or
+   // cross-origin, depending on flags) Document through `relatedTarget`
+   // (e.g. the touch pointer stream is owned by the local-root frame's
+@@ -101,58 +195,41 @@
+   // the event in the inner document, or sibling/cousin frames), the related
+   // target is null.
+   if (RuntimeEnabledFeatures::ClearCrossOriginRelatedTargetEnabled() &&
+-      exited_target && entered_target) {
+-    bool is_same = false;
+-    if (RuntimeEnabledFeatures::ClearCrossDocumentRelatedTargetEnabled()) {
+-      is_same = &exited_target->GetDocument() == &entered_target->GetDocument();
+-    } else {
+-      const ExecutionContext* exited_context =
+-          exited_target->GetExecutionContext();
+-      const ExecutionContext* entered_context =
+-          entered_target->GetExecutionContext();
+-      if (exited_context && entered_context) {
+-        if (exited_context == entered_context) {
+-          is_same = true;
+-        } else {
+-          const SecurityOrigin* exited_origin =
+-              exited_context->GetSecurityOrigin();
+-          const SecurityOrigin* entered_origin =
+-              entered_context->GetSecurityOrigin();
+-          is_same = exited_origin->CanAccess(entered_origin) &&
+-                    entered_origin->CanAccess(exited_origin);
+-        }
+-      }
+-    }
+-    if (!is_same) {
+-      Element* exited_related_target = FindFrameOwnerIfNested(
+-          exited_target->GetDocument(), entered_target->GetDocument());
+-      Element* entered_related_target = FindFrameOwnerIfNested(
+-          entered_target->GetDocument(), exited_target->GetDocument());
+-      SendBoundaryEventsSameOrigin(
+-          exited_target, original_exited_target_removed, exited_related_target);
+-      SendBoundaryEventsSameOrigin(entered_related_target,
+-                                   /*original_exited_target_removed=*/false,
+-                                   entered_target);
+-      return;
+-    }
++      exited_target && entered_target &&
++      !AreSameDocumentOrOrigin(*exited_target, *entered_target)) {
++    TrackedElement exited_related_target(FindFrameOwnerIfNested(
++        exited_target->GetDocument(), entered_target->GetDocument()));
++    TrackedElement entered_related_target(FindFrameOwnerIfNested(
++        entered_target->GetDocument(), exited_target->GetDocument()));
++    SendBoundaryEventsSameOrigin(tracked_exited, original_exited_target_removed,
++                                 exited_related_target);
++    SendBoundaryEventsSameOrigin(entered_related_target,
++                                 /*original_exited_target_removed=*/false,
++                                 tracked_entered);
++    return;
+   }
+ 
+-  SendBoundaryEventsSameOrigin(exited_target, original_exited_target_removed,
+-                               entered_target);
++  SendBoundaryEventsSameOrigin(tracked_exited, original_exited_target_removed,
++                               tracked_entered);
+ }
+ 
+ void BoundaryEventDispatcher::SendBoundaryEventsSameOrigin(
+-    Element* exited_target,
++    const TrackedElement& exited_target,
+     bool original_exited_target_removed,
+-    Element* entered_target) {
+-  if (exited_target == entered_target && !original_exited_target_removed) {
++    const TrackedElement& entered_target) {
++  if (exited_target.Raw() == entered_target.Raw() &&
++      !original_exited_target_removed) {
+     return;
+   }
+ 
+   // Dispatch out event
+-  if (event_handling_util::IsInDocument(exited_target) &&
++  Element* current_exited = exited_target.Resolve();
++  if (event_handling_util::IsInDocument(current_exited) &&
+       !original_exited_target_removed) {
+-    Dispatch(exited_target, entered_target, out_event_, false);
++    Element* related_entered = entered_target.ResolveFor(current_exited);
++    if (current_exited != related_entered) {
++      Dispatch(current_exited, related_entered, out_event_, false);
++    }
+   }
+ 
+   // Create lists of all exited/entered ancestors, locate the common ancestor
+@@ -184,8 +261,8 @@
+   // See https://crbug.com/1501368.
+ 
+   BuildAncestorChainsAndFindCommonAncestors(
+-      exited_target, entered_target, &exited_ancestors, &entered_ancestors,
+-      &exited_ancestors_common_parent_index,
++      exited_target.Resolve(), entered_target.Resolve(), &exited_ancestors,
++      &entered_ancestors, &exited_ancestors_common_parent_index,
+       &entered_ancestors_common_parent_index);
+ 
+   bool exited_node_has_capturing_ancestor = false;
+@@ -198,13 +275,22 @@
+ 
+   // Dispatch leave events, in child-to-parent order.
+   for (wtf_size_t j = 0; j < exited_ancestors_common_parent_index; j++) {
+-    Dispatch(exited_ancestors[j], entered_target, leave_event_,
++    Dispatch(exited_ancestors[j],
++             entered_target.ResolveFor(exited_ancestors[j]), leave_event_,
+              !exited_node_has_capturing_ancestor);
+   }
+ 
+-  // Dispatch over event
+-  if (event_handling_util::IsInDocument(entered_target)) {
+-    Dispatch(entered_target, exited_target, over_event_, false);
++  // Dispatch over event. Skip if resolution collapsed two distinct targets to
++  // the same node (e.g. a shadow child removed while moving to its own host),
++  // because EventPath::ShrinkForRelatedTarget() does not suppress an event
++  // whose target and relatedTarget share the same TreeScope.
++  Element* current_entered = entered_target.Resolve();
++  if (event_handling_util::IsInDocument(current_entered)) {
++    Element* related_exited = exited_target.ResolveFor(current_entered);
++    if (current_entered != related_exited ||
++        exited_target.Raw() == entered_target.Raw()) {
++      Dispatch(current_entered, related_exited, over_event_, false);
++    }
+   }
+ 
+   // Defer locating capturing enter listener until /after/ dispatching the leave
+@@ -219,7 +305,8 @@
+ 
+   // Dispatch enter events, in parent-to-child order.
+   for (wtf_size_t i = entered_ancestors_common_parent_index; i > 0; i--) {
+-    Dispatch(entered_ancestors[i - 1], exited_target, enter_event_,
++    Dispatch(entered_ancestors[i - 1],
++             exited_target.ResolveFor(entered_ancestors[i - 1]), enter_event_,
+              !entered_node_has_capturing_ancestor);
+   }
+ }
+diff --git a/third_party/blink/renderer/core/input/boundary_event_dispatcher.h b/third_party/blink/renderer/core/input/boundary_event_dispatcher.h
+index eea14b1b..0cd5507e 100644
+--- a/third_party/blink/renderer/core/input/boundary_event_dispatcher.h
++++ b/third_party/blink/renderer/core/input/boundary_event_dispatcher.h
+@@ -40,9 +40,11 @@
+                         bool check_for_listener) = 0;
+ 
+  private:
+-  void SendBoundaryEventsSameOrigin(Element* exited_target,
++  class TrackedElement;
++
++  void SendBoundaryEventsSameOrigin(const TrackedElement& exited_target,
+                                     bool original_exited_target_removed,
+-                                    Element* entered_target);
++                                    const TrackedElement& entered_target);
+ 
+   const AtomicString& over_event_;
+   const AtomicString& out_event_;
+diff --git a/third_party/blink/renderer/core/input/event_handler.cc b/third_party/blink/renderer/core/input/event_handler.cc
+index 5a6122e..2f29efe 100644
+--- a/third_party/blink/renderer/core/input/event_handler.cc
++++ b/third_party/blink/renderer/core/input/event_handler.cc
+@@ -343,6 +343,50 @@
+   touch_adjustment_result_.unique_event_id = 0;
+ }
+ 
++void EventHandler::NodeChildrenWillBeRemoved(ContainerNode& container) {
++  mouse_event_manager_->NodeChildrenWillBeRemoved(container);
++  pointer_event_manager_->NodeChildrenWillBeRemoved(container);
++
++  // Touch pointer streams are owned by the local-root frame's
++  // PointerEventManager even when targeting elements in same-process subframes,
++  // so node/pseudo removals in a child frame must also notify the local-root
++  // PointerEventManager to avoid retaining detached (e.g. shadow-DOM) elements
++  // in `element_under_pointer_`. This is related to the bigger problem in
++  // https://crbug.com/41152547.
++  if (RuntimeEnabledFeatures::RetargetBoundaryEventTargetsEnabled() && frame_ &&
++      &frame_->LocalFrameRoot() != frame_) {
++    frame_->LocalFrameRoot()
++        .GetEventHandler()
++        .pointer_event_manager_->NodeChildrenWillBeRemoved(container);
++  }
++}
++
++void EventHandler::NodeWillBeRemoved(Node& node) {
++  mouse_event_manager_->NodeWillBeRemoved(node);
++  pointer_event_manager_->NodeWillBeRemoved(node);
++
++  // See NodeChildrenWillBeRemoved for why we need to update LocalFrameRoot.
++  if (RuntimeEnabledFeatures::RetargetBoundaryEventTargetsEnabled() && frame_ &&
++      &frame_->LocalFrameRoot() != frame_) {
++    frame_->LocalFrameRoot()
++        .GetEventHandler()
++        .pointer_event_manager_->NodeWillBeRemoved(node);
++  }
++}
++
++void EventHandler::HandlePseudoElementRemoval(PseudoElement& pseudo) {
++  mouse_event_manager_->HandlePseudoElementRemoval(pseudo);
++  pointer_event_manager_->HandlePseudoElementRemoval(pseudo);
++
++  // See NodeChildrenWillBeRemoved for why we need to update LocalFrameRoot.
++  if (RuntimeEnabledFeatures::RetargetBoundaryEventTargetsEnabled() && frame_ &&
++      &frame_->LocalFrameRoot() != frame_) {
++    frame_->LocalFrameRoot()
++        .GetEventHandler()
++        .pointer_event_manager_->HandlePseudoElementRemoval(pseudo);
++  }
++}
++
+ void EventHandler::UpdateSelectionForMouseDrag() {
+   mouse_event_manager_->UpdateSelectionForMouseDrag();
+ }
+diff --git a/third_party/blink/renderer/core/input/event_handler.h b/third_party/blink/renderer/core/input/event_handler.h
+index a605583f..f3c77f5 100644
+--- a/third_party/blink/renderer/core/input/event_handler.h
++++ b/third_party/blink/renderer/core/input/event_handler.h
+@@ -85,19 +85,9 @@
+ 
+   void Clear();
+ 
+-  void NodeChildrenWillBeRemoved(ContainerNode& container) {
+-    mouse_event_manager_->NodeChildrenWillBeRemoved(container);
+-    pointer_event_manager_->NodeChildrenWillBeRemoved(container);
+-  }
+-
+-  void NodeWillBeRemoved(Node& node) {
+-    mouse_event_manager_->NodeWillBeRemoved(node);
+-    pointer_event_manager_->NodeWillBeRemoved(node);
+-  }
+-  void HandlePseudoElementRemoval(PseudoElement& pseudo) {
+-    mouse_event_manager_->HandlePseudoElementRemoval(pseudo);
+-    pointer_event_manager_->HandlePseudoElementRemoval(pseudo);
+-  }
++  void NodeChildrenWillBeRemoved(ContainerNode& container);
++  void NodeWillBeRemoved(Node& node);
++  void HandlePseudoElementRemoval(PseudoElement& pseudo);
+ 
+   void UpdateSelectionForMouseDrag();
+   void StartMiddleClickAutoscroll(LayoutObject*);
+diff --git a/third_party/blink/renderer/core/input/pointer_event_manager.cc b/third_party/blink/renderer/core/input/pointer_event_manager.cc
+index 9cd8089..45e74599 100644
+--- a/third_party/blink/renderer/core/input/pointer_event_manager.cc
++++ b/third_party/blink/renderer/core/input/pointer_event_manager.cc
+@@ -359,7 +359,8 @@
+ 
+ void PointerEventManager::HandleRemoveSubtree(Node& node, bool include_root) {
+   if (!RuntimeEnabledFeatures::
+-          BoundaryEventDispatchTracksNodeRemovalEnabled()) {
++          BoundaryEventDispatchTracksNodeRemovalEnabled() ||
++      element_under_pointer_.empty()) {
+     return;
+   }
+   Node* remaining_node = include_root ? node.parentNode() : &node;
 diff --git a/third_party/blink/renderer/core/layout/layout_object.cc b/third_party/blink/renderer/core/layout/layout_object.cc
 index 652b582..99b75c0a 100644
 --- a/third_party/blink/renderer/core/layout/layout_object.cc
@@ -3797,7 +4295,7 @@ index dee5cc18..6c0b2b5 100644
      return state_.is_in_drawable_canvas_subtree;
    }
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 88284d99..32dc3376 100644
+index 88284d99..483298a8 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -5620,6 +5620,14 @@
@@ -3815,6 +4313,21 @@ index 88284d99..32dc3376 100644
        // Used to allow chrome://flags to turn off prerendering. (Without using
        // the user-facing preloading settings page to turn off other
        // preloading.) See https://crbug.com/1494471.
+@@ -6015,6 +6023,14 @@
+       status: "stable",
+     },
+     {
++      // Retarget boundary event targets/relatedTargets removed from shadow
++      // trees or moved across documents, including subframe removals tracked
++      // by LocalFrameRoot.
++      // crbug.com/593423268
++      name: "RetargetBoundaryEventTargets",
++      status: "stable",
++    },
++    {
+       // Retarget coalesced and predicted events in PointerEvent across shadow
+       // boundaries.
+       // crbug.com/515272369
 diff --git a/third_party/fontconfig/README.chromium b/third_party/fontconfig/README.chromium
 index abb18bc..4613d0e 100644
 --- a/third_party/fontconfig/README.chromium
