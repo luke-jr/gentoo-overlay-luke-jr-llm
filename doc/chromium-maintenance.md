@@ -63,7 +63,7 @@ was added with (and 156 updated from .12 to .47).
     lacking 65 of 159.0.8154.107's security fixes; it had replaced 159.0.8154.59);
     the bleeding edge 160.0.8195.77_p1860_pre (`stable/fixes`; `beta/fixes` from 2026-12-02, before
     that `unstable/fixes`, and 160.0.8191.0, `canary`, until the branch point); the Beta
-    161.0.8219.9_p199_pre (`beta/fixes`: the bleeding edge of 161's branch; the Linux Beta is
+    161.0.8219.9_p221_pre (`beta/fixes`: the bleeding edge of 161's branch; the Linux Beta is
     161.0.8219.4, since 2026-12-16).
   - A tarball Google's bucket lacks: chromium-linux-tarballs' (the one `::gentoo` uses,
     `chromium-<version>-linux.tar.xz` on GitHub, with a `.hashes` file) is the same content;
