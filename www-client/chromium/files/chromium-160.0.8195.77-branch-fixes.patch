@@ -1,10 +1,10 @@
 Chromium 160.0.8195.77 + the later changes of its release branch, up to
-261c48dc6e64452ac3c14a6cbb6a1f6d56cfbb12 (refs/branch-heads/8195@{#1866}), for the
+a9dbe28f5545046d41674bfbefb6a6e6d48955e8 (refs/branch-heads/8195@{#1868}), for the
 160.0.8195.77 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.77.patch). The newest change it carries is
-8195@{#1862}.
+8195@{#1868}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.77..261c48dc6e64 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.77..a9dbe28f5545 and the
 dependencies whose DEPS revision changed: third_party/fontconfig/src
 bb21be622280..2be020f47423 (under third_party/fontconfig/src/), Skia
 4a436a9a2f2c..834177a8f823 (under third_party/skia/), as served by Gitiles, with
@@ -39,6 +39,7 @@ Commits contributing to it (oldest first):
   e4dd60149e60 [M160] Validate connection state in CreateWebSocketQuicStreamAdapter (8195@{#1857})
   6d392bbf47de [M160] [editing] Copy text before tab-span style update (8195@{#1861})
   e2ecd8511756 [M160] audio: Handle captured tab closing during stream setup (8195@{#1862})
+  a9dbe28f5545 [M160] [tabs] Guard TabDialogManager teardown re-entrancy (8195@{#1868})
 Dependency commits of those rolls that touch kept files:
   77d0ebada5df Fix out-of-bounds access in FcCharSetMerge when merging page 0xffff (third_party/fontconfig/src: src/fccharset.c)
   abe3569c086f NEWS: record the 2.18.4 release (third_party/fontconfig/src: NEWS)
@@ -63,7 +64,7 @@ Dependency commits of those rolls that touch kept files:
   834177a8f823 [M160] [ganesh] Fix stencil leak on non-AA rect clips under forceAA (Skia: src/gpu/ganesh/ClipStack.cpp, src/gpu/ganesh/ClipStack.h)
 
 Checked: applies to the 160.0.8195.77 tree; every patched file is byte-identical to its
-version at 261c48dc6e64 (or third_party/fontconfig/src's 2be020f47423) (or Skia's
+version at a9dbe28f5545 (or third_party/fontconfig/src's 2be020f47423) (or Skia's
 834177a8f823).
 
 Apply with git apply.
@@ -2032,6 +2033,130 @@ index 9b86569..9d2bddb9 100644
  
    explicit OmniboxEditModel(OmniboxController* controller);
    OmniboxEditModel(const OmniboxEditModel&) = delete;
+diff --git a/chrome/browser/ui/tabs/public/tab_dialog_manager.h b/chrome/browser/ui/tabs/public/tab_dialog_manager.h
+index 19dffde8..789e679 100644
+--- a/chrome/browser/ui/tabs/public/tab_dialog_manager.h
++++ b/chrome/browser/ui/tabs/public/tab_dialog_manager.h
+@@ -12,6 +12,7 @@
+ #include "base/callback_list.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/web_contents.h"
+@@ -36,8 +37,8 @@
+ 
+ // Class provides a mechanism to show a tab-scoped dialog on desktop platforms.
+ // Please file a bug if you encounter any issues.
+-class TabDialogManager : public content::WebContentsObserver,
+-                         public gfx::AnimationDelegate {
++class TabDialogManager final : public content::WebContentsObserver,
++                               public gfx::AnimationDelegate {
+  public:
+   DECLARE_USER_DATA(TabDialogManager);
+ 
+@@ -130,7 +131,8 @@
+   // Called in two different circumstances:
+   //  * From an internal WidgetObserver when the Widget is in the process of
+   //    being destroyed by external code.
+-  //  * From CloseDialog(), right before calling Close() on the widget.
++  //  * From CloseDialog(), right before calling Close() on the widget (if it is
++  //    still alive).
+   void WidgetDestroyed(views::Widget* widget);
+ 
+   // Returns the widget associated with the browser window. This widget is used
+@@ -207,6 +209,8 @@
+   std::unique_ptr<gfx::LinearAnimation> bounds_animation_;
+ 
+   ui::ScopedUnownedUserData<TabDialogManager> scoped_unowned_user_data_;
++
++  base::WeakPtrFactory<TabDialogManager> weak_ptr_factory_{this};
+ };
+ 
+ }  // namespace tabs
+diff --git a/chrome/browser/ui/tabs/tab_dialog_manager.cc b/chrome/browser/ui/tabs/tab_dialog_manager.cc
+index 009266b..160bdf2 100644
+--- a/chrome/browser/ui/tabs/tab_dialog_manager.cc
++++ b/chrome/browser/ui/tabs/tab_dialog_manager.cc
+@@ -10,6 +10,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/ptr_util.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -335,7 +336,14 @@
+       << "Animated widgets are not compatible with autosized.";
+ 
+   if (params_ && !params_->block_new_modal && widget_) {
++    base::WeakPtr<TabDialogManager> weak_this = weak_ptr_factory_.GetWeakPtr();
++    base::WeakPtr<views::Widget> weak_widget = widget->GetWeakPtr();
+     CloseDialog();
++    // Observers notified during CloseDialog() may synchronously destroy `this`,
++    // close or destroy the incoming widget, or show another dialog.
++    if (!weak_this || !weak_widget || weak_widget->IsClosed() || widget_) {
++      return;
++    }
+   }
+   widget_ = widget;
+   params_ = std::move(params);
+@@ -389,15 +397,17 @@
+ 
+ void TabDialogManager::CloseDialog() {
+   if (widget_) {
+-    views::Widget* widget = widget_;
++    base::WeakPtr<views::Widget> widget = widget_->GetWeakPtr();
+ 
+     // First reset all state tracked by this class.
+-    WidgetDestroyed(widget_);
++    WidgetDestroyed(widget_.get());
+ 
+-    // Now destroy the Widget. We don't know whether destruction will be
+-    // synchronous or asynchronous, but we no longer hold any state at this
+-    // point so it doesn't matter.
+-    widget->Close();
++    // Now destroy the Widget if it was not already destroyed while resetting
++    // state. Re-entrant observers inside WidgetDestroyed() may also have
++    // destroyed `this`, so do not access member state after this point.
++    if (widget) {
++      widget->Close();
++    }
+   }
+ }
+ 
+@@ -421,7 +431,12 @@
+   // Check if we had blocked the web contents in this iteration.
+   const bool did_block_web_contents = params_ && params_->disable_input;
+   widget_ = nullptr;
+-  params_.reset();
++  // Move state whose destruction may run callbacks into locals so re-entrant
++  // callbacks cannot observe stale state on `this`, and later resets cannot
++  // clobber a newly shown dialog or touch `this` after destruction.
++  std::unique_ptr<Params> params = std::move(params_);
++  std::unique_ptr<ScopedTabModalUI> showing_modal_ui =
++      std::move(showing_modal_ui_);
+   tab_dialog_widget_observer_.reset();
+   scoped_ignore_input_events_.reset();
+   web_contents_modal_dialog_host_observer_.reset();
+@@ -437,10 +452,15 @@
+           /*blocked=*/false);
+     }
+   }
++  // Destroy `params` after unblocking WebContents so callback destructors that
++  // open a new dialog do not get unblocked by SetWebContentsBlocked(...,
++  // false), and before releasing modal UI so callback-owned state is torn down
++  // before modal-UI observers run.
++  params.reset();
+   // Resetting ScopedTabModalUI may cause the showing of a new dialog.
+   // Leaving it at the end of the function to prevent its side effects
+   // from being overridden.
+-  showing_modal_ui_.reset();
++  showing_modal_ui.reset();
+ }
+ 
+ views::Widget* TabDialogManager::GetHostWidget() const {
 diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
 index 8ba1085..6c305e28 100644
 --- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
