@@ -18,7 +18,7 @@ masters = gentoo
 auto-sync = no
 ```
 
-`www-client/chromium-159.0.8154.107`, `160.0.8195.44`, `160.0.8195.77_p1866_pre` and `161.0.8219.9_p242_pre`, based on `::gentoo`'s
+`www-client/chromium-159.0.8154.112_pre`, `160.0.8195.44`, `160.0.8195.77_p1866_pre` and `161.0.8219.9_p242_pre`, based on `::gentoo`'s
 `chromium-151.0.7922.169-r1`. `::gentoo` removed `www-client/chromium` on 2026-11-05 (bug #982204),
 with `www-client/chromium-common`, which this overlay now carries. Since that day its
 `profiles/package.mask` masks only its own old versions (`<www-client/chromium-151.0.7922.169-r1`),
@@ -60,7 +60,7 @@ What the packages here follow, beyond Gentoo's own policies:
 
 | Package | Why |
 |---|---|
-| `www-client/chromium-159.0.8154.107` | the browser: 159.0.8154.107, Google's Linux **Stable** release of 159 (2026-12-15; .107/.108 for Windows and Mac; `refs/branch-heads/8154@{#3288}`), from Google's "lite" tarball of it, with no fixes beyond the release. `SLOT="stable"`, `amd64`. |
+| `www-client/chromium-159.0.8154.112_pre` | the browser: 159.0.8154.112, Google's Linux **Stable** release of 159 (2026-12-17; .112/.113 for Windows and Mac; `refs/branch-heads/8154@{#3434}`), with no fixes beyond the release; no source tarball (`_pre`): built from Google's "lite" tarball of 159.0.8154.109 (the newest of 159) plus `files/chromium-159.0.8154.109-to-159.0.8154.112.patch` (see its header). `SLOT="stable"`, `amd64`. |
 | `www-client/chromium-160.0.8195.44` | the browser: 160.0.8195.44, Google's **Early Stable** release of 160 (Windows and Mac, 2026-12-16; with .45, which is the same code plus its VERSION commit; `refs/branch-heads/8195@{#1755}`), from Google's "lite" tarball of it, with no fixes beyond the release. Of such a pair it is the first, the one Linux Stable gets, so that the ebuild is the Linux release's version when Google promotes it. `SLOT="stable"`, `~amd64`. It replaced 160.0.8195.19 (Early Stable since 2026-12-09), which stays masked for lacking 65 of 159.0.8154.107's security fixes (see `profiles/package.mask`; .44 lacks only two Medium ones of them). |
 | `www-client/chromium-160.0.8195.77_p1866_pre` | the browser: 160.0.8195.77, the newest tag of 160's release branch (`refs/branch-heads/8195`, cut 2026-12-01; the tag is 8195@{#1824}), plus the branch up to 8195@{#1866} (`_p1866`) and the fixes it carries (listed in the ebuild); no source tarball (`_pre`): built from Google's lite tarball of 160.0.8195.60 (the newest of 160) plus `files/chromium-160.0.8195.60-to-160.0.8195.77.patch` and `files/chromium-160.0.8195.77-branch-fixes.patch` (see their headers). 160 is Google's **Early Stable** (160.0.8195.19/.20, Windows and Mac, since 2026-12-09), so `SLOT="stable/fixes"` (sub-slot: see below), `~amd64`: the bleeding-edge build of the Early Stable's major. It was the Beta's (`beta/fixes`, unkeyworded) from 2026-12-02, `unstable/fixes` before. The old major's (159's) bleeding edge was dropped when 160 became Early Stable. |
 | `www-client/chromium-161.0.8219.9_p242_pre` | the browser: 161.0.8219.9, the newest tag of 161's release branch (`refs/branch-heads/8219`; the tag is 8219@{#105}), plus the branch up to 8219@{#242} (`_p242`); no source tarball (`_pre`): built from Google's lite tarball of 161.0.8219.8 (the newest of 161) plus `files/chromium-161.0.8219.8-to-161.0.8219.9.patch` and `files/chromium-161.0.8219.9-branch-fixes.patch` (see their headers). 161 is Google's **Beta** (Linux Beta 161.0.8219.4 since 2026-12-16; this build has the branch past it), as a bleeding-edge build of its branch, which carries no fixes beyond the branch. `SLOT="beta/fixes"` (sub-slot: see below), no keywords (accept it with `**`) until 161 is the Early Stable. It needs `dev-util/crubit` with `USE=rust-api-from-cpp` (built with `llvm-core/clang:23`): 161's CBOR reader and writer are Rust that C++ reaches through Crubit's `rs_bindings_from_cc`. |
@@ -91,8 +91,8 @@ including our builds with fixes beyond Google's release (sub-slot `fixes`, below
 only they build with, which have none either (see
 [`doc/chromium-maintenance.md`](doc/chromium-maintenance.md)). arm64 is `~arm64` (the unkeyworded builds aside): only amd64 has been built and tested.
 
-The line-up (2026-12-17): Google's Linux Stable 159.0.8154.107 (`amd64`),
-which replaced 159.0.8154.58 (which had replaced 158.0.8127.107); Google's Early Stable 160.0.8195.44 (Windows and Mac, with .45, since 2026-12-16;
+The line-up (2026-12-17): Google's Linux Stable 159.0.8154.112 (`159.0.8154.112_pre`, `amd64`),
+which replaced 159.0.8154.107 (2026-12-15; it had replaced 159.0.8154.58); Google's Early Stable 160.0.8195.44 (Windows and Mac, with .45, since 2026-12-16;
 `160.0.8195.44`, `~amd64`), which replaced 160.0.8195.19 (2026-12-09; it had replaced 159.0.8154.59);
 160's bleeding-edge build, `160.0.8195.77_p1866_pre` (`stable/fixes`, `~amd64`); and the Beta,
 `161.0.8219.9_p242_pre` (`beta/fixes`, the bleeding edge of 161's branch, no keywords; the Linux Beta is 161.0.8219.4

@@ -1,0 +1,4589 @@
+Chromium 159.0.8154.109 -> 159.0.8154.112, for the 159.0.8154.109 tarball.
+
+159.0.8154.112 is a tag on the 159 branch (refs/branch-heads/8154@{#3434}, the
+tag's own commit, "[M159] LevelDB: disable reuse_logs"; chrome/VERSION became
+.112 at #3297, "Incrementing VERSION to 159.0.8154.112"; .110 is #3291 and
+.111 is #3292) that has no source tarball (as of 2026-12-17 Google's lite
+bucket's newest 159.0.8154 tarball is .109, this patch's base, and
+chromium-linux-tarballs' newest is .107). It adds 144 branch commits to
+159.0.8154.109 (#3290), whose tarball is Google's lite tarball, among them
+PGO/AFDO/orderfile rolls, VERSION increments (.110 to .112), an ffmpeg roll
+(9 commits), and security and stability hardening such as: BackgroundFetch's
+non-GET retry and stale headers, HTTPS-First Mode's upgrade state for
+non-primary and non-GET navigations, Profile and window validation for tab IDs
+in the omnibox, searchbox and Contextual Tasks handlers, Blob reader's active
+buffer unmapping on Mojo errors, libxslt's template content mutation across
+includes and duplicate stylesheet includes with default namespace aliases,
+SaveLayer's decoded images kept until restore in PaintOpBuffer::Playback,
+inotify recursive watch maps kept in sync (base and File System Access),
+scroll snap targets validated against the scroller's document, layout's
+BlockChildIterator break tokens and stale items in float and initial-letter
+layout, animation trigger attachments, prerender activations (FrameTree for
+proxy-only RenderViewHosts, No-Vary-Search hint resumed asynchronously), the
+BrowserView fullscreen change after close, LevelDB's reuse_logs disabled, and
+ffmpeg's oggdec, h264_direct and mov (iacb, HEIF) fixes.
+
+Generated from the upstream diffs between the tags: chromium/src
+refs/tags/159.0.8154.109..refs/tags/159.0.8154.112 and the dependencies whose
+DEPS revision changed (ffmpeg 50888952b939..69fcec9338cd, and Dawn
+0628d9c29036..0538bada48ba, whose roll (#3368) changes only a Tint test
+expectation, which the tarball doesn't have, so it carries no file), as served
+by Gitiles, with scripts/chromium-delta. The other dependencies' DEPS
+revisions don't change (the .109 tarball has them); neither do the CIPD and GCS
+dependencies or gclient_args.gni's inputs, and no dependency is added or
+removed.
+
+Left out, as they cannot affect a Linux build: files not in the release
+tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs, CI
+configuration (infra/), translations (but en-GB), PGO/AFDO/orderfile pointers,
+submodule pointer updates, DEPS. GN files (*.gn, *.gni) are kept even for
+tests and other platforms: gn gen reads test targets' BUILD.gn too.
+
+Added: the tarball's stamp files for the new commit (stamps.py:
+build/util/LASTCHANGE{,.committime}, gpu/config/gpu_lists_version.h,
+gpu/webgpu/DAWN_VERSION and gpu/webgpu/dawn_commit_hash.h; commit
+320e043c27115e490236803d38a3bac84239eff5, refs/branch-heads/8154@{#3434};
+skia/ext/skia_commit_hash.h stays, as Skia's revision doesn't change); the 159
+tarball has no build/util/MINIBRANCH, and .112 isn't a minibranch release.
+
+Checked: applies to the 159.0.8154.109 tarball; chrome/VERSION becomes
+159.0.8154.112; every patched source file is byte-identical to its version at
+the tag (or its dependency's DEPS revision); it adds 1 file
+(third_party/libxslt/chromium/0014-Avoid-mutating-template-content-across-includes.patch)
+and deletes 0; the 159.0.8154.109 tarball's non-git files are all classified
+(tarball-generated.py with generated.conf).
+
+Apply with git apply.
+
+diff --git a/base/files/file_path_watcher_inotify.cc b/base/files/file_path_watcher_inotify.cc
+index 054558b..8570407 100644
+--- a/base/files/file_path_watcher_inotify.cc
++++ b/base/files/file_path_watcher_inotify.cc
+@@ -738,10 +738,17 @@
+     return true;
+   }
+ 
+-  const FilePath& changed_dir =
++  // Copy the path, since the loop below erases entries of
++  // `recursive_paths_by_watch_`.
++  const FilePath changed_dir =
+       contains_fired_watch ? changed_dir_it->second : target_;
+ 
+-  auto start_it = recursive_watches_by_path_.upper_bound(changed_dir);
++  // Search from "`changed_dir`/": siblings such as "`changed_dir`-1" sort
++  // between `changed_dir` and its children and would end the loop early. Strip
++  // trailing separators first so a path like "/path//" does not skip children
++  // such as ".child" whose names sort before '/'.
++  auto start_it = recursive_watches_by_path_.upper_bound(
++      changed_dir.StripTrailingSeparators().AsEndingWithSeparator());
+   auto end_it = start_it;
+   for (; end_it != recursive_watches_by_path_.end(); ++end_it) {
+     const FilePath& cur_path = end_it->first;
+@@ -819,14 +826,6 @@
+       if (watch == InotifyReader::kWatchLimitExceeded) {
+         return false;
+       }
+-
+-      // The `watch` returned by inotify already exists. This is actually an
+-      // update operation.
+-      auto it = recursive_paths_by_watch_.find(watch);
+-      if (it != recursive_paths_by_watch_.end()) {
+-        recursive_watches_by_path_.erase(it->second);
+-        recursive_paths_by_watch_.erase(it);
+-      }
+       TrackWatchForRecursion(watch, current);
+     }
+   }
+@@ -843,7 +842,14 @@
+     return;
+   }
+ 
+-  DUMP_WILL_BE_CHECK(!recursive_paths_by_watch_.contains(watch));
++  // inotify returns the existing watch for a directory that was moved or
++  // renamed, so `watch` may still be tracked under the directory's old path.
++  // Drop that entry to keep the two maps in sync.
++  if (auto it = recursive_paths_by_watch_.find(watch);
++      it != recursive_paths_by_watch_.end()) {
++    recursive_watches_by_path_.erase(it->second);
++    recursive_paths_by_watch_.erase(it);
++  }
+   DUMP_WILL_BE_CHECK(!recursive_watches_by_path_.contains(path));
+   recursive_paths_by_watch_[watch] = path;
+   recursive_watches_by_path_[path] = watch;
+diff --git a/cc/paint/decode_stashing_image_provider.cc b/cc/paint/decode_stashing_image_provider.cc
+index 926ae50..35f4a4f 100644
+--- a/cc/paint/decode_stashing_image_provider.cc
++++ b/cc/paint/decode_stashing_image_provider.cc
+@@ -33,4 +33,9 @@
+   decoded_images_.clear();
+ }
+ 
++absl::InlinedVector<ImageProvider::ScopedResult, 1>
++DecodeStashingImageProvider::TakeDecodedImages() {
++  return std::exchange(decoded_images_, {});
++}
++
+ }  // namespace cc
+diff --git a/cc/paint/decode_stashing_image_provider.h b/cc/paint/decode_stashing_image_provider.h
+index e323a626..8871f31e 100644
+--- a/cc/paint/decode_stashing_image_provider.h
++++ b/cc/paint/decode_stashing_image_provider.h
+@@ -34,6 +34,12 @@
+   // unlock any images acquired before this.
+   void Reset();
+ 
++  // Returns true if any decoded images are currently stashed.
++  bool HasDecodedImages() const { return !decoded_images_.empty(); }
++
++  // Transfers ownership of all stashed images to the caller.
++  absl::InlinedVector<ScopedResult, 1> TakeDecodedImages();
++
+  private:
+   ImageProvider* source_provider_ = nullptr;
+   absl::InlinedVector<ScopedResult, 1> decoded_images_;
+diff --git a/cc/paint/paint_op_buffer.cc b/cc/paint/paint_op_buffer.cc
+index 102b6257..962b545 100644
+--- a/cc/paint/paint_op_buffer.cc
++++ b/cc/paint/paint_op_buffer.cc
+@@ -14,6 +14,7 @@
+ #include "base/notreached.h"
+ #include "base/types/optional_util.h"
+ #include "cc/paint/display_item_list.h"
++#include "cc/paint/image_provider.h"
+ #include "cc/paint/paint_flags.h"
+ #include "cc/paint/paint_image_builder.h"
+ #include "cc/paint/paint_op.h"
+@@ -23,6 +24,7 @@
+ #include "cc/paint/paint_record.h"
+ #include "cc/paint/scoped_raster_flags.h"
+ #include "cc/paint/skottie_serialization_history.h"
++#include "third_party/abseil-cpp/absl/container/inlined_vector.h"
+ #include "third_party/skia/include/core/SkTextBlob.h"
+ #include "third_party/skia/include/gpu/ganesh/GrRecordingContext.h"
+ #include "third_party/skia/include/gpu/graphite/Recorder.h"
+@@ -527,6 +529,63 @@
+   return PaintRecord(std::move(result));
+ }
+ 
++namespace {
++
++// Keeps image decodes from SaveLayerOp/SaveLayerFiltersOp alive until the
++// matching layer is restored, since SkCanvas evaluates layer filters and
++// shaders during restore() rather than saveLayer().
++class ScopedSaveLayerDecodes {
++  STACK_ALLOCATED();
++
++ public:
++  explicit ScopedSaveLayerDecodes(SkCanvas* canvas) : canvas_(canvas) {}
++  ScopedSaveLayerDecodes(const ScopedSaveLayerDecodes&) = delete;
++  ScopedSaveLayerDecodes& operator=(const ScopedSaveLayerDecodes&) = delete;
++
++  ~ScopedSaveLayerDecodes() {
++    PopRestored();
++    if (!entries_.empty()) {
++      // Restore any remaining stashed layers before unlocking their decodes,
++      // even if unbalanced RestoreOps lowered the save count below the
++      // caller's SkAutoCanvasRestore.
++      canvas_->restoreToCount(entries_.front().save_count - 1);
++    }
++  }
++
++  void Push(int save_count_before,
++            int save_count_after,
++            absl::InlinedVector<ImageProvider::ScopedResult, 1> decodes) {
++    PopRestored(save_count_before);
++    DCHECK_GT(save_count_after, save_count_before);
++    DCHECK(!decodes.empty());
++    DCHECK(entries_.empty() || entries_.back().save_count < save_count_after);
++    entries_.push_back({save_count_after, std::move(decodes)});
++  }
++
++  void PopRestored() {
++    if (!entries_.empty()) {
++      PopRestored(canvas_->getSaveCount());
++    }
++  }
++
++ private:
++  struct Entry {
++    int save_count = 0;
++    absl::InlinedVector<ImageProvider::ScopedResult, 1> decodes;
++  };
++
++  void PopRestored(int save_count) {
++    while (!entries_.empty() && entries_.back().save_count > save_count) {
++      entries_.pop_back();
++    }
++  }
++
++  SkCanvas* const canvas_;
++  std::vector<Entry> entries_;
++};
++
++}  // namespace
++
+ void PaintOpBuffer::Playback(SkCanvas* canvas,
+                              const PlaybackParams& params,
+                              bool local_ctm,
+@@ -535,6 +594,11 @@
+     return;
+   if (offsets && offsets->empty())
+     return;
++
++  // Declared before `save_restore` so `save_restore` restores pending saves
++  // above entry count first while stashed decodes are still alive.
++  ScopedSaveLayerDecodes save_layer_decodes(canvas);
++
+   // Make sure the there are no pending saves after we are done. Add a save if
+   // this `PaintOpBuffer` isn't meant to impact the global CTM (to prevent
+   // PaintOps from having side effects back into the canvas)
+@@ -595,16 +659,30 @@
+       }
+ 
+       const auto& flags_op = static_cast<const PaintOpWithFlags&>(*op);
+-      const ScopedRasterFlags scoped_flags(
+-          &flags_op.flags, new_params.image_provider, canvas->getTotalMatrix(),
+-          max_texture_size, iter.alpha());
+-      if (const auto* raster_flags = scoped_flags.flags())
++      ScopedRasterFlags scoped_flags(&flags_op.flags, new_params.image_provider,
++                                     canvas->getTotalMatrix(), max_texture_size,
++                                     iter.alpha());
++      if (const auto* raster_flags = scoped_flags.flags()) {
++        const bool track_save_layer =
++            !op->IsDrawOp() && scoped_flags.HasDecodedImages();
++        const int save_count_before =
++            track_save_layer ? canvas->getSaveCount() : 0;
+         flags_op.RasterWithFlags(canvas, raster_flags, new_params);
++        if (track_save_layer) {
++          const int save_count_after = canvas->getSaveCount();
++          if (save_count_after > save_count_before) {
++            save_layer_decodes.Push(save_count_before, save_count_after,
++                                    scoped_flags.ReleaseDecodedImages());
++          }
++        }
++      }
+     } else {
+       DCHECK_EQ(iter.alpha(), 1.0f);
+       op->Raster(canvas, new_params);
+     }
+ 
++    save_layer_decodes.PopRestored();
++
+     if (!new_params.callbacks.did_draw_op_callback.is_null()) {
+       new_params.callbacks.did_draw_op_callback.Run();
+     }
+diff --git a/cc/paint/scoped_raster_flags.cc b/cc/paint/scoped_raster_flags.cc
+index 175df32..e622c5e 100644
+--- a/cc/paint/scoped_raster_flags.cc
++++ b/cc/paint/scoped_raster_flags.cc
+@@ -14,6 +14,14 @@
+ namespace cc {
+ ScopedRasterFlags::~ScopedRasterFlags() = default;
+ 
++absl::InlinedVector<ImageProvider::ScopedResult, 1>
++ScopedRasterFlags::ReleaseDecodedImages() {
++  if (!decode_stashing_image_provider_) {
++    return {};
++  }
++  return decode_stashing_image_provider_->TakeDecodedImages();
++}
++
+ void ScopedRasterFlags::DecodeImageShader(const SkMatrix& ctm) {
+   if (!flags()->HasShader() ||
+       flags()->getShader()->shader_type() != PaintShader::Type::kImage)
+diff --git a/cc/paint/scoped_raster_flags.h b/cc/paint/scoped_raster_flags.h
+index 24c5007..943a1ddc 100644
+--- a/cc/paint/scoped_raster_flags.h
++++ b/cc/paint/scoped_raster_flags.h
+@@ -11,6 +11,7 @@
+ #include "cc/paint/decode_stashing_image_provider.h"
+ #include "cc/paint/paint_export.h"
+ #include "cc/paint/paint_flags.h"
++#include "third_party/abseil-cpp/absl/container/inlined_vector.h"
+ 
+ namespace cc {
+ 
+@@ -56,8 +57,11 @@
+ 
+   ScopedRasterFlags& operator=(const ScopedRasterFlags&) = delete;
+ 
+-  // The usage of these flags should not extend beyond the lifetime of this
+-  // object.
++  // The returned PaintFlags* must not outlive this object. Copies of *flags()
++  // or Skia objects derived from it (e.g. an SkPaint passed to
++  // SkCanvas::saveLayer()) may outlive this object only if the caller retains
++  // any stashed image decodes via ReleaseDecodedImages() until their usage
++  // completes.
+   const PaintFlags* flags() const {
+     if (decode_failed_)
+       return nullptr;
+@@ -65,6 +69,16 @@
+     return modified_flags_ ? &*modified_flags_ : original_flags_;
+   }
+ 
++  // Returns true if any decoded images are currently stashed by this object.
++  bool HasDecodedImages() const {
++    return decode_stashing_image_provider_ &&
++           decode_stashing_image_provider_->HasDecodedImages();
++  }
++
++  // Moves out any stashed image decodes so the caller can keep them alive
++  // beyond the lifetime of this ScopedRasterFlags instance.
++  absl::InlinedVector<ImageProvider::ScopedResult, 1> ReleaseDecodedImages();
++
+  private:
+   void DecodeImageShader(const SkMatrix& ctm);
+   void DecodeRecordShader(const SkMatrix& ctm, int max_texture_size);
+diff --git a/chrome/VERSION b/chrome/VERSION
+index 15ade4d..0dba4535 100644
+--- a/chrome/VERSION
++++ b/chrome/VERSION
+@@ -1,4 +1,4 @@
+ MAJOR=159
+ MINOR=0
+ BUILD=8154
+-PATCH=109
++PATCH=112
+diff --git a/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc b/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc
+index e8f3994..d8c7aa0 100644
+--- a/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc
++++ b/chrome/browser/browsing_data/browsing_data_remover_browsertest_base.cc
+@@ -292,6 +292,7 @@
+   base::FileEnumerator enumerator(
+       user_data_dir, true /* recursive */,
+       base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
++  std::vector<std::pair<base::FilePath, std::string>> leveldb_current_files;
+   for (base::FilePath path = enumerator.Next(); !path.empty();
+        path = enumerator.Next()) {
+     // Remove |user_data_dir| part from path.
+@@ -321,56 +322,10 @@
+                     << hostname;
+     }
+ 
+-    // Check leveldb content.
++    // Make a note of LevelDB DBs and check them later. Simply opening a DB can
++    // change its files (.log, MANIFEST).
+     if (check_leveldb_content && path.BaseName().AsUTF8Unsafe() == "CURRENT") {
+-      // LevelDB instances consist of a folder where most files have variable
+-      // names that contain a revision number.
+-      // All leveldb folders have a "CURRENT" file that points to the current
+-      // manifest. We consider all folders with a CURRENT file to be leveldb
+-      // instances and try to open them.
+-      std::unique_ptr<leveldb::DB> db;
+-      std::string db_file = path.DirName().AsUTF8Unsafe();
+-      auto status = leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
+-
+-      // The database may still be locked. In particular this happens when a
+-      // DB is not closed on shutdown (some tasks are skipped for the sake of
+-      // performance). Move the LOCK file so that we can open the database,
+-      // clear the bookkeeping in `FilesystemImpl`, and try again to open it.
+-      // Unfortunately this hack doesn't work on Windows where an open file
+-      // can't be moved.
+-      bool break_leveldb_locks = strict_checking;
+-#if BUILDFLAG(IS_WIN)
+-      break_leveldb_locks = false;
+-#endif
+-      if (!status.ok() && break_leveldb_locks) {
+-        base::FilePath lock_file = path.DirName().AppendASCII("LOCK");
+-        storage::FilesystemImpl::UnlockFileLocal(lock_file);
+-        EXPECT_TRUE(base::ReplaceFile(
+-            lock_file, lock_file.AddExtensionASCII("old"), nullptr))
+-            << "Failed to move lock file: " << lock_file;
+-        status = leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
+-      }
+-      if (status.ok()) {
+-        std::unique_ptr<leveldb::Iterator> it(
+-            db->NewIterator(leveldb::ReadOptions()));
+-        for (it->SeekToFirst(); it->Valid(); it->Next()) {
+-          std::string entry =
+-              it->key().ToString() + ":" + it->value().ToString();
+-          if (entry.contains(hostname)) {
+-            ADD_FAILURE() << "Found leveldb entry: " << file << " " << entry;
+-          }
+-        }
+-      } else {
+-        std::string output = base::StrCat(
+-            {"Could not open leveldb file: ", file, " - ", status.ToString()});
+-        if (break_leveldb_locks) {
+-          ADD_FAILURE() << output;
+-        } else {
+-          // TODO(crbug.com/40784064): Most databases are already open and
+-          // the LOCK prevents us from accessing them.
+-          LOG(INFO) << output;
+-        }
+-      }
++      leveldb_current_files.emplace_back(path, file);
+     }
+ 
+     // TODO(crbug.com/40577815): Add support for sqlite and other formats that
+@@ -400,6 +355,61 @@
+                     << partial_content_b64;
+     }
+   }
++
++  // Check leveldb content by opening databases. Since LevelDB compresses its
++  // contents, plaintext scans won't catch much.
++  for (const auto& [path, printable_filename] : leveldb_current_files) {
++    // LevelDB instances consist of a folder where most files have variable
++    // names that contain a revision number.
++    // All leveldb folders have a "CURRENT" file that points to the current
++    // manifest. We consider all folders with a CURRENT file to be leveldb
++    // instances and try to open them.
++    std::unique_ptr<leveldb::DB> db;
++    std::string db_file = path.DirName().AsUTF8Unsafe();
++    leveldb::Status status =
++        leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
++
++    // The database may still be locked. In particular this happens when a
++    // DB is not closed on shutdown (some tasks are skipped for the sake of
++    // performance). Move the LOCK file so that we can open the database,
++    // clear the bookkeeping in `FilesystemImpl`, and try again to open it.
++    // Unfortunately this hack doesn't work on Windows where an open file
++    // can't be moved.
++    bool break_leveldb_locks = strict_checking;
++#if BUILDFLAG(IS_WIN)
++    break_leveldb_locks = false;
++#endif
++    if (!status.ok() && break_leveldb_locks) {
++      base::FilePath lock_file = path.DirName().AppendASCII("LOCK");
++      storage::FilesystemImpl::UnlockFileLocal(lock_file);
++      EXPECT_TRUE(base::ReplaceFile(
++          lock_file, lock_file.AddExtensionASCII("old"), nullptr))
++          << "Failed to move lock file: " << lock_file;
++      status = leveldb_env::OpenDB(leveldb_env::Options(), db_file, &db);
++    }
++    if (status.ok()) {
++      std::unique_ptr<leveldb::Iterator> it(
++          db->NewIterator(leveldb::ReadOptions()));
++      for (it->SeekToFirst(); it->Valid(); it->Next()) {
++        std::string entry = it->key().ToString() + ":" + it->value().ToString();
++        if (entry.contains(hostname)) {
++          ADD_FAILURE() << "Found leveldb entry: " << printable_filename << " "
++                        << entry;
++        }
++      }
++    } else {
++      std::string output =
++          base::StrCat({"Could not open leveldb file: ", printable_filename,
++                        " - ", status.ToString()});
++      if (break_leveldb_locks) {
++        ADD_FAILURE() << output;
++      } else {
++        // TODO(crbug.com/40784064): Most databases are already open and
++        // the LOCK prevents us from accessing them.
++        LOG(INFO) << output;
++      }
++    }
++  }
+ }
+ 
+ std::unique_ptr<BrowsingDataModel>
+diff --git a/chrome/browser/contextual_search/contextual_search_cue_target.cc b/chrome/browser/contextual_search/contextual_search_cue_target.cc
+index 1340fa5..7aff68b 100644
+--- a/chrome/browser/contextual_search/contextual_search_cue_target.cc
++++ b/chrome/browser/contextual_search/contextual_search_cue_target.cc
+@@ -275,17 +275,17 @@
+         []() -> std::optional<lens::ImageEncodingOptions> {
+           return std::nullopt;
+         });
+-    query_contextualizer_delegate_ =
+-        std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
+-            std::move(get_session_callback),
+-            std::move(get_viewport_options_callback),
+-            contextual_tasks::ContextualTasksContextServiceFactory::
+-                GetForProfile(profile),
+-            base::BindRepeating(
+-                [](tabs::TabInterface* tab) -> BrowserWindowInterface* {
+-                  return tab->GetBrowserWindowInterface();
+-                },
+-                base::Unretained(&tab_.get())));
++    query_contextualizer_delegate_ = std::make_unique<
++        contextual_tasks::DesktopQueryContextualizerDelegate>(
++        profile, std::move(get_session_callback),
++        std::move(get_viewport_options_callback),
++        contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
++            profile),
++        base::BindRepeating(
++            [](tabs::TabInterface* tab) -> BrowserWindowInterface* {
++              return tab->GetBrowserWindowInterface();
++            },
++            base::Unretained(&tab_.get())));
+     query_contextualizer_ =
+         std::make_unique<contextual_tasks::QueryContextualizer>(
+             contextual_tasks::ContextualTasksServiceFactory::GetForProfile(
+diff --git a/chrome/browser/contextual_tasks/BUILD.gn b/chrome/browser/contextual_tasks/BUILD.gn
+index 96b739c0..cee431cc 100644
+--- a/chrome/browser/contextual_tasks/BUILD.gn
++++ b/chrome/browser/contextual_tasks/BUILD.gn
+@@ -743,6 +743,8 @@
+       "//chrome/browser/page_content_annotations",
+       "//chrome/browser/page_content_annotations:extraction_service",
+       "//chrome/browser/profiles:profile",
++      "//chrome/browser/profiles:profile_manager",
++      "//chrome/browser/profiles:profile_test_util",
+       "//chrome/browser/search_engines",
+       "//chrome/browser/signin",
+       "//chrome/browser/tab_list",
+@@ -768,6 +770,7 @@
+       "//chrome/browser/ui/webui/searchbox:searchbox_test_utils",
+       "//chrome/test:test_support",
+       "//components/content_settings/browser",
++      "//components/contextual_search:prefs",
+       "//components/contextual_search:test_support",
+       "//components/contextual_tasks/public:feature_list",
+       "//components/contextual_tasks/public:test_support",
+@@ -918,6 +921,7 @@
+     "//components/page_content_annotations/content:page_embeddings",
+     "//components/permissions:test_support",
+     "//components/search_engines:test_support",
++    "//components/tabs:public",
+     "//components/tabs:test_support",
+     "//components/variations:test_support",
+     "//content/test:test_support",
+diff --git a/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc b/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc
+index abb8539..7debdfc 100644
+--- a/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc
++++ b/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc
+@@ -288,13 +288,15 @@
+ // before a backend task has been created or is active.
+ void ActiveTaskContextProviderImpl::AddLocalTabUnderline(
+     tabs::TabHandle tab_handle) {
++  tabs::TabInterface* const tab = tab_handle.Get();
++  if (!tab || tab->GetBrowserWindowInterface() != browser_window_) {
++    return;
++  }
+   auto* tab_list = TabListInterface::From(browser_window_);
+-  if (tabs::TabInterface* tab = tab_handle.Get()) {
+-    ObserveTab(tab);
+-    if (auto it = tab_navigation_observers_.find(tab);
+-        it != tab_navigation_observers_.end()) {
+-      it->second->UpdateLastCommittedUrl();
+-    }
++  ObserveTab(tab);
++  if (auto it = tab_navigation_observers_.find(tab);
++      it != tab_navigation_observers_.end()) {
++    it->second->UpdateLastCommittedUrl();
+   }
+   auto* active_tab = tab_list ? tab_list->GetActiveTab() : nullptr;
+   tabs::TabHandle owner_handle =
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler.cc b/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler.cc
+index 436919c..253d5a3 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler.cc
+@@ -59,7 +59,6 @@
+ #include "components/omnibox/common/input_state.h"
+ #include "components/sessions/content/session_tab_helper.h"
+ #include "components/sessions/core/session_id.h"
+-#include "components/tabs/public/tab_handle_factory.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "components/url_deduplication/url_deduplication_helper.h"
+ #include "content/public/browser/navigation_controller.h"
+@@ -248,6 +247,7 @@
+               profile)),
+       desktop_delegate_(std::make_unique<
+                         contextual_tasks::DesktopQueryContextualizerDelegate>(
++          profile,
+           base::BindRepeating(
+               &ContextualTasksComposeboxHandler::GetContextualSessionHandle,
+               base::Unretained(this)),
+@@ -457,6 +457,17 @@
+   std::optional<base::Uuid> task_id = web_ui_interface_->GetTaskId();
+   auto* contextual_tasks_service = GetContextualTasksService();
+ 
++  // Drop any delayed tabs that closed or do not belong to `profile_` before
++  // checking `IsAnyContextUploading()` or taking the early-return path below.
++  std::erase_if(delayed_tabs_, [this](const auto& pair) {
++    tabs::TabInterface* const tab = GetTabForProfile(pair.second);
++    if (!tab || !tab->GetContents()) {
++      pending_delayed_tab_ids_.erase(pair.second);
++      return true;
++    }
++    return false;
++  });
++
+   bool is_only_visual_selection =
+       has_visual_selection && !IsAnyContextUploading() && session_handle &&
+       session_handle->GetUploadedContextTokens().empty();
+@@ -511,6 +522,7 @@
+ 
+   std::vector<contextual_tasks::QueryContextualizer::TabId>
+       tabs_to_force_contextualize;
++  tabs_to_force_contextualize.reserve(delayed_tabs_.size());
+   for (const auto& [token, tab_id] : delayed_tabs_) {
+     tabs_to_force_contextualize.push_back(tab_id);
+   }
+@@ -610,6 +622,11 @@
+   std::vector<int32_t> tab_ids =
+       ContextualSearchboxHandler::GetSelectedTabIds();
+   for (const auto& [token, tab_id] : delayed_tabs_) {
++    tabs::TabInterface* const tab =
++        contextual_tasks::GetTabForProfile(tab_id, profile_);
++    if (!tab || !tab->GetContents()) {
++      continue;
++    }
+     tab_ids.push_back(tab_id);
+   }
+   return tab_ids;
+@@ -897,19 +914,12 @@
+          file_info.mime_type == lens::MimeType::kAnnotatedPageContent) &&
+         (file_info.tab_url.has_value() || file_info.tab_title.has_value())) {
+       searchbox::mojom::TabInfoPtr tab_info = searchbox::mojom::TabInfo::New();
+-      int32_t tab_id = 0;
++      int32_t tab_id = tabs::TabHandle::NullValue;
+       if (file_info.tab_session_id.has_value()) {
+-        tab_id =
+-            tabs::SessionMappedTabHandleFactory::GetInstance()
+-                .GetHandleForSessionId(file_info.tab_session_id.value().id());
+-        // In case the tab is not mapped.
+-        if (tab_id == tabs::TabHandle::NullValue &&
+-            SessionID::IsValidValue(file_info.tab_session_id.value().id())) {
+-          tab_id = file_info.tab_session_id.value().id();
+-        }
++        tab_id = contextual_tasks::ResolveRestoredTabIdForProfile(
++            file_info.tab_session_id.value().id(), profile_);
+       }
+-      tab_info->tab_id =
+-          SessionID::IsValidValue(tab_id) ? tab_id : tabs::TabHandle::NullValue;
++      tab_info->tab_id = tab_id;
+       tab_info->title = file_info.tab_title.value_or("");
+       tab_info->url = file_info.tab_url.value_or(GURL());
+ 
+@@ -920,7 +930,7 @@
+             existing->tab_id != tabs::TabHandle::NullValue) {
+           return existing->tab_id == tab_info->tab_id;
+         }
+-        return existing->url == tab_info->url;
++        return !tab_info->url.is_empty() && existing->url == tab_info->url;
+       });
+       submitted_tabs.push_back(std::move(tab_info));
+     }
+@@ -1190,15 +1200,20 @@
+     return;
+   }
+ 
+-  if (!contextual_search::ContextualSearchService::IsContextSharingEnabled(
++  if (!profile_ ||
++      !contextual_search::ContextualSearchService::IsContextSharingEnabled(
+           profile_->GetPrefs())) {
+     std::move(callback).Run(base::unexpected(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+     return;
+   }
+ 
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  if (!tab || !tab->GetContents()) {
++    std::move(callback).Run(base::unexpected(
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
++    return;
++  }
+ 
+   // The delay_upload flag is used to indicate that the tab was auto-added
+   // via the composebox. In the contextual-tasks case, added tabs should be
+@@ -1209,9 +1224,7 @@
+   if (delay_upload) {
+     // Because the superclass method is not called if delay_upload is true,
+     // RecordTabAddedMetric() needs to be called here explicitly.
+-    if (tab) {
+-      RecordTabAddedMetric(tab, /*is_tab_suggestion_chip=*/true);
+-    }
++    RecordTabAddedMetric(tab, /*is_tab_suggestion_chip=*/true);
+ 
+     // Create a new token for the tab and add it to the `delayed_tabs_` map.
+     // Do not use session handle's CreateContextToken() since the tab context
+@@ -1223,11 +1236,10 @@
+     return;
+   }
+ 
+-  // The tab was explicitly added by the user. Hence remove the URL from the
+-  // blocklist.
+-  if (tab) {
+-    web_ui_interface_->GetAutoSuggestionManager()->OnTabContextAdded(
+-        tab->GetContents()->GetLastCommittedURL(), tab->IsActivated());
++  if (!lens::TabContextualizationController::From(tab)) {
++    std::move(callback).Run(base::unexpected(
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
++    return;
+   }
+ 
+   auto* contextual_session_handle = GetContextualSessionHandle();
+@@ -1237,14 +1249,17 @@
+     return;
+   }
+ 
+-  if (tab) {
+-    // Associate the tab with the task as soon as it is attached as context.
+-    auto task_id = web_ui_interface_->GetTaskId();
+-    if (task_id.has_value() && contextual_tasks_service_) {
+-      contextual_tasks_service_->AssociateTabWithTask(
+-          task_id.value(),
+-          sessions::SessionTabHelper::IdForTab(tab->GetContents()));
+-    }
++  // The tab was explicitly added by the user. Hence remove the URL from the
++  // blocklist.
++  web_ui_interface_->GetAutoSuggestionManager()->OnTabContextAdded(
++      tab->GetContents()->GetLastCommittedURL(), tab->IsActivated());
++
++  // Associate the tab with the task as soon as it is attached as context.
++  auto task_id = web_ui_interface_->GetTaskId();
++  if (task_id.has_value() && contextual_tasks_service_) {
++    contextual_tasks_service_->AssociateTabWithTask(
++        task_id.value(),
++        sessions::SessionTabHelper::IdForTab(tab->GetContents()));
+   }
+   auto token = contextual_session_handle->CreateContextToken();
+ 
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+index 6ff7e22..143833d 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+@@ -51,6 +51,7 @@
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/browser_element_identifiers.h"
++#include "chrome/browser/ui/contextual_search/tab_contextualization_controller.h"
+ #include "chrome/browser/ui/interaction/browser_elements.h"
+ #include "chrome/browser/ui/lens/lens_overlay_controller.h"
+ #include "chrome/browser/ui/lens/lens_search_controller.h"
+@@ -72,14 +73,16 @@
+   }
+ }
+ 
+-bool IsTabSharable(content::RenderFrameHost& rfh,
+-                   int32_t tab_id,
+-                   bool allow_empty_url) {
++bool IsTabShareable(content::RenderFrameHost& rfh,
++                    int32_t tab_id,
++                    bool allow_empty_url) {
+   Profile* profile = Profile::FromBrowserContext(rfh.GetBrowserContext());
+-  tabs::TabInterface* tab = tabs::TabHandle(tab_id).Get();
++  if (!profile || !contextual_tasks::CanShareTabContext(profile)) {
++    return false;
++  }
++  tabs::TabInterface* tab = contextual_tasks::GetTabForProfile(tab_id, profile);
+   content::WebContents* wc = tab ? tab->GetContents() : nullptr;
+-  if (!profile || !contextual_tasks::CanShareTabContext(profile) || !wc ||
+-      Profile::FromBrowserContext(wc->GetBrowserContext()) != profile) {
++  if (!wc) {
+     return false;
+   }
+   const GURL& url = wc->GetLastCommittedURL();
+@@ -434,9 +437,9 @@
+     bool is_on_focus,
+     const std::string& keyword,
+     searchbox::mojom::InputMethod input_method) {
+-  DCHECK(!tab_id.has_value())
+-      << "QueryAutocomplete with tab_id is only supported for the full WebUI "
+-         "Omnibox.";
++  if (tab_id.has_value()) {
++    return;
++  }
+   if (IsSmartTabSharingActive()) {
+     PreflightSmartTabSharingEmbeddings();
+   }
+@@ -511,23 +514,26 @@
+     int32_t tab_id,
+     WaitForTabFaviconLoadCallback callback) {
+ #if !BUILDFLAG(IS_ANDROID)
+-  if (!IsTabSharable(render_frame_host(), tab_id, /*allow_empty_url=*/true)) {
++  if (!IsTabShareable(render_frame_host(), tab_id, /*allow_empty_url=*/true)) {
+     std::move(callback).Run(std::nullopt);
+     return;
+   }
++  Profile* profile =
++      Profile::FromBrowserContext(render_frame_host().GetBrowserContext());
+   tab_favicon_helper_.WaitForTabFaviconLoad(
+-      tab_id, base::BindOnce(
+-                  [](base::WeakPtr<ContextualTasksExtensionHandler> self,
+-                     int32_t tab_id, WaitForTabFaviconLoadCallback callback,
+-                     const std::optional<GURL>& favicon_data_url) {
+-                    std::move(callback).Run(
+-                        (self && favicon_data_url.has_value() &&
+-                         IsTabSharable(self->render_frame_host(), tab_id,
+-                                       /*allow_empty_url=*/false))
+-                            ? favicon_data_url
+-                            : std::nullopt);
+-                  },
+-                  weak_ptr_factory_.GetWeakPtr(), tab_id, std::move(callback)));
++      tab_id, profile,
++      base::BindOnce(
++          [](base::WeakPtr<ContextualTasksExtensionHandler> self,
++             int32_t tab_id, WaitForTabFaviconLoadCallback callback,
++             const std::optional<GURL>& favicon_data_url) {
++            std::move(callback).Run(
++                (self && favicon_data_url.has_value() &&
++                 IsTabShareable(self->render_frame_host(), tab_id,
++                                /*allow_empty_url=*/false))
++                    ? favicon_data_url
++                    : std::nullopt);
++          },
++          weak_ptr_factory_.GetWeakPtr(), tab_id, std::move(callback)));
+ #else
+   std::move(callback).Run(std::nullopt);
+ #endif
+@@ -583,13 +589,18 @@
+     return;
+   }
+ 
+-  tabs::TabInterface* const tab = tabs::TabHandle(tab_id).Get();
++  tabs::TabInterface* const tab =
++      contextual_tasks::GetTabForProfile(tab_id, profile);
+   content::WebContents* const tab_contents = tab ? tab->GetContents() : nullptr;
+-  SessionID session_id =
+-      tab_contents ? sessions::SessionTabHelper::IdForTab(tab_contents)
+-                   : SessionID::InvalidValue();
++  if (!tab || !tab_contents ||
++      (!delay_upload && !lens::TabContextualizationController::From(tab))) {
++    std::move(callback).Run(base::unexpected(
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
++    return;
++  }
++  SessionID session_id = sessions::SessionTabHelper::IdForTab(tab_contents);
+   if (session_id.is_valid()) {
+-    if (!delay_upload && tab && tab_contents) {
++    if (!delay_upload) {
+       user_data->OnManualTabContextAdded(tab_contents->GetLastCommittedURL(),
+                                          session_id);
+     }
+@@ -625,9 +636,9 @@
+     return;
+   }
+ 
+-  const bool should_attach_tab = tab_contents && session_id.is_valid();
++  const bool should_attach_tab = session_id.is_valid();
+   auto result = contextual_tasks::CaptureAndUploadTabContext(
+-      tab_id, session_handle,
++      tab_id, profile, session_handle,
+       /*on_context_uploaded=*/
+       base::BindRepeating(
+           [](base::WeakPtr<contextual_tasks::ContextualTasksWebContentsUserData>
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc b/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc
+index 56de195..6f6d6f6 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc
+@@ -323,7 +323,7 @@
+ ContextualTasksInteractiveTestBase::BuildMockAimServiceInstance(
+     content::BrowserContext* context) {
+   Profile* profile = Profile::FromBrowserContext(context);
+-  auto mock = std::make_unique<MockAimEligibilityService>(
++  auto mock = std::make_unique<testing::NiceMock<MockAimEligibilityService>>(
+       CHECK_DEREF(profile->GetPrefs()), /*template_url_service=*/nullptr,
+       /*url_loader_factory=*/nullptr,
+       IdentityManagerFactory::GetForProfile(profile));
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_page_handler.cc b/chrome/browser/contextual_tasks/contextual_tasks_page_handler.cc
+index 6cd66b07..1468228b 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_page_handler.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_page_handler.cc
+@@ -59,7 +59,6 @@
+ #include "components/omnibox/common/logger.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/sessions/core/session_id.h"
+-#include "components/tabs/public/tab_handle_factory.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/navigation_controller.h"
+@@ -729,6 +728,7 @@
+     return;
+   }
+ 
++  const Profile* const profile = web_ui_controller_->GetProfile();
+   std::vector<searchbox::mojom::TabInfoPtr> tabs;
+   for (const auto& tab : restored_tabs) {
+     auto tab_info = searchbox::mojom::TabInfo::New();
+@@ -736,15 +736,8 @@
+     tab_info->title = tab.title;
+     const int32_t session_id =
+         tab.tab_id.value_or(SessionID::InvalidValue().id());
+-    const int32_t handle = tabs::SessionMappedTabHandleFactory::GetInstance()
+-                               .GetHandleForSessionId(session_id);
+-    if (handle != tabs::TabHandle::NullValue) {
+-      tab_info->tab_id = handle;
+-    } else if (SessionID::IsValidValue(session_id)) {
+-      tab_info->tab_id = session_id;
+-    } else {
+-      tab_info->tab_id = tabs::TabHandle::NullValue;
+-    }
++    tab_info->tab_id =
++        contextual_tasks::ResolveRestoredTabIdForProfile(session_id, profile);
+     tabs.push_back(std::move(tab_info));
+   }
+   web_ui_controller_->OnRestoredTabsFetched(std::move(tabs));
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc b/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc
+index cb9ce713..6989cd09 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc
+@@ -322,10 +322,12 @@
+ }
+ 
+ std::vector<tabs::TabHandle> FilterValidTabHandlesForSharing(
+-    const std::vector<tabs::TabHandle>& tab_handles) {
++    const std::vector<tabs::TabHandle>& tab_handles,
++    const Profile* expected_profile) {
+   std::vector<tabs::TabHandle> valid_tab_handles;
+   for (tabs::TabHandle tab_handle : tab_handles) {
+-    tabs::TabInterface* tab = tab_handle.Get();
++    tabs::TabInterface* tab = contextual_tasks::GetTabForProfile(
++        tab_handle.raw_value(), expected_profile);
+     if (!tab || !tab->GetContents()) {
+       continue;
+     }
+@@ -1105,7 +1107,8 @@
+   }
+ 
+   std::vector<tabs::TabHandle> valid_tab_handles =
+-      FilterValidTabHandlesForSharing(tab_handles);
++      FilterValidTabHandlesForSharing(tab_handles,
++                                      browser_window_->GetProfile());
+   if (valid_tab_handles.empty()) {
+     return;
+   }
+@@ -1152,7 +1155,8 @@
+   }
+ 
+   std::vector<tabs::TabHandle> valid_tab_handles =
+-      FilterValidTabHandlesForSharing(tab_handles);
++      FilterValidTabHandlesForSharing(tab_handles,
++                                      browser_window_->GetProfile());
+   if (valid_tab_handles.empty()) {
+     return;
+   }
+@@ -1313,8 +1317,15 @@
+ 
+   // 3. For each unshared tab, remove its local underline and delete its tab
+   // context from every collected thread WebContents.
++  const Profile* const profile =
++      browser_window_ ? browser_window_->GetProfile() : nullptr;
++  if (!profile) {
++    return;
++  }
+   for (tabs::TabHandle tab_handle : tab_handles) {
+-    if (tab_handle == tabs::TabHandle::Null()) {
++    tabs::TabInterface* const tab = tab_handle.Get();
++    if (tab_handle == tabs::TabHandle::Null() ||
++        (tab && tab->GetProfile() != profile)) {
+       continue;
+     }
+     if (active_task_context_provider_) {
+@@ -3036,8 +3047,9 @@
+     session_handle = GetContextualSearchSessionHandleForPanel();
+   }
+ 
++  const Profile* const profile = browser_window_->GetProfile();
+   for (tabs::TabHandle tab_handle : tab_handles) {
+-    tabs::TabInterface* tab = tab_handle.Get();
++    tabs::TabInterface* tab = GetTabForProfile(tab_handle.raw_value(), profile);
+     if (!tab || !tab->GetContents()) {
+       continue;
+     }
+@@ -3093,9 +3105,9 @@
+           weak_ptr_factory_.GetWeakPtr(),
+           panel_contents ? panel_contents->GetWeakPtr() : nullptr);
+ 
+-      auto result = CaptureAndUploadTabContext(tab_handle_id, session_handle,
+-                                               std::move(on_context_uploaded),
+-                                               browser_window_, user_data);
++      auto result = CaptureAndUploadTabContext(
++          tab_handle_id, profile, session_handle,
++          std::move(on_context_uploaded), browser_window_, user_data);
+       base::UnguessableToken token =
+           result.has_value() ? *result : session_handle->CreateContextToken();
+       if (!result.has_value() && active_task_context_provider_) {
+@@ -3273,18 +3285,24 @@
+     return std::nullopt;
+   }
+ 
++  const Profile* const profile =
++      browser_window_ ? browser_window_->GetProfile() : nullptr;
++  if (!profile) {
++    return std::nullopt;
++  }
++
+   if (auto* manager = web_ui_interface->GetAutoSuggestionManager()) {
+     if (const auto* suggestion = manager->GetCurrentSuggestion()) {
+-      tabs::TabHandle handle(suggestion->tab_id);
+-      if (handle.Get()) {
+-        return handle;
++      if (GetTabForProfile(suggestion->tab_id, profile)) {
++        return tabs::TabHandle(suggestion->tab_id);
+       }
+     }
+   }
+ 
+-  tabs::TabInterface* active_tab_interface =
+-      TabListInterface::From(browser_window_)->GetActiveTab();
+-  return active_tab_interface
++  TabListInterface* const tab_list = TabListInterface::From(browser_window_);
++  tabs::TabInterface* const active_tab_interface =
++      tab_list ? tab_list->GetActiveTab() : nullptr;
++  return (active_tab_interface && active_tab_interface->GetProfile() == profile)
+              ? std::make_optional(active_tab_interface->GetHandle())
+              : std::nullopt;
+ }
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_ui.cc b/chrome/browser/contextual_tasks/contextual_tasks_ui.cc
+index c2aa6b4..99c74178 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_ui.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_ui.cc
+@@ -1428,8 +1428,8 @@
+     if (current_suggestion && composebox_handler_ &&
+         std::ranges::contains(composebox_handler_->GetSelectedTabIds(),
+                               current_suggestion->tab_id)) {
+-      tabs::TabInterface* suggested_tab =
+-          tabs::TabHandle(current_suggestion->tab_id).Get();
++      tabs::TabInterface* suggested_tab = contextual_tasks::GetTabForProfile(
++          current_suggestion->tab_id, GetProfile());
+       if (suggested_tab && suggested_tab->GetContents() &&
+           suggested_tab->GetContents()->GetLastCommittedURL() ==
+               current_suggestion->url) {
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils.cc b/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
+index 58a6574..2b4e206 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
+@@ -33,6 +33,9 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/webui/new_tab_page/composebox/variations/composebox_fieldtrial.h"
++#include "components/sessions/content/session_tab_helper.h"
++#include "components/sessions/core/session_id.h"
++#include "components/tabs/public/tab_handle_factory.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_handle.h"
+@@ -56,8 +59,6 @@
+ #include "components/lens/lens_overlay_mime_type.h"
+ #include "components/omnibox/common/composebox_features.h"
+ #include "components/omnibox/common/omnibox_features.h"
+-#include "components/sessions/content/session_tab_helper.h"
+-#include "components/sessions/core/session_id.h"
+ #include "components/strings/grit/components_strings.h"
+ #include "ui/actions/actions.h"
+ #include "ui/base/models/image_model.h"
+@@ -414,21 +415,57 @@
+   }
+ }
+ 
++tabs::TabInterface* GetTabForProfile(int32_t tab_id,
++                                     const Profile* expected_profile) {
++  if (!expected_profile) {
++    return nullptr;
++  }
++  tabs::TabInterface* const tab = tabs::TabHandle(tab_id).Get();
++  return (tab && tab->GetProfile() == expected_profile) ? tab : nullptr;
++}
++
++int32_t ResolveRestoredTabIdForProfile(int32_t session_id,
++                                       const Profile* expected_profile) {
++  const int32_t mapped_handle =
++      tabs::SessionMappedTabHandleFactory::GetInstance().GetHandleForSessionId(
++          session_id);
++  if (mapped_handle != tabs::TabHandle::NullValue) {
++    // Keep `NullValue` when `session_id` maps to a live tab in another profile
++    // rather than falling back to `session_id`.
++    return GetTabForProfile(mapped_handle, expected_profile)
++               ? mapped_handle
++               : tabs::TabHandle::NullValue;
++  }
++  if (SessionID::IsValidValue(session_id) &&
++      !tabs::TabHandle(session_id).Get()) {
++    // Only fall back to the persisted `SessionID` when unmapped and not
++    // colliding with any live `tabs::TabHandle`.
++    return session_id;
++  }
++  return tabs::TabHandle::NullValue;
++}
++
+ #if !BUILDFLAG(IS_ANDROID)
+ void RemoveTabUnderline(int32_t tab_id,
++                        const Profile* expected_profile,
+                         BrowserWindowInterface* browser_window_interface) {
+-  if (base::FeatureList::IsEnabled(omnibox::kContextManagementInComposebox) ||
+-      IsContextualTasksSidePanelRearchitectureEnabled()) {
+-    const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-    tabs::TabInterface* const tab = handle.Get();
+-    auto* browser_window =
+-        browser_window_interface
+-            ? browser_window_interface
+-            : (tab ? tab->GetBrowserWindowInterface() : nullptr);
+-    if (browser_window) {
+-      if (auto* provider = ActiveTaskContextProvider::From(browser_window)) {
+-        provider->RemoveLocalTabUnderline(handle);
+-      }
++  if (!expected_profile ||
++      (!base::FeatureList::IsEnabled(omnibox::kContextManagementInComposebox) &&
++       !IsContextualTasksSidePanelRearchitectureEnabled())) {
++    return;
++  }
++  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
++  tabs::TabInterface* const tab = handle.Get();
++  if (tab && tab->GetProfile() != expected_profile) {
++    return;
++  }
++  auto* browser_window =
++      browser_window_interface
++          ? browser_window_interface
++          : (tab ? tab->GetBrowserWindowInterface() : nullptr);
++  if (browser_window && browser_window->GetProfile() == expected_profile) {
++    if (auto* provider = ActiveTaskContextProvider::From(browser_window)) {
++      provider->RemoveLocalTabUnderline(handle);
+     }
+   }
+ }
+@@ -437,6 +474,7 @@
+                contextual_search::ContextUploadErrorType>
+ CaptureAndUploadTabContext(
+     int32_t tab_id,
++    const Profile* expected_profile,
+     contextual_search::ContextualSearchSessionHandle* session_handle,
+     base::RepeatingClosure on_context_uploaded,
+     BrowserWindowInterface* browser_window_interface,
+@@ -446,8 +484,7 @@
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError);
+   }
+ 
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id, expected_profile);
+   if (!tab) {
+     return base::unexpected(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError);
+@@ -481,7 +518,7 @@
+                                    ? browser_window_interface
+                                    : tab->GetBrowserWindowInterface()) {
+       if (auto* provider = ActiveTaskContextProvider::From(browser_window)) {
+-        provider->AddLocalTabUnderline(handle);
++        provider->AddLocalTabUnderline(tab->GetHandle());
+       }
+     }
+   }
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils.h b/chrome/browser/contextual_tasks/contextual_tasks_utils.h
+index beb1194..9b1bfb57 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_CONTEXTUAL_TASKS_CONTEXTUAL_TASKS_UTILS_H_
+ #define CHROME_BROWSER_CONTEXTUAL_TASKS_CONTEXTUAL_TASKS_UTILS_H_
+ 
++#include <cstdint>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -124,6 +125,22 @@
+ // the given profile.
+ bool CanShareTabContext(Profile* profile);
+ 
++// Resolves `tab_id` via `tabs::TabHandle` and returns the tab only if
++// `expected_profile` is non-null and matches `tab->GetProfile()` exactly (so
++// regular and OTR profiles never match each other). `tabs::TabHandle` values
++// are process-global; use this instead of `Get()` for renderer-supplied IDs.
++tabs::TabInterface* GetTabForProfile(int32_t tab_id,
++                                     const Profile* expected_profile);
++
++// Resolves a persisted `SessionID` value to a `TabHandle` ID for a restored
++// tab in `expected_profile`. If `SessionMappedTabHandleFactory` maps
++// `session_id` to a live handle, returns that handle only when it belongs to
++// `expected_profile` (otherwise `tabs::TabHandle::NullValue`). If unmapped,
++// preserves a valid `session_id` only when it does not collide with any live
++// `tabs::TabHandle`.
++int32_t ResolveRestoredTabIdForProfile(int32_t session_id,
++                                       const Profile* expected_profile);
++
+ // Creates the image encoding options used for uploading images and tab
+ // viewports.
+ lens::ImageEncodingOptions CreateImageEncodingOptions();
+@@ -137,10 +154,12 @@
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ // Captures page context for the given `tab_id` and uploads it to
+-// `session_handle`. Creates a context token on `session_handle`, initiates
+-// async page context extraction via TabContextualizationController, underlines
+-// the tab strip if enabled, and on completion checks that the token is still an
+-// uploaded context token before starting the upload.
++// `session_handle` if the tab matches `expected_profile` (exact pointer
++// identity; fails closed if `expected_profile` is null). Creates a context
++// token on `session_handle`, initiates async page context extraction via
++// TabContextualizationController, underlines the tab strip if enabled, and on
++// completion checks that the token is still an uploaded context token before
++// starting the upload.
+ // If `user_data` is provided, marks the created token's upload as started
+ // before invoking `GetPageContext()` and notifies `user_data` with a terminal
+ // validation failure if `GetPageContext()` completes without page content.
+@@ -153,15 +172,19 @@
+                contextual_search::ContextUploadErrorType>
+ CaptureAndUploadTabContext(
+     int32_t tab_id,
++    const Profile* expected_profile,
+     contextual_search::ContextualSearchSessionHandle* session_handle,
+     base::RepeatingClosure on_context_uploaded = base::DoNothing(),
+     BrowserWindowInterface* browser_window_interface = nullptr,
+     ContextualTasksWebContentsUserData* user_data = nullptr);
+ 
+ // Removes the local tab underline for `tab_id` if context management is
+-// enabled.
++// enabled, `expected_profile` is non-null, and any resolved live tab matches
++// `expected_profile` (closed tab handles still clear stale underlines on
++// `browser_window_interface`).
+ void RemoveTabUnderline(
+     int32_t tab_id,
++    const Profile* expected_profile,
+     BrowserWindowInterface* browser_window_interface = nullptr);
+ #endif
+ 
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+index 41471191..8c4d67b 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+@@ -57,6 +57,7 @@
+ #include "components/sessions/content/session_tab_helper.h"
+ #include "components/sessions/core/session_id.h"
+ #include "components/signin/public/identity_manager/identity_manager.h"
++#include "components/tabs/public/tab_handle_factory.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/page.h"
+ #include "content/public/browser/page_user_data.h"
+@@ -205,16 +206,17 @@
+   if (!session_tab_id.has_value() || !browser_window_interface) {
+     return;
+   }
++  const Profile* const profile = browser_window_interface->GetProfile();
+   if (std::optional<int32_t> open_tab_handle_id =
+           FindOpenTabHandleForSessionTabId(*session_tab_id,
+                                            browser_window_interface)) {
+-    contextual_tasks::RemoveTabUnderline(*open_tab_handle_id,
++    contextual_tasks::RemoveTabUnderline(*open_tab_handle_id, profile,
+                                          browser_window_interface);
+     return;
+   }
+   if (std::optional<int32_t> tab_handle_id =
+           user_data.GetTabHandleForSessionTabId(*session_tab_id)) {
+-    contextual_tasks::RemoveTabUnderline(*tab_handle_id,
++    contextual_tasks::RemoveTabUnderline(*tab_handle_id, profile,
+                                          browser_window_interface);
+   }
+ }
+@@ -334,6 +336,7 @@
+       // by `this`, so `base::Unretained` is safe.
+       query_contextualizer_delegate_(std::make_unique<
+                                      DesktopQueryContextualizerDelegate>(
++          Profile::FromBrowserContext(contents->GetBrowserContext()),
+           base::BindRepeating(&ContextualTasksWebContentsUserData::
+                                   GetOrCreateContextualSessionHandle,
+                               base::Unretained(this)),
+@@ -2132,7 +2135,9 @@
+ 
+ void ContextualTasksWebContentsUserData::DeleteTabContext(int32_t tab_id) {
+   std::optional<int32_t> session_tab_id;
+-  tabs::TabInterface* const tab = tabs::TabHandle(tab_id).Get();
++  Profile* const profile =
++      Profile::FromBrowserContext(GetWebContents().GetBrowserContext());
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id, profile);
+   if (tab && tab->GetContents()) {
+     SessionID session_id =
+         sessions::SessionTabHelper::IdForTab(tab->GetContents());
+@@ -2176,9 +2181,10 @@
+     return;
+   }
+ #if !BUILDFLAG(IS_ANDROID)
+-  contextual_tasks::RemoveTabUnderline(tab_id, GetBrowserWindowInterface());
+-  RemoveAttachedTabUnderline(*session_tab_id, *this,
+-                             GetBrowserWindowInterface());
++  auto* const browser_window_interface = GetBrowserWindowInterface();
++  contextual_tasks::RemoveTabUnderline(tab_id, profile,
++                                       browser_window_interface);
++  RemoveAttachedTabUnderline(*session_tab_id, *this, browser_window_interface);
+ #endif
+   if (is_attached && attached_tab->url.is_valid()) {
+     dismissed_implicit_urls_.insert(attached_tab->url);
+@@ -2557,7 +2563,10 @@
+ 
+ std::optional<tabs::TabHandle>
+ ContextualTasksWebContentsUserData::GetAutoSuggestedTabHandle() const {
+-  return (implicit_tab_ && implicit_tab_->handle.Get())
++  const Profile* const profile = Profile::FromBrowserContext(
++      const_cast<content::WebContents&>(GetWebContents()).GetBrowserContext());
++  return (implicit_tab_ &&
++          GetTabForProfile(implicit_tab_->handle.raw_value(), profile))
+              ? std::make_optional(implicit_tab_->handle)
+              : std::nullopt;
+ }
+@@ -2697,6 +2706,16 @@
+     RecordTabIdMapping(*open_tab_handle_id, session_tab_id);
+     return open_tab_handle_id;
+   }
++  const int32_t mapped_handle =
++      tabs::SessionMappedTabHandleFactory::GetInstance().GetHandleForSessionId(
++          session_tab_id);
++  const Profile* const profile =
++      Profile::FromBrowserContext(GetWebContents().GetBrowserContext());
++  if (mapped_handle != tabs::TabHandle::NullValue &&
++      GetTabForProfile(mapped_handle, profile)) {
++    RecordTabIdMapping(mapped_handle, session_tab_id);
++    return mapped_handle;
++  }
+   return std::nullopt;
+ }
+ 
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+index efe189ed..8de9bc65 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+@@ -314,6 +314,12 @@
+   // Unblocks `url` and clears `implicit_tab_` when manually attaching a tab.
+   void OnManualTabContextAdded(const GURL& url, SessionID tab_session_id);
+   std::optional<tabs::TabHandle> GetAutoSuggestedTabHandle() const;
++  void SetAutoSuggestedTabForTesting(tabs::TabHandle handle) {
++    implicit_tab_ = ImplicitTab{
++        .token = base::UnguessableToken::Create(),
++        .handle = handle,
++    };
++  }
+   void RemoveImplicitTabContext();
+   void PreservePreStagedContext();
+ 
+@@ -360,9 +366,10 @@
+   std::optional<int32_t> GetTabHandleForSessionTabId(
+       int32_t session_tab_id) const;
+   // Resolves `session_tab_id` to its `TabHandle` ID by checking existing tab ID
+-  // mappings and scanning open tabs in the browser window (recording the
+-  // mapping if a matching open tab is found). Returns `std::nullopt` if no
+-  // matching tab handle exists.
++  // mappings, scanning open tabs in the browser window, and falling back to
++  // `SessionMappedTabHandleFactory` for live tabs in the same `Profile`
++  // (recording the mapping when found). Returns `std::nullopt` if no matching
++  // tab handle exists.
+   std::optional<int32_t> ResolveAndRecordTabHandleForSessionTabId(
+       int32_t session_tab_id);
+   const base::flat_map<int32_t, int32_t>& tab_handle_to_session_id() const {
+diff --git a/chrome/browser/ssl/https_upgrades_interceptor.cc b/chrome/browser/ssl/https_upgrades_interceptor.cc
+index 0f88808..9558235 100644
+--- a/chrome/browser/ssl/https_upgrades_interceptor.cc
++++ b/chrome/browser/ssl/https_upgrades_interceptor.cc
+@@ -38,6 +38,7 @@
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "mojo/public/cpp/system/data_pipe.h"
+ #include "net/base/url_util.h"
++#include "net/http/http_request_headers.h"
+ #include "net/http/http_status_code.h"
+ #include "net/http/http_util.h"
+ #include "net/url_request/redirect_info.h"
+@@ -176,6 +177,15 @@
+          error == net::ERR_ADDRESS_UNREACHABLE;
+ }
+ 
++// HttpsOnlyModeTabHelper tracks a single navigation per tab and
++// HttpsUpgradesNavigationThrottle only runs for primary main frame navigations;
++// only those may read or write the tab helper's state.
++bool IsPrimaryMainFrameNavigation(content::WebContents* web_contents,
++                                  content::FrameTreeNodeId frame_tree_node_id) {
++  return web_contents->GetPrimaryMainFrame()->GetFrameTreeNodeId() ==
++         frame_tree_node_id;
++}
++
+ }  // namespace
+ 
+ using RequestHandler = HttpsUpgradesInterceptor::RequestHandler;
+@@ -474,6 +484,8 @@
+     std::move(callback).Run({});
+     return;
+   }
++  const bool is_primary_main_frame =
++      IsPrimaryMainFrameNavigation(web_contents, frame_tree_node_id_);
+   Profile* profile =
+       Profile::FromBrowserContext(web_contents->GetBrowserContext());
+   HttpsOnlyModeTabHelper* tab_helper =
+@@ -490,7 +502,8 @@
+   }
+ 
+   // Only serve upgrade redirects for main frame, GET requests.
+-  if (!is_outermost_main_frame || method != "GET") {
++  if (!is_outermost_main_frame ||
++      method != net::HttpRequestHeaders::kGetMethod) {
+     RecordNavigationRequestSecurityLevel(
+         NavigationRequestSecurityLevel::kInsecure);
+     std::move(callback).Run({});
+@@ -612,7 +625,8 @@
+   // "extra" interstitial entry to be added to the history list and lose other
+   // entries.
+   auto* entry = web_contents->GetController().GetPendingEntry();
+-  if (entry && entry->GetTransitionType() & ui::PAGE_TRANSITION_FORWARD_BACK &&
++  if (is_primary_main_frame && entry &&
++      entry->GetTransitionType() & ui::PAGE_TRANSITION_FORWARD_BACK &&
+       tab_helper->has_failed_upgrade(url)) {
+     RecordNavigationRequestSecurityLevel(
+         NavigationRequestSecurityLevel::kInsecure);
+@@ -654,6 +668,15 @@
+         NavigationRequestSecurityLevel::kHttpsEnforcedOnHostname);
+   }
+ 
++  if (!is_primary_main_frame) {
++    // Still upgrade non-primary outermost main frames (e.g. prerenders) so
++    // they can't bypass upgrades, but don't touch tab-wide upgrade state.
++    RecordNavigationRequestSecurityLevel(
++        NavigationRequestSecurityLevel::kUpgraded);
++    std::move(callback).Run(CreateRedirectHandler(UpgradeUrlToHttps(url)));
++    return;
++  }
++
+   // If the request URL is in the set of URLs that HttpsUpgradesInterceptor has
+   // already processed, skip upgrading and trigger fallback to HTTP to avoid a
+   // redirect loop.
+@@ -767,6 +790,13 @@
+     return false;
+   }
+ 
++  // Only GET navigations are upgraded and redirects never turn a GET into
++  // another method, so a non-GET request cannot be a failed upgrade. Never
++  // replay a request body to the fallback URL.
++  if (request.method != net::HttpRequestHeaders::kGetMethod) {
++    return false;
++  }
++
+   auto* web_contents =
+       content::WebContents::FromFrameTreeNodeId(frame_tree_node_id_);
+   if (!web_contents) {
+@@ -776,7 +806,8 @@
+   }
+ 
+   auto* tab_helper = HttpsOnlyModeTabHelper::FromWebContents(web_contents);
+-  if (!tab_helper || !tab_helper->is_navigation_upgraded()) {
++  if (!IsPrimaryMainFrameNavigation(web_contents, frame_tree_node_id_) ||
++      !tab_helper || !tab_helper->is_navigation_upgraded()) {
+     return false;
+   }
+ 
+diff --git a/chrome/browser/ui/contextual_search/BUILD.gn b/chrome/browser/ui/contextual_search/BUILD.gn
+index 2f698e17..36bdb1a 100644
+--- a/chrome/browser/ui/contextual_search/BUILD.gn
++++ b/chrome/browser/ui/contextual_search/BUILD.gn
+@@ -62,35 +62,50 @@
+   }
+ }
+ 
+-if (!is_android) {
+-  source_set("unit_tests") {
+-    testonly = true
+-    sources = [
+-      "desktop_query_contextualizer_delegate_unittest.cc",
++source_set("unit_tests") {
++  testonly = true
++  sources = [ "desktop_query_contextualizer_delegate_unittest.cc" ]
++  deps = [
++    ":contextual_search",
++    "//base",
++    "//base/test:test_support",
++    "//build:buildflag_header_h",
++    "//chrome/browser/contextual_search",
++    "//chrome/browser/contextual_tasks",
++    "//chrome/browser/contextual_tasks:test_support",
++    "//chrome/browser/contextual_tasks:ui",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/tab_list",
++    "//chrome/browser/tab_list:test_support",
++    "//chrome/browser/ui:test_support",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/test:test_support",
++    "//chrome/test/base:chrome_render_view_host_test_harness",
++    "//components/contextual_tasks/public:query_contextualizer",
++    "//components/lens",
++    "//components/sessions",
++    "//components/tabs:public",
++    "//components/tabs:test_support",
++    "//content/public/browser",
++    "//content/test:test_support",
++    "//testing/gmock",
++    "//testing/gtest",
++    "//ui/base/unowned_user_data",
++    "//url",
++  ]
++
++  if (!is_android) {
++    sources += [
+       "searchbox_context_data_unittest.cc",
+     ]
+-    deps = [
+-      ":contextual_search",
+-      "//base",
+-      "//base/test:test_support",
+-      "//chrome/browser/contextual_search",
+-      "//chrome/browser/contextual_tasks",
+-      "//chrome/browser/contextual_tasks:test_support",
+-      "//chrome/browser/contextual_tasks:ui",
+-      "//chrome/browser/tab_list:test_support",
+-      "//chrome/browser/ui:test_support",
++    deps += [
++      "//chrome/browser/contextual_tasks:ui_impl",
+       "//chrome/browser/ui/actions",
+-      "//chrome/test:test_support",
++      "//chrome/browser/ui/actions:actions_headers",
+       "//chrome/test:test_support_unit",
+-      "//chrome/test/base:chrome_render_view_host_test_harness",
+       "//components/omnibox/browser:mojo_bindings",
+-      "//components/tabs:public",
+-      "//components/tabs:test_support",
+-      "//content/test:test_support",
+-      "//testing/gmock",
+-      "//testing/gtest",
+       "//third_party/omnibox_proto",
+-      "//url",
++      "//ui/actions:actions_headers",
+     ]
+   }
+ }
+diff --git a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc
+index eb05cdb..5d1c4b77 100644
+--- a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc
++++ b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc
+@@ -10,6 +10,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_context_service.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_panel_controller.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/contextual_search/tab_contextualization_controller.h"
+ #include "components/contextual_search/contextual_search_session_handle.h"
+@@ -22,11 +23,13 @@
+ namespace contextual_tasks {
+ 
+ DesktopQueryContextualizerDelegate::DesktopQueryContextualizerDelegate(
++    Profile* profile,
+     GetSessionHandleCallback get_session_callback,
+     GetViewportEncodingOptionsCallback get_viewport_options_callback,
+     ContextualTasksContextService* service,
+     GetBrowserWindowInterfaceCallback get_browser_window_interface_callback)
+-    : get_session_callback_(std::move(get_session_callback)),
++    : profile_(profile),
++      get_session_callback_(std::move(get_session_callback)),
+       get_viewport_options_callback_(std::move(get_viewport_options_callback)),
+       service_(service),
+       get_browser_window_interface_callback_(
+@@ -96,7 +99,8 @@
+         callback) {
+   BrowserWindowInterface* browser_window_interface =
+       get_browser_window_interface_callback_.Run();
+-  if (!service_ || !browser_window_interface) {
++  if (!profile_ || !service_ || !browser_window_interface ||
++      browser_window_interface->GetProfile() != profile_) {
+     std::move(callback).Run({});
+     return;
+   }
+@@ -121,28 +125,35 @@
+   service_->GetRelevantTabsForConversationThread(
+       tab_selection_options, conversation_thread, attached_context_urls,
+       base::BindOnce(
+-          [](base::WeakPtr<BrowserWindowInterface> browser_window_interface,
++          [](base::WeakPtr<DesktopQueryContextualizerDelegate> self,
++             base::WeakPtr<BrowserWindowInterface> browser_window_interface,
+              base::OnceCallback<void(std::vector<QueryContextualizer::TabId>)>
+                  cb,
+              std::vector<base::WeakPtr<content::WebContents>> relevant_tabs) {
++            if (!self) {
++              std::move(cb).Run({});
++              return;
++            }
+             std::vector<QueryContextualizer::TabId> tab_ids;
+             for (const auto& weak_wc : relevant_tabs) {
+-              if (weak_wc) {
+-                tabs::TabInterface* tab =
+-                    tabs::TabInterface::MaybeGetFromContents(weak_wc.get());
+-                if (tab) {
+-                  tab_ids.push_back(tab->GetHandle().raw_value());
+-                }
++              if (!weak_wc) {
++                continue;
++              }
++              tabs::TabInterface* tab =
++                  tabs::TabInterface::MaybeGetFromContents(weak_wc.get());
++              if (tab && tab->GetProfile() == self->profile_) {
++                tab_ids.push_back(tab->GetHandle().raw_value());
+               }
+             }
+ #if !BUILDFLAG(IS_ANDROID)
+-            if (browser_window_interface) {
++            if (browser_window_interface &&
++                browser_window_interface->GetProfile() == self->profile_) {
+               auto* controller = ContextualTasksPanelController::From(
+                   browser_window_interface.get());
+               if (controller && controller->IsPanelOpenForContextualTask()) {
+                 tabs::TabInterface* active_tab =
+                     browser_window_interface->GetActiveTabInterface();
+-                if (active_tab) {
++                if (active_tab && active_tab->GetProfile() == self->profile_) {
+                   QueryContextualizer::TabId active_tab_id =
+                       active_tab->GetHandle().raw_value();
+                   if (!std::ranges::contains(tab_ids, active_tab_id)) {
+@@ -154,13 +165,15 @@
+ #endif  // !BUILDFLAG(IS_ANDROID)
+             std::move(cb).Run(std::move(tab_ids));
+           },
++          weak_ptr_factory_.GetWeakPtr(),
+           browser_window_interface->GetWeakPtr(), std::move(callback)));
+ }
+ 
+ tabs::TabInterface* DesktopQueryContextualizerDelegate::GetTab(
+     QueryContextualizer::TabId id) {
+-  tabs::TabHandle handle = tabs::TabHandle(id);
+-  return handle.Get();
++  // Tab handles are global across profiles, so only return tabs from the
++  // profile this delegate serves.
++  return GetTabForProfile(id, profile_);
+ }
+ 
+ }  // namespace contextual_tasks
+diff --git a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h
+index bd828ed..a2b8d73e 100644
+--- a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h
++++ b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h
+@@ -15,6 +15,7 @@
+ }  // namespace contextual_search
+ 
+ class BrowserWindowInterface;
++class Profile;
+ 
+ namespace tabs {
+ class TabInterface;
+@@ -24,9 +25,9 @@
+ 
+ class ContextualTasksContextService;
+ 
+-// A shared implementation of QueryContextualizer::Delegate.
+-// It uses tabs::TabHandle to interact with tabs and delegates page context
+-// fetching to TabContextualizationController.
++// A shared single-Profile implementation of QueryContextualizer::Delegate.
++// Resolves tabs via tabs::TabHandle gated to its owning Profile and delegates
++// page context fetching to TabContextualizationController.
+ class DesktopQueryContextualizerDelegate
+     : public QueryContextualizer::Delegate {
+  public:
+@@ -39,7 +40,10 @@
+   using GetBrowserWindowInterfaceCallback =
+       base::RepeatingCallback<BrowserWindowInterface*()>;
+ 
++  // `profile` must outlive this object. Only tabs that belong to `profile` are
++  // visible to the contextualizer; if `profile` is null, no tabs are returned.
+   DesktopQueryContextualizerDelegate(
++      Profile* profile,
+       GetSessionHandleCallback get_session_callback,
+       GetViewportEncodingOptionsCallback get_viewport_options_callback,
+       ContextualTasksContextService* service,
+@@ -67,10 +71,14 @@
+  private:
+   tabs::TabInterface* GetTab(QueryContextualizer::TabId id);
+ 
++  raw_ptr<Profile> profile_;
+   GetSessionHandleCallback get_session_callback_;
+   GetViewportEncodingOptionsCallback get_viewport_options_callback_;
+   raw_ptr<ContextualTasksContextService> service_;
+   GetBrowserWindowInterfaceCallback get_browser_window_interface_callback_;
++
++  base::WeakPtrFactory<DesktopQueryContextualizerDelegate> weak_ptr_factory_{
++      this};
+ };
+ 
+ }  // namespace contextual_tasks
+diff --git a/chrome/browser/ui/lens/lens_query_flow_router.cc b/chrome/browser/ui/lens/lens_query_flow_router.cc
+index 0c575ea0..d5392b2 100644
+--- a/chrome/browser/ui/lens/lens_query_flow_router.cc
++++ b/chrome/browser/ui/lens/lens_query_flow_router.cc
+@@ -168,18 +168,25 @@
+ LensQueryFlowRouter::LensQueryFlowRouter(
+     LensSearchController* lens_search_controller)
+     : lens_search_controller_(lens_search_controller) {
++  Profile* const current_profile = profile();
+   contextualizer_delegate_ =
+       std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
++          current_profile,
+           base::BindRepeating(&LensQueryFlowRouter::GetOrCreateSessionHandle,
+                               base::Unretained(this)),
+           base::BindRepeating(&LensQueryFlowRouter::GetViewportEncodingOptions,
+                               base::Unretained(this)),
+-          contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
+-              profile()),
++          current_profile
++              ? contextual_tasks::ContextualTasksContextServiceFactory::
++                    GetForProfile(current_profile)
++              : nullptr,
+           base::BindRepeating(&LensQueryFlowRouter::browser_window_interface,
+                               base::Unretained(this)));
+   auto* contextual_tasks_service =
+-      contextual_tasks::ContextualTasksServiceFactory::GetForProfile(profile());
++      current_profile
++          ? contextual_tasks::ContextualTasksServiceFactory::GetForProfile(
++                current_profile)
++          : nullptr;
+   if (contextual_tasks_service) {
+     query_contextualizer_ =
+         std::make_unique<contextual_tasks::QueryContextualizer>(
+@@ -1323,9 +1330,13 @@
+ }
+ 
+ Profile* LensQueryFlowRouter::profile() const {
+-  return web_contents()
+-             ? Profile::FromBrowserContext(web_contents()->GetBrowserContext())
+-             : nullptr;
++  if (!tab_interface()) {
++    return nullptr;
++  }
++  if (content::WebContents* contents = web_contents()) {
++    return Profile::FromBrowserContext(contents->GetBrowserContext());
++  }
++  return tab_interface()->GetProfile();
+ }
+ 
+ }  // namespace lens
+diff --git a/chrome/browser/ui/lens/lens_query_flow_router.h b/chrome/browser/ui/lens/lens_query_flow_router.h
+index 050b5182..877bee25 100644
+--- a/chrome/browser/ui/lens/lens_query_flow_router.h
++++ b/chrome/browser/ui/lens/lens_query_flow_router.h
+@@ -165,6 +165,11 @@
+   void SetQueryContextualizerForTesting(
+       std::unique_ptr<contextual_tasks::QueryContextualizer> contextualizer);
+ 
++  contextual_tasks::QueryContextualizer::Delegate*
++  contextualizer_delegate_for_testing() {
++    return contextualizer_delegate_.get();
++  }
++
+   void reset_context_upload_status_observation() {
+     context_upload_status_observation_.Reset();
+   }
+@@ -193,7 +198,7 @@
+   // eligibility and permissions.
+   bool ShouldPopulateFullPageContext() const;
+ 
+-  virtual Profile* profile() const;
++  Profile* profile() const;
+ 
+  private:
+   friend class LensQueryFlowRouterTestApi;
+diff --git a/chrome/browser/ui/omnibox/BUILD.gn b/chrome/browser/ui/omnibox/BUILD.gn
+index 5ef6b73b..b8401f81 100644
+--- a/chrome/browser/ui/omnibox/BUILD.gn
++++ b/chrome/browser/ui/omnibox/BUILD.gn
+@@ -441,10 +441,25 @@
+         ]
+         deps += [
+           ":omnibox",
++          "//chrome/browser:browser_process",
++          "//chrome/browser/contextual_search",
++          "//chrome/browser/contextual_tasks",
+           "//chrome/browser/history",
++          "//chrome/browser/profiles:profile_manager",
++          "//chrome/browser/profiles:profile_test_util",
++          "//chrome/browser/tab_list",
+           "//chrome/browser/ui:browser_window_header",
+           "//chrome/browser/ui/browser_window",
++          "//chrome/browser/ui/contextual_search",
+           "//chrome/browser/ui/navigator",
++          "//chrome/browser/ui/tabs:tabs_public",
++          "//components/contextual_search:public",
++          "//components/contextual_tasks/public:feature_list",
++          "//components/contextual_tasks/public:query_contextualizer",
++          "//components/lens",
++          "//components/sessions",
++          "//components/tabs:public",
++          "//testing/gmock",
+         ]
+       }
+     }
+diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.cc b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+index 6750f2a..b08aa880 100644
+--- a/chrome/browser/ui/omnibox/omnibox_edit_model.cc
++++ b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+@@ -3289,7 +3289,7 @@
+ 
+   query_contextualizer_delegate_ =
+       std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
+-          std::move(get_session_callback),
++          profile, std::move(get_session_callback),
+           std::move(get_viewport_options_callback),
+           contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
+               profile),
+diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.h b/chrome/browser/ui/omnibox/omnibox_edit_model.h
+index 6a06e54c..51a23d3 100644
+--- a/chrome/browser/ui/omnibox/omnibox_edit_model.h
++++ b/chrome/browser/ui/omnibox/omnibox_edit_model.h
+@@ -107,6 +107,10 @@
+ 
+   void SetQueryContextualizerForTesting(
+       std::unique_ptr<contextual_tasks::QueryContextualizer> contextualizer);
++  contextual_search::ContextualSearchSessionHandle*
++  GetOrCreateContextualSearchSessionHandleForTesting(Profile* profile) {
++    return GetOrCreateContextualSearchSessionHandle(profile);
++  }
+ 
+   explicit OmniboxEditModel(OmniboxController* controller);
+   OmniboxEditModel(const OmniboxEditModel&) = delete;
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index 0dabb77..bac0151 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -2298,7 +2298,8 @@
+ 
+ void BrowserView::FullscreenStateChanging() {
+   // Skip view changes during close, especially to avoid making new OS requests.
+-  if (browser_widget_->IsClosed()) {
++  if (!browser_widget_ || browser_widget_->IsClosed() ||
++      browser_->IsDeleteScheduled()) {
+     return;
+   }
+ 
+@@ -2310,6 +2311,11 @@
+ }
+ 
+ void BrowserView::FullscreenStateChanged() {
++  if (!browser_widget_ || browser_widget_->IsClosed() ||
++      browser_->IsDeleteScheduled()) {
++    return;
++  }
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   const auto* frame_view =
+       views::AsViewClass<BrowserFrameViewChromeOS>(GetFrameView());
+@@ -5660,7 +5666,8 @@
+ void BrowserView::ProcessFullscreen(bool fullscreen, const int64_t display_id) {
+   CHECK(!base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState));
+ 
+-  if (in_process_fullscreen_) {
++  if (in_process_fullscreen_ || !browser_widget_ ||
++      browser_widget_->IsClosed() || browser_->IsDeleteScheduled()) {
+     return;
+   }
+   in_process_fullscreen_ = true;
+@@ -5680,6 +5687,12 @@
+     return;
+   }
+ 
++  if (!browser_widget_ || browser_widget_->IsClosed() ||
++      browser_->IsDeleteScheduled()) {
++    in_process_fullscreen_ = false;
++    return;
++  }
++
+ #if !BUILDFLAG(IS_MAC)
+   // On Mac platforms, FullscreenStateChanged() is invoked from
+   // BrowserNativeWidgetMac::OnWindowFullscreenTransitionComplete when the
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+index 9ccb5174..e579b40b 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+@@ -490,8 +490,7 @@
+     return;
+   }
+ 
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
+   if (!tab) {
+     std::move(callback).Run(std::nullopt);
+     return;
+@@ -499,8 +498,12 @@
+ 
+   lens::TabContextualizationController* tab_context_controller =
+       lens::TabContextualizationController::From(tab);
+-
+   content::WebContents* web_contents = tab->GetContents();
++  if (!tab_context_controller || !web_contents) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++
+   tab_context_controller->CaptureScreenshot(
+       CreateTabPreviewEncodingOptions(web_contents),
+       base::BindOnce(&ContextualSearchboxHandler::OnPreviewReceived,
+@@ -510,6 +513,10 @@
+ void ContextualSearchboxHandler::OnPreviewReceived(
+     GetTabPreviewCallback callback,
+     const SkBitmap& preview_bitmap) {
++  if (!IsContextualSearchTabSharingEligible()) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
+   std::move(callback).Run(
+       preview_bitmap.isNull()
+           ? std::nullopt
+@@ -534,7 +541,23 @@
+ void ContextualSearchboxHandler::WaitForTabFaviconLoad(
+     int32_t tab_id,
+     WaitForTabFaviconLoadCallback callback) {
+-  tab_favicon_helper_->WaitForTabFaviconLoad(tab_id, std::move(callback));
++  if (!IsContextualSearchTabSharingEligible()) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++  tab_favicon_helper_->WaitForTabFaviconLoad(
++      tab_id, profile_,
++      base::BindOnce(
++          [](base::WeakPtr<ContextualSearchboxHandler> self,
++             WaitForTabFaviconLoadCallback callback,
++             const std::optional<GURL>& favicon_data_url) {
++            if (!self || !self->IsContextualSearchTabSharingEligible()) {
++              std::move(callback).Run(std::nullopt);
++              return;
++            }
++            std::move(callback).Run(favicon_data_url);
++          },
++          weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+ }
+ 
+ // Helper class that observes the WebContents of the active tab for navigation.
+@@ -642,13 +665,15 @@
+               web_contents,
+               this,
+               screenshare_delegate)) {
+-  if (auto* aim_eligibility_service =
+-          AimEligibilityServiceFactory::GetForProfile(profile)) {
+-    aim_eligibility_subscription_ =
+-        aim_eligibility_service->RegisterEligibilityChangedCallback(
+-            base::BindRepeating(
+-                &ContextualSearchboxHandler::OnAimEligibilityChanged,
+-                weak_ptr_factory_.GetWeakPtr()));
++  if (profile) {
++    if (auto* aim_eligibility_service =
++            AimEligibilityServiceFactory::GetForProfile(profile)) {
++      aim_eligibility_subscription_ =
++          aim_eligibility_service->RegisterEligibilityChangedCallback(
++              base::BindRepeating(
++                  &ContextualSearchboxHandler::OnAimEligibilityChanged,
++                  weak_ptr_factory_.GetWeakPtr()));
++    }
+   }
+   InitializeInputStateModel();
+   tab_favicon_helper_ = std::make_unique<ContextualSearchboxTabFaviconHelper>();
+@@ -659,15 +684,19 @@
+   ObserveEmbeddingWindowTabs();
+ 
+   contextual_tasks_context_service_ =
+-      contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
+-          profile);
++      profile ? contextual_tasks::ContextualTasksContextServiceFactory::
++                    GetForProfile(profile)
++              : nullptr;
+   contextual_tasks_service_ =
+-      contextual_tasks::ContextualTasksServiceFactory::GetForProfile(profile);
++      profile ? contextual_tasks::ContextualTasksServiceFactory::GetForProfile(
++                    profile)
++              : nullptr;
+   // It is safe to use base::Unretained(this) here because `desktop_delegate_`
+   // is owned by `this` and will be destroyed when `this` is destroyed,
+   // cancelling any pending callbacks.
+   desktop_delegate_ =
+       std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
++          profile,
+           base::BindRepeating(
+               &ContextualSearchboxHandler::GetContextualSessionHandle,
+               base::Unretained(this)),
+@@ -873,7 +902,7 @@
+     if (!tab_info->is_loading) {
+       continue;
+     }
+-    tabs::TabInterface* tab = tabs::TabHandle(tab_info->tab_id).Get();
++    tabs::TabInterface* tab = GetTabForProfile(tab_info->tab_id);
+     if (!tab || !tab->GetContents()) {
+       continue;
+     }
+@@ -1340,9 +1369,15 @@
+     AddTabContextCallback callback) {
+   // TODO(crbug.com/458050417): Move more of the tab context logic to
+   // ContextualSessionHandle.
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
+-  if (!tab) {
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  lens::TabContextualizationController* const tab_contextualization_controller =
++      tab ? lens::TabContextualizationController::From(tab) : nullptr;
++  if (!tab || !tab_contextualization_controller) {
++    if (contextual_search::
++            ContextualSearchSessionHandle* contextual_session_handle =
++                GetContextualSessionHandle()) {
++      contextual_session_handle->RemoveUploadedContextToken(context_token);
++    }
+     std::move(callback).Run(base::unexpected(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+     return;
+@@ -1364,8 +1399,6 @@
+     }
+   }
+ 
+-  lens::TabContextualizationController* tab_contextualization_controller =
+-      lens::TabContextualizationController::From(tab);
+   auto* contextual_session_handle = GetContextualSessionHandle();
+   auto fetch = std::make_unique<TabContextFetch>();
+   fetch->tab_id = tab_id;
+@@ -1420,12 +1453,22 @@
+     return;
+   }
+ 
+-  if (!contextual_search::ContextualSearchService::IsContextSharingEnabled(
++  if (!profile_ ||
++      !contextual_search::ContextualSearchService::IsContextSharingEnabled(
+           profile_->GetPrefs())) {
+     std::move(callback).Run(base::unexpected(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+     return;
+   }
++  // Validate before mutating session state or minting a token;
++  // `ContinueAddTabContext()` re-checks for subclass callers that mint their
++  // own token directly.
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  if (!tab || !lens::TabContextualizationController::From(tab)) {
++    std::move(callback).Run(base::unexpected(
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
++    return;
++  }
+   auto* contextual_session_handle = GetContextualSessionHandle();
+   if (!contextual_session_handle) {
+     std::move(callback).Run(base::unexpected(
+@@ -1878,6 +1921,11 @@
+   return true;
+ }
+ 
++tabs::TabInterface* ContextualSearchboxHandler::GetTabForProfile(
++    int32_t tab_id) {
++  return contextual_tasks::GetTabForProfile(tab_id, profile_);
++}
++
+ void ContextualSearchboxHandler::RecordTabAddedMetric(
+     tabs::TabInterface* const tab,
+     bool is_tab_suggestion_chip) {
+@@ -2466,7 +2514,7 @@
+     const TabContextFetch& fetch) {
+   auto* tab_contextualization_controller =
+       lens::TabContextualizationController::From(
+-          tabs::TabHandle(fetch.tab_id).Get());
++          GetTabForProfile(fetch.tab_id));
+   if (tab_contextualization_controller) {
+     tab_contextualization_controller->CancelPageContextRequest(context_token);
+   }
+@@ -2534,18 +2582,27 @@
+ void ContextualSearchboxHandler::ProcessContextAndOpenUrl(
+     GURL url,
+     const ui::mojom::WindowOpenDisposition disposition) {
+-  if (!url.is_valid()) {
++  if (!url.is_valid() || !profile_) {
+     return;
+   }
+ 
+   auto* contextual_session_handle = GetContextualSessionHandle();
++  if (!contextual_session_handle) {
++    return;
++  }
+ 
+   auto* contextual_session_service =
+       ContextualSearchServiceFactory::GetForProfile(profile_);
++  if (!contextual_session_service) {
++    return;
++  }
+   std::unique_ptr<contextual_search::ContextualSearchSessionHandle>
+       new_contextual_session_handle = contextual_session_service->GetSession(
+           contextual_session_handle->session_id(),
+           contextual_session_handle->invocation_source());
++  if (!new_contextual_session_handle) {
++    return;
++  }
+   new_contextual_session_handle->set_smart_tab_sharing_active(
+       IsSmartTabSharingActive());
+   new_contextual_session_handle->set_smart_tab_sharing_toggled_since_last_turn(
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h
+index abcfdc85..9fda4c3 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h
+@@ -297,12 +297,14 @@
+ 
+   virtual bool SessionHandleHasPreviousSubmittedThreadContext();
+ 
+-  // Continues the process of adding tab context for a given `tab_id`.
+-  // This method is used when a `context_token` has already been generated
+-  // (e.g., by a composebox handler's AddTabContext) and the tab context needs
+-  // to be associated with that specific token. This differs from
++  // Continues the process of adding tab context for a given `tab_id` belonging
++  // to `profile_`. This method is used when a `context_token` has already been
++  // generated (e.g., by a composebox handler's AddTabContext) and the tab
++  // context needs to be associated with that specific token. This differs from
+   // `AddTabContext` since `AddTabContext` generates a new context token
+-  // associated with a session handle.
++  // associated with a session handle. If `tab_id` does not resolve to a
++  // contextualizable tab in `profile_`, removes `context_token` from the
++  // session handle and fails via `callback`.
+   void ContinueAddTabContext(int32_t tab_id,
+                              bool delay_upload,
+                              base::UnguessableToken context_token,
+@@ -494,6 +496,9 @@
+   // state changes mid-session.
+   virtual bool IsContextualSearchTabSharingEligible() const;
+ 
++  // Resolves `tab_id` and returns the tab only if it belongs to `profile_`.
++  tabs::TabInterface* GetTabForProfile(int32_t tab_id);
++
+   base::WeakPtr<contextual_search::InputStateModel>
+   GetOrCreateInputStateModel();
+ 
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc
+index f33bc51..bdbebbd 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc
+@@ -11,6 +11,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/timer/timer.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+ #include "components/favicon/content/content_favicon_driver.h"
+ #include "components/favicon/core/favicon_driver_observer.h"
+ #include "components/tabs/public/tab_interface.h"
+@@ -143,9 +144,10 @@
+ 
+ void ContextualSearchboxTabFaviconHelper::WaitForTabFaviconLoad(
+     int32_t tab_id,
++    const Profile* expected_profile,
+     base::OnceCallback<void(const std::optional<GURL>&)> callback) {
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
++  tabs::TabInterface* const tab =
++      contextual_tasks::GetTabForProfile(tab_id, expected_profile);
+   if (!tab || !tab->GetContents()) {
+     std::move(callback).Run(std::nullopt);
+     return;
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h
+index a6475cbaa..88f611fd 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_WEBUI_CR_COMPONENTS_SEARCHBOX_CONTEXTUAL_SEARCHBOX_TAB_FAVICON_HELPER_H_
+ #define CHROME_BROWSER_UI_WEBUI_CR_COMPONENTS_SEARCHBOX_CONTEXTUAL_SEARCHBOX_TAB_FAVICON_HELPER_H_
+ 
++#include <cstdint>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -14,6 +15,8 @@
+ #include "base/memory/weak_ptr.h"
+ #include "url/gurl.h"
+ 
++class Profile;
++
+ class ContextualSearchboxTabFaviconHelper {
+  public:
+   ContextualSearchboxTabFaviconHelper();
+@@ -23,10 +26,13 @@
+       const ContextualSearchboxTabFaviconHelper&) = delete;
+   ~ContextualSearchboxTabFaviconHelper();
+ 
+-  // Waits for the tab with `tab_id` to finish loading its favicon and
+-  // returns its base64 data URL via `callback`.
++  // Waits for the tab with `tab_id` in `expected_profile` to finish loading
++  // its favicon and passes its base64 data URL to `callback`, or
++  // `std::nullopt` if the tab cannot be resolved in `expected_profile`,
++  // closes, or times out.
+   void WaitForTabFaviconLoad(
+       int32_t tab_id,
++      const Profile* expected_profile,
+       base::OnceCallback<void(const std::optional<GURL>&)> callback);
+ 
+  private:
+diff --git a/chrome/browser/ui/webui/searchbox/BUILD.gn b/chrome/browser/ui/webui/searchbox/BUILD.gn
+index a9e0196..832845fc 100644
+--- a/chrome/browser/ui/webui/searchbox/BUILD.gn
++++ b/chrome/browser/ui/webui/searchbox/BUILD.gn
+@@ -164,6 +164,7 @@
+     deps = [
+       ":searchbox",
+       ":searchbox_test_utils",
++      "//chrome/browser:browser_process",
+       "//chrome/browser/contextual_search",
+       "//chrome/browser/contextual_tasks",
+       "//chrome/browser/preloading",
+@@ -171,11 +172,14 @@
+       "//chrome/browser/preloading/prefetch/search_prefetch",
+       "//chrome/browser/preloading/prefetch/search_prefetch:field_trial_settings",
+       "//chrome/browser/profiles:profile",
++      "//chrome/browser/profiles:profile_manager",
++      "//chrome/browser/profiles:profile_test_util",
+       "//chrome/browser/search_engines",
+       "//chrome/browser/ui:browser_window_header",
+       "//chrome/browser/ui/contextual_search",
+       "//chrome/browser/ui/omnibox",
+       "//chrome/browser/ui/views/frame:browser_view_header",
++      "//chrome/browser/ui/views/omnibox",
+       "//chrome/browser/ui/webui/cr_components/searchbox",
+       "//chrome/test:test_support",
+       "//components/contextual_search:public",
+@@ -184,6 +188,7 @@
+       "//components/omnibox/browser",
+       "//components/omnibox/browser:test_support",
+       "//components/omnibox/common",
++      "//components/omnibox/common:features",
+       "//components/omnibox/composebox:mojo_bindings",
+       "//components/search_engines",
+       "//components/sessions:session_id",
+@@ -301,7 +306,9 @@
+         "//chrome/browser/ui/side_panel",
+         "//chrome/browser/ui/tabs:tab_strip",
+         "//chrome/browser/ui/tabs:test_support",
++        "//chrome/browser/ui/views/omnibox",
+         "//chrome/browser/ui/webui/omnibox_popup",
++        "//ui/gfx/range",
+       ]
+     }
+   }
+diff --git a/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.cc b/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.cc
+index f87b7349..0b895490 100644
+--- a/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.cc
++++ b/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.cc
+@@ -154,6 +154,7 @@
+   // Keep a reference to the OmniboxController instance owned by the
+   // `OmniboxView`.
+   CHECK(omnibox_controller);
++  CHECK(profile);
+   controller_ = omnibox_controller;
+   SendAvailableKeywordModels();
+   autocomplete_controller_observation_.Observe(autocomplete_controller());
+@@ -217,6 +218,9 @@
+     const GURL& url,
+     base::TimeTicks match_selection_timestamp,
+     searchbox::mojom::KeywordActivationMethod activation_method) {
++  if (!edit_model() || !autocomplete_controller()) {
++    return;
++  }
+   const AutocompleteMatch* match = GetMatchWithUrl(line, url);
+   if (!match) {
+     // This can happen due to asynchronous updates changing the result while
+@@ -262,10 +266,13 @@
+     bool is_on_focus,
+     const std::string& keyword,
+     searchbox::mojom::InputMethod input_method) {
++  if (!edit_model() || !autocomplete_controller()) {
++    return;
++  }
+   if (!omnibox::internal::IsWebUIOmniboxFullPopupEnabled()) {
+-    DCHECK(!tab_id.has_value())
+-        << "QueryAutocomplete with tab_id is only supported when WebUI Omnibox "
+-           "full popup is enabled.";
++    if (tab_id.has_value()) {
++      return;
++    }
+     SearchboxHandler::QueryAutocomplete(
+         query_id, /*tab_id=*/std::nullopt, input, prevent_inline_autocomplete,
+         cursor_position, suggest_inventory, is_on_focus, keyword, input_method);
+@@ -277,15 +284,15 @@
+     // IPC was in flight). Update that tab's saved draft text without querying
+     // autocomplete.
+     tabs::TabInterface* const target_tab =
+-        tab_id.has_value() ? tabs::TabHandle(tab_id.value()).Get() : nullptr;
++        tab_id.has_value() ? GetTabForProfile(tab_id.value()) : nullptr;
+     auto* const current_window =
+         webui::GetBrowserWindowInterface(web_contents_.get());
+-    // Ensure `target_tab` exists, belongs to the same window/profile,
+-    // and has a valid WebContents before mutating draft text.
++    // Fail closed when `current_window` is null (e.g. while a pooled popup
++    // WebContents is detached between windows) so an unattached popup cannot
++    // bypass window scoping or match a detached tab via `nullptr == nullptr`.
+     const bool belongs_to_same_window =
+-        target_tab &&
+-        (!current_window ||
+-         target_tab->GetBrowserWindowInterface() == current_window);
++        target_tab && current_window &&
++        target_tab->GetBrowserWindowInterface() == current_window;
+     if (belongs_to_same_window && target_tab->GetContents()) {
+       OmniboxViewViews::SetUserTextForTab(target_tab->GetContents(), input,
+                                           cursor_position);
+@@ -320,6 +327,9 @@
+ }
+ 
+ void WebuiOmniboxHandler::OpenLensSearch() {
++  if (!edit_model()) {
++    return;
++  }
+   // Every popup Lens entrypoint, including the Lens icon (click or keyboard),
+   // ends up here. Opening Lens counts as using the IPH's promoted feature.
+   if (omnibox::kAskGLensIconIph.Get()) {
+@@ -345,11 +355,18 @@
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+     return;
+   }
+-  auto* browser_window_interface =
++  auto* const browser_window_interface =
+       webui::GetBrowserWindowInterface(web_contents_.get());
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
+-  if (!tab || tab->GetProfile() != profile_) {
++  if (!browser_window_interface || !edit_model()) {
++    std::move(callback).Run(base::unexpected(
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
++    return;
++  }
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  content::WebContents* const tab_contents = tab ? tab->GetContents() : nullptr;
++  TabUIHelper* const tab_ui_helper = tab ? TabUIHelper::From(tab) : nullptr;
++  if (!tab || tab->GetBrowserWindowInterface() != browser_window_interface ||
++      !tab_contents || !tab_ui_helper) {
+     std::move(callback).Run(base::unexpected(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+     return;
+@@ -374,8 +391,8 @@
+ 
+   auto tab_attachment = searchbox::mojom::TabAttachment::New();
+   tab_attachment->tab_id = tab_id;
+-  tab_attachment->title = base::UTF16ToUTF8(TabUIHelper::From(tab)->GetTitle());
+-  tab_attachment->url = tab->GetContents()->GetLastCommittedURL();
++  tab_attachment->title = base::UTF16ToUTF8(tab_ui_helper->GetTitle());
++  tab_attachment->url = tab_contents->GetLastCommittedURL();
+   tab_attachment->source = source;
+   context->file_infos.push_back(
+       searchbox::mojom::SearchContextAttachment::NewTabAttachment(
+@@ -536,6 +553,9 @@
+ }
+ 
+ void WebuiOmniboxHandler::OnFocusChanged(bool focused) {
++  if (!edit_model()) {
++    return;
++  }
+   if (focused) {
+     if (omnibox::internal::IsWebUIOmniboxFullPopupEnabled()) {
+       if (omnibox_controller() &&
+@@ -607,6 +627,9 @@
+ 
+ void WebuiOmniboxHandler::SetPopupSelection(
+     searchbox::mojom::OmniboxPopupSelectionPtr selection) {
++  if (!edit_model() || !autocomplete_controller()) {
++    return;
++  }
+   SearchboxHandler::SetPopupSelection(std::move(selection));
+   UpdateAimButtonVisibility();
+ }
+diff --git a/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.h b/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.h
+index 6f399aa5..c4db7557 100644
+--- a/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.h
++++ b/chrome/browser/ui/webui/searchbox/webui_omnibox_handler.h
+@@ -64,12 +64,14 @@
+   // - When the WebUI Omnibox full popup is enabled:
+   //   - If targeting the active tab (or if `tab_id` is nullopt), triggers
+   //     autocomplete and syncs the active native view text/caret.
+-  //   - If targeting a background tab (e.g., an in-flight IPC arriving after a
+-  //     tab switch), updates that background tab's saved draft state via
+-  //     `SetUserTextForTab` without running autocomplete or mutating the active
+-  //     view.
+-  // - When the full popup is disabled, requires `!tab_id.has_value()` and
+-  //   forwards directly to `SearchboxHandler::QueryAutocomplete`.
++  //   - If targeting a background tab in the same profile and attached browser
++  //     window (e.g., an in-flight IPC arriving after a tab switch), updates
++  //     that background tab's saved draft state via `SetUserTextForTab` without
++  //     running autocomplete or mutating the active view. Other or detached
++  //     `tab_id` values are ignored.
++  // - When the full popup is disabled, ignores requests carrying an explicit
++  //   `tab_id` and otherwise forwards directly to
++  //   `SearchboxHandler::QueryAutocomplete`.
+   void QueryAutocomplete(int32_t query_id,
+                          std::optional<int32_t> tab_id,
+                          const std::u16string& input,
+diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
+index 307358f..e9a33edc 100644
+--- a/chrome/test/BUILD.gn
++++ b/chrome/test/BUILD.gn
+@@ -2633,6 +2633,7 @@
+     "//chrome/browser/ui/autofill/payments:unit_tests",
+     "//chrome/browser/ui/blocked_content:unit_tests",
+     "//chrome/browser/ui/browser_window/internal:unit_tests",
++    "//chrome/browser/ui/contextual_search:unit_tests",
+     "//chrome/browser/ui/cookie_controls:unit_tests",
+     "//chrome/browser/ui/file_system_access:unit_tests",
+     "//chrome/browser/ui/find_bar:unit_tests",
+@@ -3016,7 +3017,6 @@
+       "//chrome/browser/ui/browser_active_state_manager:unit_tests",
+       "//chrome/browser/ui/browser_window_theme_observer:unit_tests",
+       "//chrome/browser/ui/context_highlight:unit_tests",
+-      "//chrome/browser/ui/contextual_search:unit_tests",
+       "//chrome/browser/ui/desktop_to_mobile_promos:unit_tests",
+       "//chrome/browser/ui/extensions:unit_tests",
+       "//chrome/browser/ui/passwords/bubble_controllers:unit_tests",
+diff --git a/components/download/internal/background_service/controller_impl.cc b/components/download/internal/background_service/controller_impl.cc
+index 25337448..bb3f51d 100644
+--- a/components/download/internal/background_service/controller_impl.cc
++++ b/components/download/internal/background_service/controller_impl.cc
+@@ -13,6 +13,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+@@ -95,6 +96,13 @@
+   return true;
+ }
+ 
++// Only GET requests without upload data can safely be resumed or retried by
++// DownloadItemImpl::Resume(), which always issues a GET request.
++bool CanResumeOrRetryEntry(const Entry& entry) {
++  return !entry.has_upload_data &&
++         base::EqualsCaseInsensitiveASCII(entry.request_params.method, "GET");
++}
++
+ Model::EntryList GetRunnableEntries(const Model::EntryList& list) {
+   Model::EntryList candidates;
+   for (Entry* entry : list) {
+@@ -499,7 +507,7 @@
+   }
+ 
+   if (!download.done && failure_type == FailureType::RECOVERABLE &&
+-      !entry->has_upload_data) {
++      CanResumeOrRetryEntry(*entry)) {
+     // Because the network offline signal comes later than actual download
+     // failure, retry the download after a delay to avoid the retry to fail
+     // immediately again.
+@@ -887,8 +895,8 @@
+           case DriverEntry::State::INTERRUPTED:
+             // The DriverEntry isn't done, so we need to set the Entry to the
+             // 'active' state.
+-            new_state =
+-                entry->has_upload_data ? Entry::State::COMPLETE : active;
++            new_state = !CanResumeOrRetryEntry(*entry) ? Entry::State::COMPLETE
++                                                       : active;
+             break;
+           case DriverEntry::State::COMPLETE:  // Intentional fallthrough.
+           // TODO(dtrainor, xingliu) Revisit this CANCELLED state to make sure
+@@ -930,14 +938,13 @@
+           // We are changing states to COMPLETE.  Handle this like a normal
+           // completed download.
+ 
+-          // Treat CANCELLED and INTERRUPTED as failures.  We have to assume the
+-          // DriverEntry might not have persisted in time.
++          // Treat any non-COMPLETE driver state as a failure.  We have to
++          // assume the DriverEntry might not have persisted in time.
+           CompletionType completion_type =
+-              (!driver_entry.has_value() ||
+-               driver_entry->state == DriverEntry::State::CANCELLED ||
+-               driver_entry->state == DriverEntry::State::INTERRUPTED)
+-                  ? CompletionType::UNKNOWN
+-                  : CompletionType::SUCCEED;
++              (driver_entry.has_value() &&
++               driver_entry->state == DriverEntry::State::COMPLETE)
++                  ? CompletionType::SUCCEED
++                  : CompletionType::UNKNOWN;
+           // TODO(shaktisahu) : May be set a completion type for upload.
+           HandleCompleteDownload(completion_type, entry->guid);
+         } else {
+@@ -1036,19 +1043,23 @@
+     }
+ 
+     download::Client* client = clients_->GetClient(entry->client);
++    const bool can_resume_or_retry = CanResumeOrRetryEntry(*entry);
+     bool requires_custom_params =
+-        (entry->has_upload_data ||
+-         (client && client->RequiresCustomRequestParameters())) &&
++        (client && client->RequiresCustomRequestParameters()) &&
+         !guids_with_custom_request_params_.contains(entry->guid);
+ 
+-    if (driver_entry.has_value() && !requires_custom_params) {
++    if (active && !driver_entry->paused) {
++      // Download is already running and unblocked; avoid disrupting or
++      // replaying in-flight non-GET/upload requests.
++    } else if (driver_entry.has_value() && can_resume_or_retry &&
++               !requires_custom_params) {
+       driver_->ResumeWithFactory(entry->guid,
+                                  entry->request_params.url_loader_factory,
+                                  entry->request_params.initiator,
+                                  entry->request_params.isolation_info);
+     } else {
+-      if (driver_entry.has_value() && entry->has_upload_data) {
+-        // HTTP POST requests cannot be resumed, they must be restarted.
++      if (driver_entry.has_value() && !can_resume_or_retry) {
++        // Non-GET or upload requests cannot be resumed, they must be restarted.
+         driver_->Remove(entry->guid, /*remove_file=*/false);
+       }
+       stats::LogEntryEvent(stats::DownloadEvent::START);
+@@ -1119,6 +1130,14 @@
+ 
+   auto driver_entry = driver_->Find(guid);
+   if (driver_entry.has_value()) {
++    if (!CanResumeOrRetryEntry(*entry)) {
++      if (driver_entry->state == DriverEntry::State::IN_PROGRESS &&
++          !driver_entry->paused) {
++        return;
++      }
++      HandleCompleteDownload(CompletionType::FAIL, guid);
++      return;
++    }
+     DVLOG(1) << "Download already exists. Resuming.";
+     driver_->ResumeWithFactory(
+         entry->guid, entry->request_params.url_loader_factory,
+@@ -1230,6 +1249,15 @@
+            << ", completion type: " << static_cast<int>(type)
+            << ", file size:" << file_size;
+ 
++  if (driver_entry.has_value()) {
++    if (!driver_entry->url_chain.empty()) {
++      entry->url_chain = driver_entry->url_chain;
++    }
++    if (driver_entry->response_headers) {
++      entry->response_headers = driver_entry->response_headers;
++    }
++  }
++
+   if (type == CompletionType::SUCCEED) {
+     DCHECK(driver_entry.has_value());
+     entry->target_file_path = driver_entry->current_file_path;
+diff --git a/components/download/internal/common/download_item_impl.cc b/components/download/internal/common/download_item_impl.cc
+index 91eb2937..adbf39e 100644
+--- a/components/download/internal/common/download_item_impl.cc
++++ b/components/download/internal/common/download_item_impl.cc
+@@ -506,6 +506,9 @@
+ #endif  // BUILDFLAG(IS_ANDROID)
+ {
+   request_info_.fetched_via_service_worker = info.fetched_via_service_worker;
++  request_info_.is_non_get_method =
++      !info.method.empty() &&
++      !base::EqualsCaseInsensitiveASCII(info.method, "GET");
+   delegate_->Attach();
+   Init(true /* actively downloading */, TYPE_ACTIVE_DOWNLOAD);
+   allow_metered_ |= delegate_->IsActiveNetworkMetered();
+@@ -719,7 +722,8 @@
+     case INTERRUPTED_INTERNAL:
+       UpdateResumptionInfo(paused_ || user_resume);
+       paused_ = false;
+-      if (auto_resume_count_ >= kMaxAutoResumeAttempts) {
++      if (auto_resume_count_ >= kMaxAutoResumeAttempts ||
++          request_info_.is_non_get_method) {
+         UpdateObservers();
+         return;
+       }
+@@ -1428,6 +1432,10 @@
+ ResumeMode DownloadItemImpl::GetResumeMode() const {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+ 
++  if (request_info_.is_non_get_method) {
++    return ResumeMode::INVALID;
++  }
++
+   // We can't continue without a handle on the intermediate file.
+   // We also can't continue if we don't have some verifier to make sure
+   // we're getting the same file.
+@@ -1487,6 +1495,10 @@
+   etag_ = new_create_info.etag;
+   last_modified_time_ = new_create_info.last_modified;
+   response_headers_ = new_create_info.response_headers;
++  if (!new_create_info.method.empty()) {
++    request_info_.is_non_get_method |=
++        !base::EqualsCaseInsensitiveASCII(new_create_info.method, "GET");
++  }
+   content_disposition_ = new_create_info.content_disposition;
+   // It is possible that the previous download attempt failed right before the
+   // response is received. Need to reset the MIME type.
+diff --git a/components/download/public/common/download_item_impl.h b/components/download/public/common/download_item_impl.h
+index 7d227ae..ad4ff5cd 100644
+--- a/components/download/public/common/download_item_impl.h
++++ b/components/download/public/common/download_item_impl.h
+@@ -140,6 +140,10 @@
+     // one-shot full bodies), so resumption forces a restart and re-dispatches
+     // the fetch event from offset 0.
+     bool fetched_via_service_worker = false;
++
++    // True if the original HTTP request used a non-GET method (e.g., POST).
++    // Such downloads must not be resumed because resumption issues a GET.
++    bool is_non_get_method = false;
+   };
+ 
+   // Information about the current state of the download destination.
+diff --git a/content/browser/background_fetch/background_fetch_job_controller.cc b/content/browser/background_fetch/background_fetch_job_controller.cc
+index 23d4e15..a284302f 100644
+--- a/content/browser/background_fetch/background_fetch_job_controller.cc
++++ b/content/browser/background_fetch/background_fetch_job_controller.cc
+@@ -255,6 +255,16 @@
+   CHECK(request, base::NotFatalUntil::M158);
+ 
+   request->SetResult(std::move(result));
++  if (!request->GetURLChain().empty()) {
++    BackgroundFetchCrossOriginFilter filter(
++        registration_id_.storage_key().origin(), *request);
++    request->set_can_populate_body(filter.CanPopulateBody());
++  } else {
++    request->set_can_populate_body(false);
++  }
++  if (!request->can_populate_body()) {
++    has_failed_cors_request_ = true;
++  }
+ 
+   if (request->can_populate_body())
+     complete_requests_downloaded_bytes_cache_ += request->GetResponseSize();
+diff --git a/content/browser/background_fetch/background_fetch_request_info.cc b/content/browser/background_fetch/background_fetch_request_info.cc
+index ed7fb38..1ff2aa78 100644
+--- a/content/browser/background_fetch/background_fetch_request_info.cc
++++ b/content/browser/background_fetch/background_fetch_request_info.cc
+@@ -105,8 +105,9 @@
+   result_ = std::move(result);
+   // The BackgroundFetchResponse was extracted when the download started.
+   // This is sent over again when the download was complete in case the
+-  // browser was restarted.
+-  if (response_headers_.empty() && result_->response) {
++  // browser was restarted or the download was retried with a new response.
++  if (result_->response &&
++      (response_headers_.empty() || result_->response->headers)) {
+     PopulateWithResponse(std::move(result_->response));
+   } else {
+     result_->response.reset();
+@@ -143,6 +144,7 @@
+   response_code_ = response->headers->response_code();
+   response_text_ = response->headers->GetStatusText();
+ 
++  response_headers_.clear();
+   size_t iter = 0;
+   std::string name, value;
+   while (response->headers->EnumerateHeaderLines(&iter, &name, &value))
+diff --git a/content/browser/file_system_access/file_path_watcher/file_path_watcher_inotify.cc b/content/browser/file_system_access/file_path_watcher/file_path_watcher_inotify.cc
+index c019d22..e980bf3 100644
+--- a/content/browser/file_system_access/file_path_watcher/file_path_watcher_inotify.cc
++++ b/content/browser/file_system_access/file_path_watcher/file_path_watcher_inotify.cc
+@@ -1178,12 +1178,19 @@
+     return true;
+   }
+ 
+-  const base::FilePath& changed_dir =
++  // Copy the path, since the loop below erases entries of
++  // `recursive_paths_by_watch_`.
++  const base::FilePath changed_dir =
+       recursive_paths_by_watch_.contains(fired_watch)
+           ? recursive_paths_by_watch_[fired_watch]
+           : target_;
+ 
+-  auto start_it = recursive_watches_by_path_.upper_bound(changed_dir);
++  // Search from "`changed_dir`/": siblings such as "`changed_dir`-1" sort
++  // between `changed_dir` and its children and would end the loop early. Strip
++  // trailing separators first so a path like "/path//" does not skip children
++  // such as ".child" whose names sort before '/'.
++  auto start_it = recursive_watches_by_path_.upper_bound(
++      changed_dir.StripTrailingSeparators().AsEndingWithSeparator());
+   auto end_it = start_it;
+   for (; end_it != recursive_watches_by_path_.end(); ++end_it) {
+     const base::FilePath& cur_path = end_it->first;
+@@ -1248,14 +1255,6 @@
+       if (watch == InotifyReader::kWatchLimitExceeded) {
+         return false;
+       }
+-
+-      // The `watch` returned by inotify already exists. This is actually an
+-      // update operation.
+-      auto it = recursive_paths_by_watch_.find(watch);
+-      if (it != recursive_paths_by_watch_.end()) {
+-        recursive_watches_by_path_.erase(it->second);
+-        recursive_paths_by_watch_.erase(it);
+-      }
+       TrackWatchForRecursion(watch, current);
+     } else {
+       // Update existing watches.
+@@ -1290,7 +1289,14 @@
+     return;
+   }
+ 
+-  DUMP_WILL_BE_CHECK(!recursive_paths_by_watch_.contains(watch));
++  // inotify returns the existing watch for a directory that was moved or
++  // renamed, so `watch` may still be tracked under the directory's old path.
++  // Drop that entry to keep the two maps in sync.
++  if (auto it = recursive_paths_by_watch_.find(watch);
++      it != recursive_paths_by_watch_.end()) {
++    recursive_watches_by_path_.erase(it->second);
++    recursive_paths_by_watch_.erase(it);
++  }
+   DUMP_WILL_BE_CHECK(!recursive_watches_by_path_.contains(path));
+   recursive_paths_by_watch_[watch] = path;
+   recursive_watches_by_path_[path] = watch;
+diff --git a/content/browser/preloading/prerender/prerender_features.cc b/content/browser/preloading/prerender/prerender_features.cc
+index de21ba8..6597424 100644
+--- a/content/browser/preloading/prerender/prerender_features.cc
++++ b/content/browser/preloading/prerender/prerender_features.cc
+@@ -79,4 +79,7 @@
+ const base::FeatureParam<bool> kPrerender2CrossOriginIframesNesting{
+     &blink::features::kPrerender2CrossOriginIframes, "nesting", true};
+ 
++BASE_FEATURE(kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ }  // namespace features
+diff --git a/content/browser/preloading/prerender/prerender_features.h b/content/browser/preloading/prerender/prerender_features.h
+index 6535c9e..84ae77a5 100644
+--- a/content/browser/preloading/prerender/prerender_features.h
++++ b/content/browser/preloading/prerender/prerender_features.h
+@@ -79,6 +79,14 @@
+ CONTENT_EXPORT extern const base::FeatureParam<bool>
+     kPrerender2CrossOriginIframesNesting;
+ 
++// Kill switch for updating the FrameTree and visibility of proxy-only
++// RenderViewHosts (and clearing root pending-deletion RenderFrameHosts before
++// TakePrerenderedPage()) during prerender activation, along with the
++// corresponding checks in FrameTree::Shutdown(). See
++// https://crbug.com/596801153.
++CONTENT_EXPORT BASE_DECLARE_FEATURE(
++    kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation);
++
+ }  // namespace features
+ 
+ #endif  // CONTENT_BROWSER_PRELOADING_PRERENDER_PRERENDER_FEATURES_H_
+diff --git a/content/browser/preloading/prerender/prerender_host.cc b/content/browser/preloading/prerender/prerender_host.cc
+index bf974d5d..ef9956b 100644
+--- a/content/browser/preloading/prerender/prerender_host.cc
++++ b/content/browser/preloading/prerender/prerender_host.cc
+@@ -912,23 +912,34 @@
+   std::vector<FrameTreeNode*> subframe_nodes(std::next(node_range.begin()),
+                                              node_range.end());
+ 
+-  // Delete the RenderFrameHosts in the subframes' pending deletion lists (i.e.,
++  // Delete the RenderFrameHosts in all nodes' pending deletion lists (i.e.,
+   // the ones swapped out on navigation and still waiting for unload
+-  // completion), as if their unload timeout expired. They are owned by the
+-  // RenderFrameHostManagers of `subframe_nodes`, so they would be moved to
+-  // `target_frame_tree` along with the subframes. However,
+-  // FrameTreeNode::SetFrameTree() below doesn't update their FrameTree (nor
+-  // the ones of their descendants), which would dangle once the prerendering
+-  // FrameTree is destroyed, while they can still receive messages from the
+-  // renderer (see https://crbug.com/583734992). The RenderFrameHosts in the
+-  // root's pending deletion list are not moved, and are deleted when the
+-  // prerendering FrameTree is shut down.
++  // completion), as if their unload timeout expired:
++  // - Subframes' pending deletion RenderFrameHosts would be moved to
++  //   `target_frame_tree` along with `subframe_nodes`, but
++  //   FrameTreeNode::SetFrameTree() below doesn't update their FrameTree (nor
++  //   the ones of their descendants), which would dangle once the prerendering
++  //   FrameTree is destroyed while they can still receive messages from the
++  //   renderer (see https://crbug.com/583734992).
++  // - The root's pending deletion RenderFrameHosts would otherwise be deleted
++  //   later during `frame_tree_delegate_.reset()`, after TakePrerenderedPage()
++  //   and after their RenderViewHost may already have been moved to
++  //   `target_frame_tree`. Clearing them before TakePrerenderedPage() keeps the
++  //   RenderFrameHost and its RenderViewHost on the same FrameTree during
++  //   RenderFrameDeleted(), and lets a SiteInstanceGroup with a
++  //   NavigationStateKeepAlive preserve its proxy and RenderViewHost through
++  //   StoredPage instead of being dropped by
++  //   StoredPage::ActiveFrameCountIsZero().
+   //
+   // This needs to happen before TakePrerenderedPage() below, as deleting a
+   // RenderFrameHost notifies observers.
+   //
+   // TODO(crbug.com/40177949): Consider moving these RenderFrameHosts to
+   // `target_frame_tree` instead, so that their unload handlers can complete.
++  if (base::FeatureList::IsEnabled(
++          features::kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation)) {
++    GetFrameTree()->root()->render_manager()->ClearRFHsPendingShutdown();
++  }
+   for (FrameTreeNode* subframe_node : subframe_nodes) {
+     subframe_node->render_manager()->ClearRFHsPendingShutdown();
+   }
+@@ -999,28 +1010,55 @@
+   }
+ 
+   // Iterate over the root RenderFrameHost's subframes and update the
+-  // associated frame tree. Note that subframe proxies don't need their
+-  // FrameTrees independently updated, since their FrameTreeNodes don't
+-  // change, and FrameTree references in those FrameTreeNodes will be updated
+-  // through RenderFrameHosts. The RenderFrameHosts in the subframes' pending
+-  // deletion lists don't need to be updated either, as they were deleted
+-  // above.
++  // associated frame tree. Subframe proxies keep their FrameTreeNodes, whose
++  // FrameTree is updated by `FrameTreeNode::SetFrameTree()` below. The
++  // RenderFrameHosts in the subframes' pending deletion lists don't need to be
++  // updated either, as they were deleted above.
+   for (FrameTreeNode* subframe_node : subframe_nodes) {
+     subframe_node->SetFrameTree(target_frame_tree);
+   }
+ 
++  // Update FrameTree for any remaining RenderViewHosts in `page` that still
++  // belong to the prerendering FrameTree. Most RenderViewHosts are already
++  // updated through their RenderFrameHosts above, but a proxy-only
++  // SiteInstanceGroup (for example, kept alive by a NavigationStateKeepAlive
++  // after its last active RenderFrameHost was deleted) has no RenderFrameHost
++  // in the moved subtree and would otherwise keep a dangling pointer to the
++  // prerendering FrameTree after it is destroyed (see
++  // https://crbug.com/596801153).
++  //
++  // Note that `page->render_view_hosts()` can also contain RenderViewHosts from
++  // inner FrameTrees (e.g., fenced frames), whose FrameTree must not be
++  // changed.
++  if (base::FeatureList::IsEnabled(
++          features::kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation)) {
++    for (const auto& rvh : page->render_view_hosts()) {
++      if (rvh->frame_tree() == GetFrameTree()) {
++        rvh->SetFrameTree(target_frame_tree);
++      }
++    }
++  }
++
+   frame_tree_delegate_.reset();
+ 
++  // The visibility state of the prerendering page has not been updated by
++  // WebContentsImpl::UpdateVisibilityAndNotifyPageAndView(). So update the
++  // visibility state using the PageVisibilityState of `web_contents`.
++  const blink::mojom::PageVisibilityState visibility =
++      web_contents_->GetPageVisibilityState();
+   page->render_frame_host()->ForEachRenderFrameHostImplIncludingSpeculative(
+-      [this](RenderFrameHostImpl* rfh) {
+-        // The visibility state of the prerendering page has not been
+-        // updated by
+-        // WebContentsImpl::UpdateVisibilityAndNotifyPageAndView(). So
+-        // updates the visibility state using the PageVisibilityState of
+-        // `web_contents`.
+-        rfh->render_view_host()->SetFrameTreeVisibility(
+-            web_contents_->GetPageVisibilityState());
++      [visibility](RenderFrameHostImpl* rfh) {
++        rfh->render_view_host()->SetFrameTreeVisibility(visibility);
+       });
++  // Also update proxy-only RenderViewHosts that have no RenderFrameHost in the
++  // moved subtree. SetFrameTreeVisibility() is a no-op for RenderViewHosts
++  // already updated above.
++  if (base::FeatureList::IsEnabled(
++          features::kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation)) {
++    for (const auto& rvh : page->render_view_hosts()) {
++      rvh->SetFrameTreeVisibility(visibility);
++    }
++  }
+ 
+   for (auto& observer : observers_) {
+     observer.OnActivated();
+diff --git a/content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.cc b/content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.cc
+index 3902395..777a481 100644
+--- a/content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.cc
++++ b/content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.cc
+@@ -6,10 +6,14 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <utility>
+ 
+ #include "base/check.h"
++#include "base/feature_list.h"
++#include "base/location.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/no_destructor.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+ #include "content/browser/preloading/prerender/prerender_host.h"
+@@ -21,6 +25,14 @@
+ 
+ namespace {
+ 
++// If enabled, posts navigation resumption asynchronously from
++// PrerenderNoVarySearchHintCommitDeferringCondition's PrerenderHost::Observer
++// callbacks (`OnHeadersReceived` and `OnHostDestroyed`) instead of invoking
++// `resume_` synchronously, matching PrerenderCommitDeferringCondition. Kept as
++// a kill switch.
++BASE_FEATURE(kPrerenderAsyncResumeNoVarySearchHint,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // Returns the root prerender frame tree node associated with navigation_request
+ // of ongoing prerender activation.
+ FrameTreeNode* GetRootPrerenderFrameTreeNode(
+@@ -80,20 +92,21 @@
+ PrerenderNoVarySearchHintCommitDeferringCondition::
+     ~PrerenderNoVarySearchHintCommitDeferringCondition() {
+   block_until_head_timer_.reset();
+-  // Stop observing the associated PrerenderHost to avoid use-after-free.
+-  FrameTreeNode* prerender_frame_tree_node =
+-      GetRootPrerenderFrameTreeNode(candidate_prerender_frame_tree_node_id_);
+-  if (!prerender_frame_tree_node) {
+-    // In this case the commit deferring condition was removed as an
+-    // observer by the PrerenderHost destructor.
++  if (!observation_.IsObserving()) {
++    CHECK(!waiting_on_headers_);
+     return;
+   }
+-  PrerenderHost& prerender_host =
+-      PrerenderHost::GetFromFrameTreeNode(*prerender_frame_tree_node);
+-  prerender_host.RemoveObserver(this);
+-
+-  if (waiting_on_headers_) {
+-    waiting_on_headers_ = false;
++  // Stop observing the associated PrerenderHost to avoid use-after-free.
++  observation_.Reset();
++  if (!waiting_on_headers_) {
++    return;
++  }
++  waiting_on_headers_ = false;
++  FrameTreeNode* prerender_frame_tree_node =
++      GetRootPrerenderFrameTreeNode(candidate_prerender_frame_tree_node_id_);
++  if (prerender_frame_tree_node) {
++    PrerenderHost& prerender_host =
++        PrerenderHost::GetFromFrameTreeNode(*prerender_frame_tree_node);
+     prerender_host.OnWaitingForHeadersFinished(
+         PrerenderHost::WaitingForHeadersFinishedReason::
+             kMaybeNavigationCancelled);
+@@ -121,12 +134,15 @@
+   CHECK(!prerender_host.were_headers_received());
+   // Add this commit deferring condition as an observer of the associated
+   // PrerenderHost.
+-  prerender_host.AddObserver(this);
++  observation_.Observe(&prerender_host);
+ }
+ 
+ CommitDeferringCondition::Result
+ PrerenderNoVarySearchHintCommitDeferringCondition::WillCommitNavigation(
+     base::OnceClosure resume) {
++  if (!observation_.IsObserving()) {
++    return Result::kProceed;
++  }
+   FrameTreeNode* prerender_frame_tree_node =
+       GetRootPrerenderFrameTreeNode(candidate_prerender_frame_tree_node_id_);
+   // If the prerender FrameTreeNode is gone, the prerender activation is allowed
+@@ -192,7 +208,7 @@
+   CHECK(prerender_host.were_headers_received());
+ 
+   // Remove the observer from the prerender host.
+-  prerender_host.RemoveObserver(this);
++  observation_.Reset();
+ 
+   // Let the `prerender_host` know that this navigation is done waiting on the
+   // associated prerender's headers.
+@@ -248,23 +264,23 @@
+   // Resume the navigation once the prerender main page has received the
+   // headers.
+   CHECK(resume_);
+-  std::move(resume_).Run();
++  ResumeNavigation();
+ 
+-  // Don't add any more code as "this" is destroyed by calling the
+-  // resume_ callback.
++  // Don't add any more code as "this" may be destroyed by running the
++  // resume_ callback when the feature is disabled.
+ }
+ 
+ void PrerenderNoVarySearchHintCommitDeferringCondition::OnHostDestroyed(
+     PrerenderFinalStatus status) {
++  // Stop observing the prerender host before running cleanup.
++  observation_.Reset();
++
+   FrameTreeNode* prerender_frame_tree_node =
+       GetRootPrerenderFrameTreeNode(candidate_prerender_frame_tree_node_id_);
+   if (prerender_frame_tree_node) {
+     PrerenderHost& prerender_host =
+         PrerenderHost::GetFromFrameTreeNode(*prerender_frame_tree_node);
+ 
+-    // Remove the observer from the prerender host.
+-    prerender_host.RemoveObserver(this);
+-
+     // We might need to hold more state to know.
+     if (waiting_on_headers_) {
+       // Let the `prerender_host` know that this navigation is done waiting on
+@@ -280,14 +296,11 @@
+   // We don't need the timer anymore.
+   block_until_head_timer_.reset();
+ 
+-  // If we have not resumed the navigation, do it now. This could happen if the
+-  // prerender is cancelled before receiving headers.
+-  if (resume_) {
+-    std::move(resume_).Run();
+-  }
++  // Resume the navigation if it is still deferred.
++  ResumeNavigation();
+ 
+-  // Don't add any more code as "this" is destroyed by calling the
+-  // resume_ callback.
++  // Don't add any more code as "this" may be destroyed by running the
++  // resume_ callback when the feature is disabled.
+ }
+ 
+ void PrerenderNoVarySearchHintCommitDeferringCondition::
+@@ -295,6 +308,7 @@
+   // We should never fire the timer if we are not waiting on headers.
+   CHECK(waiting_on_headers_);
+   waiting_on_headers_ = false;
++  observation_.Reset();
+   FrameTreeNode* prerender_frame_tree_node =
+       GetRootPrerenderFrameTreeNode(candidate_prerender_frame_tree_node_id_);
+   if (prerender_frame_tree_node) {
+@@ -306,6 +320,10 @@
+         PrerenderHost::WaitingForHeadersFinishedReason::kTimeoutElapsed);
+   }
+ 
++  // Resume synchronously: this already runs from a standalone timer task, and
++  // posting a task could let a queued prerender response populate
++  // No-Vary-Search headers and match activation after recording
++  // kTimeoutElapsed.
+   if (resume_) {
+     std::move(resume_).Run();
+   }
+@@ -314,6 +332,18 @@
+   // resume_ callback.
+ }
+ 
++void PrerenderNoVarySearchHintCommitDeferringCondition::ResumeNavigation() {
++  if (!resume_) {
++    return;
++  }
++  if (base::FeatureList::IsEnabled(kPrerenderAsyncResumeNoVarySearchHint)) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, std::move(resume_));
++  } else {
++    std::move(resume_).Run();
++  }
++}
++
+ scoped_refptr<base::SingleThreadTaskRunner>
+ PrerenderNoVarySearchHintCommitDeferringCondition::GetTimerTaskRunner() {
+   return GetTimerTaskRunnerForTesting()        // IN-TEST
+diff --git a/content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.h b/content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.h
+index 1c067989..32427a73 100644
+--- a/content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.h
++++ b/content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.h
+@@ -10,6 +10,7 @@
+ 
+ #include "base/functional/callback_forward.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/scoped_observation.h"
+ #include "content/browser/preloading/prerender/prerender_host.h"
+ #include "content/browser/renderer_host/navigation_type.h"
+ #include "content/common/content_export.h"
+@@ -54,6 +55,10 @@
+ 
+   // Called when `block_until_head_timer_` fires.
+   void OnBlockUntilHeadTimerElapsed();
++  // Resumes the deferred navigation from PrerenderHost::Observer callbacks,
++  // posting asynchronously when `kPrerenderAsyncResumeNoVarySearchHint` is
++  // enabled.
++  void ResumeNavigation();
+   // Used to set the timer to support testing.
+   scoped_refptr<base::SingleThreadTaskRunner> GetTimerTaskRunner();
+ 
+@@ -69,6 +74,8 @@
+   std::unique_ptr<base::OneShotTimer> block_until_head_timer_;
+   // Keep track if we are waiting on headers during navigation.
+   bool waiting_on_headers_ = false;
++  base::ScopedObservation<PrerenderHost, PrerenderHost::Observer> observation_{
++      this};
+ 
+   // Used to enable injection of a task runner for precise timing control
+   // in tests.
+diff --git a/content/browser/renderer_host/frame_tree.cc b/content/browser/renderer_host/frame_tree.cc
+index 6d0cf80..8bf28e90 100644
+--- a/content/browser/renderer_host/frame_tree.cc
++++ b/content/browser/renderer_host/frame_tree.cc
+@@ -25,6 +25,7 @@
+ #include "base/trace_event/optional_trace_event.h"
+ #include "base/trace_event/typed_macros.h"
+ #include "base/unguessable_token.h"
++#include "content/browser/preloading/prerender/prerender_features.h"
+ #include "content/browser/renderer_host/batched_proxy_ipc_sender.h"
+ #include "content/browser/renderer_host/navigation_controller_impl.h"
+ #include "content/browser/renderer_host/navigation_entry_impl.h"
+@@ -1201,6 +1202,15 @@
+     CHECK(!root_.navigation_request(), base::NotFatalUntil::M152);
+     CHECK(!root_manager->speculative_frame_host(), base::NotFatalUntil::M152);
+     manager_delegate_->OnFrameTreeNodeDestroyed(&root_);
++
++    if (base::FeatureList::IsEnabled(
++            features::kPrerenderUpdateProxyOnlyRenderViewHostsOnActivation)) {
++      // Every surviving RenderViewHost must have been moved to the target
++      // FrameTree before this FrameTree is destroyed; otherwise it would retain
++      // a dangling pointer to `this`.
++      CHECK(render_view_host_map_.empty());
++      CHECK(!speculative_render_view_host_);
++    }
+     return;
+   }
+ 
+diff --git a/gpu/command_buffer/service/shared_image/video_image_reader_image_backing.cc b/gpu/command_buffer/service/shared_image/video_image_reader_image_backing.cc
+index f39e1cf..dee3ccd 100644
+--- a/gpu/command_buffer/service/shared_image/video_image_reader_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/video_image_reader_image_backing.cc
+@@ -37,7 +37,6 @@
+ #include "third_party/skia/include/gpu/ganesh/vk/GrVkBackendSurface.h"
+ #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
+ #include "ui/gl/android/egl_fence_utils.h"
+-#include "ui/gl/gl_fence_egl.h"
+ #include "ui/gl/gl_utils.h"
+ #include "ui/gl/scoped_binders.h"
+ #include "ui/gl/scoped_restore_texture.h"
+@@ -958,94 +957,6 @@
+       manager, this, tracker, GetDrDcLock());
+ }
+ 
+-class VideoImageReaderImageBacking::VideoRepresentation
+-    : public gpu::VideoImageRepresentation,
+-      public RefCountedLockHelperDrDc {
+- public:
+-  VideoRepresentation(gpu::SharedImageManager* manager,
+-                      VideoImageReaderImageBacking* backing,
+-                      gpu::MemoryTypeTracker* tracker,
+-                      scoped_refptr<RefCountedLock> drdc_lock)
+-      : gpu::VideoImageRepresentation(manager, backing, tracker),
+-        RefCountedLockHelperDrDc(std::move(drdc_lock)) {}
+-
+-  ~VideoRepresentation() override {
+-    if (scoped_hardware_buffer_) {
+-      EndReadAccess();
+-    }
+-  }
+-
+-  VideoRepresentation(const VideoRepresentation&) = delete;
+-  VideoRepresentation& operator=(const VideoRepresentation&) = delete;
+-
+- protected:
+-  AHardwareBuffer* GetAHardwareBuffer() const override {
+-    if (!scoped_hardware_buffer_) {
+-      return nullptr;
+-    }
+-    return scoped_hardware_buffer_->buffer();
+-  }
+-
+-  bool BeginWriteAccess() override {
+-    NOTIMPLEMENTED();
+-    return false;
+-  }
+-
+-  void EndWriteAccess() override { NOTIMPLEMENTED(); }
+-
+-  bool BeginReadAccess() override {
+-    base::AutoLockMaybe auto_lock(GetDrDcLockPtr());
+-    auto* video_backing = static_cast<VideoImageReaderImageBacking*>(backing());
+-    scoped_hardware_buffer_ =
+-        video_backing->stream_texture_sii_->GetAHardwareBuffer();
+-
+-    if (!scoped_hardware_buffer_) {
+-      return false;
+-    }
+-
+-    auto fence_fd = scoped_hardware_buffer_->TakeFence();
+-    if (fence_fd.is_valid()) {
+-      // This code assumes existence of an active GL context, which is true
+-      // for cases when NDK VEA calls here. `GLFence::ServerWait` instructs
+-      // the GL context to wait for `fence_fd` before executing any further
+-      // GL commands that potentially use the `AHadwareBuffer`.
+-      // No sync wait is happening here.
+-      gfx::GpuFenceHandle handle;
+-      handle.Adopt(std::move(fence_fd));
+-      std::unique_ptr<gl::GLFence> gl_fence =
+-          gl::GLFence::CreateFromGpuFenceHandle(std::move(handle));
+-
+-      // Adding a CHECK instead of returning false since we can not gracefully
+-      // recover in these cases.
+-      CHECK(gl_fence);
+-      gl_fence->ServerWait();
+-    }
+-    return true;
+-  }
+-
+-  void EndReadAccess() override {
+-    DCHECK(scoped_hardware_buffer_);
+-
+-    base::ScopedFD sync_fd = gl::CreateEglFenceAndExportFd();
+-    scoped_hardware_buffer_->SetReadFence(std::move(sync_fd));
+-    base::AutoLockMaybe auto_lock(GetDrDcLockPtr());
+-    scoped_hardware_buffer_ = nullptr;
+-  }
+-
+- private:
+-  std::unique_ptr<base::android::ScopedHardwareBufferFenceSync>
+-      scoped_hardware_buffer_;
+-};
+-
+-std::unique_ptr<VideoImageRepresentation>
+-VideoImageReaderImageBacking::ProduceVideo(SharedImageManager* manager,
+-                                           MemoryTypeTracker* tracker,
+-                                           VideoDevice device) {
+-  DCHECK(!device);
+-  return std::make_unique<VideoRepresentation>(manager, this, tracker,
+-                                               GetDrDcLock());
+-}
+-
+ VideoImageReaderImageBacking::ContextLostObserverHelper::
+     ContextLostObserverHelper(
+         scoped_refptr<SharedContextState> context_state,
+diff --git a/gpu/command_buffer/service/shared_image/video_image_reader_image_backing.h b/gpu/command_buffer/service/shared_image/video_image_reader_image_backing.h
+index a778ea560..749c80e 100644
+--- a/gpu/command_buffer/service/shared_image/video_image_reader_image_backing.h
++++ b/gpu/command_buffer/service/shared_image/video_image_reader_image_backing.h
+@@ -69,11 +69,6 @@
+       gpu::SharedImageManager* manager,
+       gpu::MemoryTypeTracker* tracker) override;
+ 
+-  std::unique_ptr<VideoImageRepresentation> ProduceVideo(
+-      SharedImageManager* manager,
+-      MemoryTypeTracker* tracker,
+-      VideoDevice device) override;
+-
+  private:
+   template <typename T>
+   std::unique_ptr<T> ProduceGLTextureInternal(SharedImageManager* manager,
+@@ -109,7 +104,6 @@
+   class SkiaVkVideoImageRepresentation;
+   class OverlayVideoImageRepresentation;
+   class LegacyOverlayVideoImageRepresentation;
+-  class VideoRepresentation;
+ 
+   std::unique_ptr<ContextLostObserverHelper> context_lost_helper_;
+   scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii_;
+diff --git a/storage/browser/blob/mojo_blob_reader.cc b/storage/browser/blob/mojo_blob_reader.cc
+index 499717c..01f5994 100644
+--- a/storage/browser/blob/mojo_blob_reader.cc
++++ b/storage/browser/blob/mojo_blob_reader.cc
+@@ -98,8 +98,9 @@
+ 
+   // If data are being written, wait for it to complete.
+   if (writable_handle_watcher_.IsWatching() &&
+-      (pending_write_ || response_body_stream_.is_valid()))
++      (pending_write_ || response_body_stream_.is_valid())) {
+     return;
++  }
+ 
+   delete this;
+ }
+@@ -151,8 +152,9 @@
+         base::BindOnce(
+             [](base::WeakPtr<MojoBlobReader> reader, uint64_t num_bytes,
+                int result) {
+-              if (!reader)
++              if (!reader) {
+                 return;
++              }
+               // `net_error()` is not set on `BlobReader` in the optimized path
+               // to read a single data item; pass on `result` directly.
+               DCHECK_LE(result, 0);
+@@ -215,6 +217,10 @@
+   BlobReader::Status read_status = blob_reader_->Read(
+       buf.get(), static_cast<int>(num_bytes), &bytes_read,
+       base::BindOnce(&MojoBlobReader::DidRead, base::Unretained(this), false));
++  // Release the local IOBuffer reference before synchronously invoking
++  // `DidRead()` so this stack frame does not extend `pending_write_`'s lifetime
++  // past completion.
++  buf.reset();
+   switch (read_status) {
+     case BlobReader::Status::NET_ERROR:
+       DidRead(true, blob_reader_->net_error());
+@@ -235,8 +241,16 @@
+     TRACE_EVENT_END("Blob", /*"BlobReader::ReadMore"*/ GetTracingTrack(this),
+                     "result", "error", "net_error", num_bytes);
+     writable_handle_watcher_.Cancel();
+-    pending_write_->Complete(0);
+-    pending_write_ = nullptr;  // This closes the data pipe.
++    // Cancelling the watcher before letting the handle be closed (from
++    // releasing pending_write_ and blob_reader_), otherwise it'd receive
++    // unnecessary `MOJO_RESULT_CANCELLED` during teardown.
++    peer_closed_handle_watcher_.Cancel();
++    // Do not call pending_write_->Complete(0) on error. In unstaged mode,
++    // doing so would end the write and unmap the pipe's shared-memory buffer
++    // even if an async reader still holds a NetToMojoIOBuffer reference.
++    // Once all buffer references are released, `~NetToMojoPendingBuffer()`
++    // will close the producer handle.
++    pending_write_ = nullptr;
+     NotifyCompletedAndDeleteIfNeeded(num_bytes);
+     return;
+   }
+diff --git a/third_party/blink/renderer/core/animation/animation.cc b/third_party/blink/renderer/core/animation/animation.cc
+index 58ce6ad..c14261dc 100644
+--- a/third_party/blink/renderer/core/animation/animation.cc
++++ b/third_party/blink/renderer/core/animation/animation.cc
+@@ -3577,7 +3577,7 @@
+   }
+ 
+   if (has_cc_animation) {
+-    return true;
++    return HasActiveAnimationsOnCompositor();
+   }
+ 
+   // We would like to avoid the CheckCanComposite check as it can be expensive.
+diff --git a/third_party/blink/renderer/core/animation/animation_trigger.cc b/third_party/blink/renderer/core/animation/animation_trigger.cc
+index d7f72ea70..36fc185 100644
+--- a/third_party/blink/renderer/core/animation/animation_trigger.cc
++++ b/third_party/blink/renderer/core/animation/animation_trigger.cc
+@@ -457,7 +457,7 @@
+ bool AnimationTrigger::IsTriggeredOnCompositor(
+     Animation* animation,
+     const std::pair<Behavior, Behavior>& behaviors) {
+-  if (!compositor_trigger_) {
++  if (!compositor_trigger_ || !animation->HasActiveAnimationsOnCompositor()) {
+     return false;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/animation/css/css_animations.cc b/third_party/blink/renderer/core/animation/css/css_animations.cc
+index e33ee38d..f5502a3 100644
+--- a/third_party/blink/renderer/core/animation/css/css_animations.cc
++++ b/third_party/blink/renderer/core/animation/css/css_animations.cc
+@@ -102,6 +102,7 @@
+ #include "third_party/blink/renderer/core/style/scoped_css_name.h"
+ #include "third_party/blink/renderer/core/style/style_base_data.h"
+ #include "third_party/blink/renderer/core/style/style_timeline_scope.h"
++#include "third_party/blink/renderer/core/style/style_trigger_attachment.h"
+ #include "third_party/blink/renderer/core/style_property_shorthand.h"
+ #include "third_party/blink/renderer/platform/animation/timing_function.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+@@ -2160,7 +2161,8 @@
+             existing_animation->specified_timing != specified_timing ||
+             is_paused != was_paused || logical_property_mapping_change ||
+             timeline != existing_animation->Timeline() || range_changed ||
+-            trigger_attachments != existing_trigger_attachments) {
++            !TriggerAttachmentsEqual(trigger_attachments,
++                                     existing_trigger_attachments)) {
+           DCHECK(!is_animation_style_change);
+ 
+           CSSAnimationProxy animation_proxy(timeline, trigger_attachments,
+diff --git a/third_party/blink/renderer/core/layout/block_child_iterator.cc b/third_party/blink/renderer/core/layout/block_child_iterator.cc
+index 24ffec6..dc79f5ee9 100644
+--- a/third_party/blink/renderer/core/layout/block_child_iterator.cc
++++ b/third_party/blink/renderer/core/layout/block_child_iterator.cc
+@@ -126,16 +126,6 @@
+     current_child_idx = child_idx_;
+   }
+ 
+-  // Layout of a preceding sibling may have triggered removal of a
+-  // later sibling. Container query evaluations may trigger such
+-  // removals. As long as we just walk the node siblings, we're
+-  // fine, but if the later sibling was among the incoming
+-  // child break tokens, we now have a problem (but hopefully an
+-  // impossible scenario)
+-#if DCHECK_IS_ON()
+-  if (const LayoutBox* box = current_child.GetLayoutBox())
+-    DCHECK(box->IsInDetachedNonDomTree() || box->Parent());
+-#endif
+   return Entry(current_child, current_child_break_token, current_child_idx);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/layout/block_child_iterator.h b/third_party/blink/renderer/core/layout/block_child_iterator.h
+index 18cf88a..15cac073 100644
+--- a/third_party/blink/renderer/core/layout/block_child_iterator.h
++++ b/third_party/blink/renderer/core/layout/block_child_iterator.h
+@@ -7,9 +7,11 @@
+ 
+ #include <optional>
+ 
++#include "base/check.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/layout/block_node.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_break_token.h"
++#include "third_party/blink/renderer/core/layout/layout_box.h"
+ 
+ namespace blink {
+ 
+@@ -70,7 +72,18 @@
+   Entry(const BlockNode& block_node,
+         const BreakToken* token,
+         std::optional<wtf_size_t> index = std::nullopt)
+-      : block_node(block_node), token(token), index(index) {}
++      : block_node(block_node), token(token), index(index) {
++    // Layout of a preceding sibling may have triggered removal of a later
++    // sibling (e.g. via container query evaluations), or stale cached fragments
++    // may hold a break token for a removed box. As long as we just walk live
++    // node siblings, we're fine, so keep this a DCHECK on the non-fragmented
++    // hot path and only release-CHECK when resuming from a break token.
++    if (token) {
++      CHECK(block_node.GetLayoutBox()->Parent());
++    } else if (block_node) {
++      DCHECK(block_node.GetLayoutBox()->Parent());
++    }
++  }
+   explicit Entry(const InlineBreakToken* token, bool is_unstarted_ifc = false)
+       : token(token), is_unstarted_ifc(is_unstarted_ifc) {}
+ 
+diff --git a/third_party/blink/renderer/core/layout/inline/initial_letter_utils.cc b/third_party/blink/renderer/core/layout/inline/initial_letter_utils.cc
+index 7eb42770..69a9f0d 100644
+--- a/third_party/blink/renderer/core/layout/inline/initial_letter_utils.cc
++++ b/third_party/blink/renderer/core/layout/inline/initial_letter_utils.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/layout/inline/initial_letter_utils.h"
+ 
++#include "base/check.h"
+ #include "third_party/blink/renderer/core/layout/exclusions/exclusion_area.h"
+ #include "third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h"
+ #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
+@@ -279,6 +280,7 @@
+   auto initial_letter_line_item = std::find_if(
+       line_box->begin(), line_box->end(),
+       [](const auto& line_item) { return line_item.IsInitialLetterBox(); });
++  CHECK(initial_letter_line_item != line_box->end());
+ 
+   const auto& initial_letter_box_fragment =
+       *To<PhysicalBoxFragment>(initial_letter_line_item->GetPhysicalFragment());
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+index 95370e3f..9bdb69c 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <ranges>
+ 
++#include "base/check.h"
+ #include "base/compiler_specific.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+@@ -1883,6 +1884,8 @@
+ 
+   PositionedFloat positioned_float =
+       ::blink::PositionFloat(&unpositioned_float, exclusion_space);
++  // Ensure `NeedsCollectInlines` isn't set, or it may cause security risks.
++  CHECK(!Node().GetLayoutBox()->NeedsCollectInlines());
+ 
+   if (positioned_float.minimum_space_shortage) {
+     container_builder_.PropagateSpaceShortage(
+diff --git a/third_party/blink/renderer/core/layout/inline/inline_node.cc b/third_party/blink/renderer/core/layout/inline/inline_node.cc
+index ff76d90..d22bfc3 100644
+--- a/third_party/blink/renderer/core/layout/inline/inline_node.cc
++++ b/third_party/blink/renderer/core/layout/inline/inline_node.cc
+@@ -8,6 +8,7 @@
+ #include <numeric>
+ #include <ranges>
+ 
++#include "base/check.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/not_fatal_until.h"
+ #include "base/numerics/safe_conversions.h"
+@@ -2252,6 +2253,8 @@
+           ComputeMinAndMaxContentContribution(
+               style, float_node, float_space,
+               MinMaxSizesInput::Constrained(input.constrained_inline_size));
++      // Ensure `NeedsCollectInlines` isn't set, or it may cause security risks.
++      CHECK(!node.GetLayoutBox()->NeedsCollectInlines());
+       LayoutUnit child_inline_margins =
+           ComputeMarginsFor(float_space, float_node.Style(), space).InlineSum();
+ 
+diff --git a/third_party/blink/renderer/core/layout/inline/line_breaker.cc b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+index 43d687b..5d2fb40 100644
+--- a/third_party/blink/renderer/core/layout/inline/line_breaker.cc
++++ b/third_party/blink/renderer/core/layout/inline/line_breaker.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <ranges>
+ 
++#include "base/check.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/core/layout/block_break_token.h"
+ #include "third_party/blink/renderer/core/layout/constraint_space.h"
+@@ -3752,6 +3753,8 @@
+ 
+   LayoutUnit inline_margin_size =
+       ComputeMarginBoxInlineSizeForUnpositionedFloat(unpositioned_float);
++  // Ensure `NeedsCollectInlines` isn't set, or it may cause security risks.
++  CHECK(!node_.GetLayoutBox()->NeedsCollectInlines());
+ 
+   LayoutUnit used_size = position_ + inline_margin_size +
+                          ComputeFloatAncestorInlineEndSize(
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
+index 8ef181f4..49628bde 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.cc
+@@ -78,6 +78,7 @@
+ #include "third_party/blink/renderer/core/dom/node.h"
+ #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
++#include "third_party/blink/renderer/core/dom/tree_scope.h"
+ #include "third_party/blink/renderer/core/editing/frame_selection.h"
+ #include "third_party/blink/renderer/core/editing/markers/document_marker_controller.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+@@ -3527,7 +3528,7 @@
+       snap.target_element_ids);
+ }
+ 
+-Node* PaintLayerScrollableArea::GetSnapTargetAlongAxis(
++Element* PaintLayerScrollableArea::GetSnapTargetAlongAxis(
+     cc::TargetSnapAreaElementIds ids,
+     cc::SnapAxis axis) const {
+   using cc::SnapAxis::kBlock;
+@@ -3538,15 +3539,23 @@
+     return nullptr;
+   }
+   bool horiz = GetLayoutBox()->Style().GetWritingDirection().IsHorizontal();
+-  if (ids.y && (axis == kY || (axis == kBlock && horiz) ||
+-                (axis == kInline && !horiz))) {
+-    return DOMNodeIds::NodeForId(DOMNodeIdFromCompositorElementId(ids.y));
++  cc::ElementId element_id;
++  if (axis == kY || (axis == kBlock && horiz) || (axis == kInline && !horiz)) {
++    element_id = ids.y;
++  } else if (axis == kX || (axis == kInline && horiz) ||
++             (axis == kBlock && !horiz)) {
++    element_id = ids.x;
+   }
+-  if (ids.x && (axis == kX || (axis == kInline && horiz) ||
+-                (axis == kBlock && !horiz))) {
+-    return DOMNodeIds::NodeForId(DOMNodeIdFromCompositorElementId(ids.x));
++  if (!element_id) {
++    return nullptr;
+   }
+-  return nullptr;
++  auto* element = DynamicTo<Element>(
++      DOMNodeIds::NodeForId(DOMNodeIdFromCompositorElementId(element_id)));
++  if (!element || !element->isConnected() ||
++      &element->GetDocument() != GetDocument()) {
++    return nullptr;
++  }
++  return element;
+ }
+ 
+ Node* PaintLayerScrollableArea::GetSnapEventTargetAlongAxis(
+@@ -3561,14 +3570,14 @@
+   if (!ids) {
+     return nullptr;
+   }
+-  Node* node = GetSnapTargetAlongAxis(ids.value(), axis);
+-  if (!node || !node->isConnected()) {
++  Element* element = GetSnapTargetAlongAxis(ids.value(), axis);
++  if (!element) {
+     return nullptr;
+   }
+-  if (PseudoElement* pseudo_element = DynamicTo<PseudoElement>(node)) {
+-    return &pseudo_element->UltimateOriginatingElement();
++  if (PseudoElement* pseudo_element = DynamicTo<PseudoElement>(element)) {
++    element = &pseudo_element->UltimateOriginatingElement();
+   }
+-  return node;
++  return &EventTargetNode()->GetTreeScope().Retarget(*element);
+ }
+ 
+ Element* PaintLayerScrollableArea::GetSnappedQueryTargetAlongAxis(
+@@ -3577,7 +3586,7 @@
+     std::optional<cc::TargetSnapAreaElementIds> ids =
+         RareData()->snapped_query_target_ids_;
+     if (ids) {
+-      return DynamicTo<Element>(GetSnapTargetAlongAxis(ids.value(), axis));
++      return GetSnapTargetAlongAxis(ids.value(), axis);
+     }
+   }
+   return nullptr;
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
+index 74edfad..6ab5cb1f 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
++++ b/third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h
+@@ -155,6 +155,7 @@
+     : public GarbageCollected<PaintLayerScrollableArea>,
+       public ScrollableArea {
+   friend class Internals;
++  friend class PaintLayerScrollableAreaTest;
+ 
+  private:
+   class ScrollbarManager {
+@@ -798,10 +799,10 @@
+   bool UsedColorSchemeScrollbarsChanged(const ComputedStyle* old_style) const;
+   bool IsGlobalRootNonOverlayScroller() const override;
+ 
+-  // Helper function to map element ids to Node* pointers. Used by both event
++  // Helper function to map element ids to Element* pointers. Used by both event
+   // dispatching and container queries.
+-  Node* GetSnapTargetAlongAxis(cc::TargetSnapAreaElementIds,
+-                               cc::SnapAxis) const;
++  Element* GetSnapTargetAlongAxis(cc::TargetSnapAreaElementIds,
++                                  cc::SnapAxis) const;
+ 
+   // Get the current target for a snap event of |type| (either
+   // "scrollsnapchange" or scrollsnapchanging) along axis |axis|.
+diff --git a/third_party/blink/renderer/core/style/style_trigger_attachment.cc b/third_party/blink/renderer/core/style/style_trigger_attachment.cc
+index 6f71981..923f661 100644
+--- a/third_party/blink/renderer/core/style/style_trigger_attachment.cc
++++ b/third_party/blink/renderer/core/style/style_trigger_attachment.cc
+@@ -4,12 +4,35 @@
+ 
+ #include "third_party/blink/renderer/core/style/style_trigger_attachment.h"
+ 
++#include <algorithm>
++
++#include "base/memory/values_equivalent.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_animation_trigger_behavior.h"
+ #include "third_party/blink/renderer/core/animation/animation_trigger.h"
+ #include "third_party/blink/renderer/core/animation/css/css_animation.h"
+ 
+ namespace blink {
+ 
++bool operator==(const StyleTriggerAttachment& lhs,
++                const StyleTriggerAttachment& rhs) {
++  return base::ValuesEquivalent(lhs.trigger_name_, rhs.trigger_name_) &&
++         lhs.enter_behavior_ == rhs.enter_behavior_ &&
++         lhs.exit_behavior_ == rhs.exit_behavior_;
++}
++
++bool TriggerAttachmentsEqual(const StyleTriggerAttachmentVector* lhs,
++                             const StyleTriggerAttachmentVector* rhs) {
++  return base::ValuesEquivalent(
++      lhs, rhs,
++      [](const StyleTriggerAttachmentVector& lhs_vec,
++         const StyleTriggerAttachmentVector& rhs_vec) {
++        return std::ranges::equal(
++            lhs_vec, rhs_vec, [](const auto& lhs_item, const auto& rhs_item) {
++              return base::ValuesEquivalent(lhs_item, rhs_item);
++            });
++      });
++}
++
+ void StyleTriggerAttachment::Attach(AnimationTrigger& trigger,
+                                     const TriggerScopedName& scope,
+                                     CSSAnimation& animation) const {
+diff --git a/third_party/blink/renderer/core/style/style_trigger_attachment.h b/third_party/blink/renderer/core/style/style_trigger_attachment.h
+index 70f4ed5..d65fe90 100644
+--- a/third_party/blink/renderer/core/style/style_trigger_attachment.h
++++ b/third_party/blink/renderer/core/style/style_trigger_attachment.h
+@@ -37,6 +37,11 @@
+               const TriggerScopedName& scope,
+               CSSAnimation& animation) const;
+ 
++  // Returns true if two attachments target the same trigger name and have the
++  // same enter and exit behaviors.
++  friend bool operator==(const StyleTriggerAttachment& lhs,
++                         const StyleTriggerAttachment& rhs);
++
+   void Trace(Visitor* visitor) const {
+     visitor->Trace(trigger_name_);
+   }
+@@ -52,6 +57,11 @@
+ typedef GCedHeapVector<Member<const StyleTriggerAttachment>>
+     StyleTriggerAttachmentVector;
+ 
++// Compares two trigger attachment lists by value. Either `lhs` or `rhs` may be
++// nullptr; two null pointers compare equal.
++bool TriggerAttachmentsEqual(const StyleTriggerAttachmentVector* lhs,
++                             const StyleTriggerAttachmentVector* rhs);
++
+ }  // namespace blink
+ 
+ #endif  // THIRD_PARTY_BLINK_RENDERER_CORE_STYLE_STYLE_TRIGGER_ATTACHMENT_H_
+diff --git a/third_party/blink/renderer/core/xml/parser/DEPS b/third_party/blink/renderer/core/xml/parser/DEPS
+index f32ebf2..9be4cb5 100644
+--- a/third_party/blink/renderer/core/xml/parser/DEPS
++++ b/third_party/blink/renderer/core/xml/parser/DEPS
+@@ -1,4 +1,4 @@
+ include_rules = [
+   "+base/containers/span_rust.h",
+   "+base/strings/string_view_rust.h",
+-]
+\ No newline at end of file
++]
+diff --git a/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc b/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc
+index badd9e29..9591c14 100644
+--- a/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc
++++ b/third_party/blink/renderer/core/xml/xsl_style_sheet_libxslt.cc
+@@ -119,6 +119,9 @@
+ }
+ 
+ void XSLStyleSheet::ClearDocuments() {
++  if (!stylesheet_doc_taken_) {
++    xmlFreeDoc(stylesheet_doc_);
++  }
+   stylesheet_doc_ = nullptr;
+   for (unsigned i = 0; i < children_.size(); ++i)
+     children_.at(i)->ClearDocuments();
+diff --git a/third_party/leveldatabase/env_chromium.cc b/third_party/leveldatabase/env_chromium.cc
+index a3eea3b..083b11b8 100644
+--- a/third_party/leveldatabase/env_chromium.cc
++++ b/third_party/leveldatabase/env_chromium.cc
+@@ -15,6 +15,7 @@
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/feature_list.h"
+ #include "base/files/file_error_or.h"
+ #include "base/files/file_util.h"
+ #include "base/format_macros.h"
+@@ -59,6 +60,9 @@
+ namespace leveldb_env {
+ namespace {
+ 
++// `reuse_logs` leads to higher corruption rates. See crbug.com/1456246
++BASE_FEATURE(kLevelDbDisableReuseLogs, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ template <typename ValueType>
+ using FileErrorOr = base::FileErrorOr<ValueType>;
+ 
+@@ -494,6 +498,9 @@
+   // is that databases opens take longer as the open is blocked on compaction.
+   reuse_logs = !base::SysInfo::IsLowEndDeviceOrPartialLowEndModeEnabled();
+ #endif
++  if (base::FeatureList::IsEnabled(kLevelDbDisableReuseLogs)) {
++    reuse_logs = false;
++  }
+   // By default use a single shared block cache to conserve memory. The owner of
+   // this object can create their own, or set to NULL to have leveldb create a
+   // new db-specific block cache.
+diff --git a/third_party/libxslt/chromium/0014-Avoid-mutating-template-content-across-includes.patch b/third_party/libxslt/chromium/0014-Avoid-mutating-template-content-across-includes.patch
+new file mode 100644
+index 0000000..e4a1a88a
+--- /dev/null
++++ b/third_party/libxslt/chromium/0014-Avoid-mutating-template-content-across-includes.patch
+@@ -0,0 +1,129 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Emmanuele Bassi <ebassi@igalia.com>
++Date: Sat, 17 Oct 2026 00:00:00 +0000
++Subject: [PATCH] Avoid mutating template content across includes
++
++Skip re-processing template content when `style->nopreproc` is set on an
++already-preprocessed included stylesheet, resolve `style->defaultAlias`
++on the output element in `xsltShallowCopyElem` instead of overwriting
++`cur->ns` on the stylesheet node during compilation, and ignore `NaN`
++values when parsing template priorities.
++
++Bug: 573566109
++---
++ libxslt/pattern.c   |  2 +-
++ libxslt/transform.c | 20 +++++++++++++++++---
++ libxslt/xslt.c      | 12 +++++-------
++ 3 files changed, 23 insertions(+), 11 deletions(-)
++
++diff --git a/libxslt/pattern.c b/libxslt/pattern.c
++index 581f17919fe3a..c5c3db68e3f73 100644
++--- a/libxslt/pattern.c
+++++ b/libxslt/pattern.c
++@@ -2093,7 +2093,7 @@ xsltAddTemplate(xsltStylesheetPtr style, xsltTemplatePtr cur,
++ 	    pat->mode = xmlDictLookup(style->dict, mode, -1);
++ 	if (modeURI != NULL)
++ 	    pat->modeURI = xmlDictLookup(style->dict, modeURI, -1);
++-	if (priority != XSLT_PAT_NO_PRIORITY)
+++	if ((priority != XSLT_PAT_NO_PRIORITY) && !xmlXPathIsNaN(priority))
++ 	    pat->priority = priority;
++ 
++ 	/*
++diff --git a/libxslt/transform.c b/libxslt/transform.c
++index 7e00995d87145..76bf76656dc2e 100644
++--- a/libxslt/transform.c
+++++ b/libxslt/transform.c
++@@ -1351,6 +1351,8 @@ xsltShallowCopyElem(xsltTransformContextPtr ctxt, xmlNodePtr node,
++         }
++ 
++ 	if (node->type == XML_ELEMENT_NODE) {
+++	    xmlNsPtr ns = node->ns;
+++
++ 	    /*
++ 	     * Add namespaces as they are needed
++ 	     */
++@@ -1365,6 +1367,18 @@ xsltShallowCopyElem(xsltTransformContextPtr ctxt, xmlNodePtr node,
++ 		    xsltCopyNamespaceListInternal(copy, node->nsDef);
++ 	    }
++ 
+++	    if ((ns == NULL) && isLRE && (ctxt != NULL)) {
+++		xsltStylesheetPtr style = ctxt->style;
+++		while (style != NULL) {
+++		    if (style->defaultAlias != NULL) {
+++			ns = xmlSearchNsByHref(node->doc, node,
+++			    style->defaultAlias);
+++			break;
+++		    }
+++		    style = xsltNextImport(style);
+++		}
+++	    }
+++
++ 	    /*
++ 	    * URGENT TODO: The problem with this is that it does not
++ 	    *  copy over all namespace nodes in scope.
++@@ -1372,17 +1386,17 @@ xsltShallowCopyElem(xsltTransformContextPtr ctxt, xmlNodePtr node,
++ 	    *  use the xmlGetNsList(), for every single node; this is
++ 	    *  also done in xsltCopyTree(), but only for the top node.
++ 	    */
++-	    if (node->ns != NULL) {
+++	    if (ns != NULL) {
++ 		if (isLRE) {
++ 		    /*
++ 		    * REVISIT TODO: Since the non-refactored code still does
++ 		    *  ns-aliasing, we need to call xsltGetNamespace() here.
++ 		    *  Remove this when ready.
++ 		    */
++-		    copy->ns = xsltGetNamespace(ctxt, node, node->ns, copy);
+++		    copy->ns = xsltGetNamespace(ctxt, node, ns, copy);
++ 		} else {
++ 		    copy->ns = xsltGetSpecialNamespace(ctxt,
++-			node, node->ns->href, node->ns->prefix, copy);
+++			node, ns->href, ns->prefix, copy);
++ 
++ 		}
++ 	    } else if ((insert->type == XML_ELEMENT_NODE) &&
++diff --git a/libxslt/xslt.c b/libxslt/xslt.c
++index 594696199b658..ceca5b0f06555 100644
++--- a/libxslt/xslt.c
+++++ b/libxslt/xslt.c
++@@ -4904,7 +4904,7 @@ void
++ xsltParseTemplateContent(xsltStylesheetPtr style, xmlNodePtr templ) {
++     xmlNodePtr cur, delete;
++ 
++-    if ((style == NULL) || (templ == NULL) ||
+++    if ((style == NULL) || (style->nopreproc) || (templ == NULL) ||
++         (templ->type == XML_NAMESPACE_DECL)) return;
++ 
++     /*
++@@ -5034,10 +5034,6 @@ xsltParseTemplateContent(xsltStylesheetPtr style, xmlNodePtr templ) {
++ 	     * This is an element which will be output as part of the
++ 	     * template exectution, precompile AVT if found.
++ 	     */
++-	    if ((cur->ns == NULL) && (style->defaultAlias != NULL)) {
++-		cur->ns = xmlSearchNsByHref(cur->doc, cur,
++-			style->defaultAlias);
++-	    }
++ 	    if (cur->properties != NULL) {
++ 	        xmlAttrPtr attr = cur->properties;
++ 
++@@ -5300,7 +5296,8 @@ xsltParseXSLTTemplate(xsltCompilerCtxtPtr cctxt, xmlNodePtr templNode) {
++     prop = xmlGetNsProp(templNode, (const xmlChar *)"priority", NULL);
++     if (prop != NULL) {
++ 	priority = xmlXPathStringEvalNumber(prop);
++-	templ->priority = (float) priority;
+++	if (!xmlXPathIsNaN(priority))
+++	    templ->priority = (float) priority;
++ 	xmlFree(prop);
++ 	prop = NULL;
++     }
++@@ -5462,7 +5459,8 @@ xsltParseStylesheetTemplate(xsltStylesheetPtr style, xmlNodePtr template) {
++     prop = xmlGetNsProp(template, (const xmlChar *)"priority", NULL);
++     if (prop != NULL) {
++ 	priority = xmlXPathStringEvalNumber(prop);
++-	ret->priority = (float) priority;
+++	if (!xmlXPathIsNaN(priority))
+++	    ret->priority = (float) priority;
++ 	xmlFree(prop);
++     }
++ 
++-- 
+diff --git a/third_party/libxslt/chromium/roll.py b/third_party/libxslt/chromium/roll.py
+index f93331c..e1779e9 100755
+--- a/third_party/libxslt/chromium/roll.py
++++ b/third_party/libxslt/chromium/roll.py
+@@ -81,6 +81,7 @@
+     '0010-Check-element-node-type-in-xsltLoadStylesheetPI.patch',
+     '0011-Check-allocation-failure-in-xsltAddTextString.patch',
+     '0012-Traverse-xslt-data-structures-better-when-normalizin.patch',
++    '0014-Avoid-mutating-template-content-across-includes.patch',
+ ]
+ 
+ 
+diff --git a/third_party/libxslt/src/libxslt/pattern.c b/third_party/libxslt/src/libxslt/pattern.c
+index ad63162e..4e8ac8cf 100644
+--- a/third_party/libxslt/src/libxslt/pattern.c
++++ b/third_party/libxslt/src/libxslt/pattern.c
+@@ -2114,7 +2114,7 @@
+ 	    pat->mode = xmlDictLookup(style->dict, mode, -1);
+ 	if (modeURI != NULL)
+ 	    pat->modeURI = xmlDictLookup(style->dict, modeURI, -1);
+-	if (priority != XSLT_PAT_NO_PRIORITY)
++	if ((priority != XSLT_PAT_NO_PRIORITY) && !xmlXPathIsNaN(priority))
+ 	    pat->priority = priority;
+ 
+ 	/*
+diff --git a/third_party/libxslt/src/libxslt/transform.c b/third_party/libxslt/src/libxslt/transform.c
+index fedbe1f7..bcbc22f 100644
+--- a/third_party/libxslt/src/libxslt/transform.c
++++ b/third_party/libxslt/src/libxslt/transform.c
+@@ -1356,6 +1356,8 @@
+         }
+ 
+ 	if (node->type == XML_ELEMENT_NODE) {
++	    xmlNsPtr ns = node->ns;
++
+ 	    /*
+ 	     * Add namespaces as they are needed
+ 	     */
+@@ -1370,6 +1372,18 @@
+ 		    xsltCopyNamespaceListInternal(copy, node->nsDef);
+ 	    }
+ 
++	    if ((ns == NULL) && isLRE && (ctxt != NULL)) {
++		xsltStylesheetPtr style = ctxt->style;
++		while (style != NULL) {
++		    if (style->defaultAlias != NULL) {
++			ns = xmlSearchNsByHref(node->doc, node,
++			    style->defaultAlias);
++			break;
++		    }
++		    style = xsltNextImport(style);
++		}
++	    }
++
+ 	    /*
+ 	    * URGENT TODO: The problem with this is that it does not
+ 	    *  copy over all namespace nodes in scope.
+@@ -1377,17 +1391,17 @@
+ 	    *  use the xmlGetNsList(), for every single node; this is
+ 	    *  also done in xsltCopyTree(), but only for the top node.
+ 	    */
+-	    if (node->ns != NULL) {
++	    if (ns != NULL) {
+ 		if (isLRE) {
+ 		    /*
+ 		    * REVISIT TODO: Since the non-refactored code still does
+ 		    *  ns-aliasing, we need to call xsltGetNamespace() here.
+ 		    *  Remove this when ready.
+ 		    */
+-		    copy->ns = xsltGetNamespace(ctxt, node, node->ns, copy);
++		    copy->ns = xsltGetNamespace(ctxt, node, ns, copy);
+ 		} else {
+ 		    copy->ns = xsltGetSpecialNamespace(ctxt,
+-			node, node->ns->href, node->ns->prefix, copy);
++			node, ns->href, ns->prefix, copy);
+ 
+ 		}
+ 	    } else if ((insert->type == XML_ELEMENT_NODE) &&
+diff --git a/third_party/libxslt/src/libxslt/xslt.c b/third_party/libxslt/src/libxslt/xslt.c
+index e8e3f594..964e5be 100644
+--- a/third_party/libxslt/src/libxslt/xslt.c
++++ b/third_party/libxslt/src/libxslt/xslt.c
+@@ -4904,7 +4904,7 @@
+ xsltParseTemplateContent(xsltStylesheetPtr style, xmlNodePtr templ) {
+     xmlNodePtr cur, delete;
+ 
+-    if ((style == NULL) || (templ == NULL) ||
++    if ((style == NULL) || (style->nopreproc) || (templ == NULL) ||
+         (templ->type == XML_NAMESPACE_DECL)) return;
+ 
+     /*
+@@ -5034,10 +5034,6 @@
+ 	     * This is an element which will be output as part of the
+ 	     * template exectution, precompile AVT if found.
+ 	     */
+-	    if ((cur->ns == NULL) && (style->defaultAlias != NULL)) {
+-		cur->ns = xmlSearchNsByHref(cur->doc, cur,
+-			style->defaultAlias);
+-	    }
+ 	    if (cur->properties != NULL) {
+ 	        xmlAttrPtr attr = cur->properties;
+ 
+@@ -5300,7 +5296,8 @@
+     prop = xmlGetNsProp(templNode, (const xmlChar *)"priority", NULL);
+     if (prop != NULL) {
+ 	priority = xmlXPathStringEvalNumber(prop);
+-	templ->priority = (float) priority;
++	if (!xmlXPathIsNaN(priority))
++	    templ->priority = (float) priority;
+ 	xmlFree(prop);
+ 	prop = NULL;
+     }
+@@ -5462,7 +5459,8 @@
+     prop = xmlGetNsProp(template, (const xmlChar *)"priority", NULL);
+     if (prop != NULL) {
+ 	priority = xmlXPathStringEvalNumber(prop);
+-	ret->priority = (float) priority;
++	if (!xmlXPathIsNaN(priority))
++	    ret->priority = (float) priority;
+ 	xmlFree(prop);
+     }
+ 
+diff --git a/third_party/ffmpeg/BUILD.gn b/third_party/ffmpeg/BUILD.gn
+index a00ce51..d4a3c8f 100644
+--- a/third_party/ffmpeg/BUILD.gn
++++ b/third_party/ffmpeg/BUILD.gn
+@@ -200,6 +200,15 @@
+   }
+ }
+ 
++# Always set the small code model to avoid global flags setting a different
++# model that isn't compatible with the ffmpeg's handwritten assembly code.
++# Use a config to set this so that it isn't overwritten by a global model flag.
++config("ffmpeg_small_cmodel") {
++  if (current_cpu == "x64" && (!is_win || is_clang)) {
++    cflags = [ "-mcmodel=small" ]
++  }
++}
++
+ buildflag_header("ffmpeg_features") {
+   header = "ffmpeg_features.h"
+   flags = [ "USE_SYSTEM_FFMPEG=false" ]
+@@ -283,6 +292,7 @@
+     # correctly.
+     "//build/config/compiler:no_incompatible_pointer_warnings",
+     ":ffmpeg_warnings",
++    ":ffmpeg_small_cmodel",
+   ]
+ 
+   # Since we are not often debugging FFmpeg, and performance is
+diff --git a/third_party/ffmpeg/CREDITS.chromium b/third_party/ffmpeg/CREDITS.chromium
+index b1a82b4..2025239 100644
+--- a/third_party/ffmpeg/CREDITS.chromium
++++ b/third_party/ffmpeg/CREDITS.chromium
+@@ -365,32 +365,6 @@
+ 
+ ********************************************************************************
+ 
+-libavformat/oggparsetheora.c
+-
+-Copyright (C) 2005  Matthieu CASTET, Alex Beregszaszi
+-
+-Permission is hereby granted, free of charge, to any person
+-obtaining a copy of this software and associated documentation
+-files (the "Software"), to deal in the Software without
+-restriction, including without limitation the rights to use, copy,
+-modify, merge, publish, distribute, sublicense, and/or sell copies
+-of the Software, and to permit persons to whom the Software is
+-furnished to do so, subject to the following conditions:
+-
+-The above copyright notice and this permission notice shall be
+-included in all copies or substantial portions of the Software.
+-
+-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+-WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+-DEALINGS IN THE SOFTWARE.
+-
+-********************************************************************************
+-
+ libavutil/x86/x86inc.asm
+ 
+ x86inc.asm: x86 abstraction layer
+diff --git a/third_party/ffmpeg/ffmpeg_generated.gni b/third_party/ffmpeg/ffmpeg_generated.gni
+index ba2c2b2..108f25e 100644
+--- a/third_party/ffmpeg/ffmpeg_generated.gni
++++ b/third_party/ffmpeg/ffmpeg_generated.gni
+@@ -209,7 +209,6 @@
+     "libavformat/oggparseogm.c",
+     "libavformat/oggparseopus.c",
+     "libavformat/oggparseskeleton.c",
+-    "libavformat/oggparsetheora.c",
+     "libavformat/oggparsevorbis.c",
+     "libavformat/oggparsevp8.c",
+     "libavformat/os_support.c",
+diff --git a/third_party/ffmpeg/libavcodec/codec_desc.c b/third_party/ffmpeg/libavcodec/codec_desc.c
+index 37dafd4..be3a01d 100644
+--- a/third_party/ffmpeg/libavcodec/codec_desc.c
++++ b/third_party/ffmpeg/libavcodec/codec_desc.c
+@@ -2001,6 +2001,13 @@
+         .profiles  = NULL_IF_CONFIG_SMALL(ff_astc_profiles),
+         .mime_types= MT("image/astc"),
+     },
++    {
++        .id        = AV_CODEC_ID_AV2,
++        .type      = AVMEDIA_TYPE_VIDEO,
++        .name      = "av2",
++        .long_name = NULL_IF_CONFIG_SMALL("Alliance for Open Media AV2"),
++        .props     = AV_CODEC_PROP_LOSSY | AV_CODEC_PROP_LOSSLESS,
++    },
+ 
+     /* various PCM "codecs" */
+     {
+diff --git a/third_party/ffmpeg/libavcodec/codec_id.h b/third_party/ffmpeg/libavcodec/codec_id.h
+index 5fe44bb..59f82c5 100644
+--- a/third_party/ffmpeg/libavcodec/codec_id.h
++++ b/third_party/ffmpeg/libavcodec/codec_id.h
+@@ -325,6 +325,7 @@
+     AV_CODEC_ID_JPEGXS,
+     AV_CODEC_ID_WEBP_ANIM,
+     AV_CODEC_ID_ASTC,
++    AV_CODEC_ID_AV2,
+ 
+     /* various PCM "codecs" */
+     AV_CODEC_ID_FIRST_AUDIO = 0x10000,     ///< A dummy id pointing at the start of audio codecs
+diff --git a/third_party/ffmpeg/libavcodec/h264_direct.c b/third_party/ffmpeg/libavcodec/h264_direct.c
+index 1bc4f91..44942f1 100644
+--- a/third_party/ffmpeg/libavcodec/h264_direct.c
++++ b/third_party/ffmpeg/libavcodec/h264_direct.c
+@@ -212,6 +212,7 @@
+     int b4_stride = h->b_stride;
+     int mb_xy = sl->mb_xy, mb_y = sl->mb_y;
+     int mb_type_col[2];
++    int col_field = 0;
+     const int16_t (*l1mv0)[2], (*l1mv1)[2];
+     const int8_t *l1ref0, *l1ref1;
+     const int is_b8x8 = IS_8X8(*mb_type);
+@@ -303,6 +304,9 @@
+             mb_y  += sl->col_fieldoff;
+             mb_xy += h->mb_stride * sl->col_fieldoff; // non-zero for FL -> FL & differ parity
+         }
++        // Undecoded macroblocks of a broken field picture lack the flag, the
++        // colocated type has to agree with the branch taken here.
++        col_field = MB_TYPE_INTERLACED;
+         goto single_col;
+     } else {                                             // AFL/AFR/FR/FL -> AFR/FR
+         if (IS_INTERLACED(*mb_type)) {                   // AFL       /FL -> AFR/FR
+@@ -329,7 +333,7 @@
+         } else {                                         //     AFR/FR    -> AFR/FR
+ single_col:
+             mb_type_col[0] =
+-            mb_type_col[1] = sl->ref_list[1][0].parent->mb_type[mb_xy];
++            mb_type_col[1] = sl->ref_list[1][0].parent->mb_type[mb_xy] | col_field;
+ 
+             sub_mb_type |= MB_TYPE_16x16 | MB_TYPE_DIRECT2; /* B_SUB_8x8 */
+             if (!is_b8x8 && (mb_type_col[0] & MB_TYPE_16x16_OR_INTRA)) {
+@@ -500,6 +504,7 @@
+     int b4_stride = h->b_stride;
+     int mb_xy = sl->mb_xy, mb_y = sl->mb_y;
+     int mb_type_col[2];
++    int col_field = 0;
+     const int16_t (*l1mv0)[2], (*l1mv1)[2];
+     const int8_t *l1ref0, *l1ref1;
+     const int is_b8x8 = IS_8X8(*mb_type);
+@@ -522,6 +527,9 @@
+             mb_y  += sl->col_fieldoff;
+             mb_xy += h->mb_stride * sl->col_fieldoff; // non-zero for FL -> FL & differ parity
+         }
++        // Undecoded macroblocks of a broken field picture lack the flag, the
++        // colocated type has to agree with the branch taken here.
++        col_field = MB_TYPE_INTERLACED;
+         goto single_col;
+     } else {                                        // AFL/AFR/FR/FL -> AFR/FR
+         if (IS_INTERLACED(*mb_type)) {              // AFL       /FL -> AFR/FR
+@@ -551,7 +559,7 @@
+         } else {                                    //     AFR/FR    -> AFR/FR
+ single_col:
+             mb_type_col[0]     =
+-                mb_type_col[1] = sl->ref_list[1][0].parent->mb_type[mb_xy];
++                mb_type_col[1] = sl->ref_list[1][0].parent->mb_type[mb_xy] | col_field;
+ 
+             sub_mb_type = MB_TYPE_16x16 | MB_TYPE_P0L0 | MB_TYPE_P0L1 |
+                           MB_TYPE_DIRECT2;                  /* B_SUB_8x8 */
+diff --git a/third_party/ffmpeg/libavformat/demux.c b/third_party/ffmpeg/libavformat/demux.c
+index 9ddb143..c113cc3 100644
+--- a/third_party/ffmpeg/libavformat/demux.c
++++ b/third_party/ffmpeg/libavformat/demux.c
+@@ -112,6 +112,7 @@
+         { "ac3",        AV_CODEC_ID_AC3,          AVMEDIA_TYPE_AUDIO    },
+         { "aptx",       AV_CODEC_ID_APTX,         AVMEDIA_TYPE_AUDIO    },
+         { "av1",        AV_CODEC_ID_AV1,          AVMEDIA_TYPE_VIDEO    },
++        { "av2",        AV_CODEC_ID_AV2,          AVMEDIA_TYPE_VIDEO    },
+         { "dts",        AV_CODEC_ID_DTS,          AVMEDIA_TYPE_AUDIO    },
+         { "dvbsub",     AV_CODEC_ID_DVB_SUBTITLE, AVMEDIA_TYPE_SUBTITLE },
+         { "dvbtxt",     AV_CODEC_ID_DVB_TELETEXT, AVMEDIA_TYPE_SUBTITLE },
+diff --git a/third_party/ffmpeg/libavformat/isom.h b/third_party/ffmpeg/libavformat/isom.h
+index 5474d70..3c93226 100644
+--- a/third_party/ffmpeg/libavformat/isom.h
++++ b/third_party/ffmpeg/libavformat/isom.h
+@@ -330,6 +330,7 @@
+     int found_moov;       ///< 'moov' atom has been found
+     int found_iloc;       ///< 'iloc' atom has been found
+     int found_iinf;       ///< 'iinf' atom has been found
++    int found_iprp;       ///< 'iprp' atom has been found
+     int found_mdat;       ///< 'mdat' atom has been found
+     int found_hdlr_mdta;  ///< 'hdlr' atom with type 'mdta' has been found
+     int trak_index;       ///< Index of the current 'trak'
+@@ -383,6 +384,7 @@
+     uint32_t max_stts_delta;
+     int primary_item_id;
+     int cur_item_id;
++    int in_iprp;          ///< currently parsing HEIF item properties
+     HEIFItem **heif_item;
+     int nb_heif_item;
+     HEIFGrid *heif_grid;
+diff --git a/third_party/ffmpeg/libavformat/isom_tags.c b/third_party/ffmpeg/libavformat/isom_tags.c
+index 06166c0..a79ab33 100644
+--- a/third_party/ffmpeg/libavformat/isom_tags.c
++++ b/third_party/ffmpeg/libavformat/isom_tags.c
+@@ -156,6 +156,13 @@
+     { AV_CODEC_ID_VP9,  MKTAG('v', 'p', '0', '9') }, /* VP9 */
+     { AV_CODEC_ID_AV1,  MKTAG('a', 'v', '0', '1') }, /* AV1 */
+     { AV_CODEC_ID_AV1,  MKTAG('d', 'a', 'v', '1') }, /* AV1-related Dolby Vision */
++    { AV_CODEC_ID_AV2,  MKTAG('a', 'v', '2', 'E') }, /* AV2 out-of-band */
++    { AV_CODEC_ID_AV2,  MKTAG('a', 'v', '2', 'e') }, /* AV2 in-band */
++    { AV_CODEC_ID_AV2,  MKTAG('a', 'v', '0', '2') }, /* AV2 legacy */
++    { AV_CODEC_ID_AV2,  MKTAG('A', 'V', '0', '2') },
++    { AV_CODEC_ID_AV2,  MKTAG('a', 'v', '2', '0') },
++    { AV_CODEC_ID_AV2,  MKTAG('A', 'V', '2', '0') },
++    { AV_CODEC_ID_AV2,  MKTAG('a', 'v', 'o', '2') },
+ 
+     { AV_CODEC_ID_MPEG1VIDEO, MKTAG('m', '1', 'v', ' ') },
+     { AV_CODEC_ID_MPEG1VIDEO, MKTAG('m', '1', 'v', '1') }, /* Apple MPEG-1 Camcorder */
+diff --git a/third_party/ffmpeg/libavformat/matroska.c b/third_party/ffmpeg/libavformat/matroska.c
+index 60584e2..fc17467 100644
+--- a/third_party/ffmpeg/libavformat/matroska.c
++++ b/third_party/ffmpeg/libavformat/matroska.c
+@@ -78,6 +78,8 @@
+     {"S_ARIBSUB"        , AV_CODEC_ID_ARIB_CAPTION},
+ 
+     {"V_AV1"            , AV_CODEC_ID_AV1},
++    {"V_AV2"            , AV_CODEC_ID_AV2},
++    {"V_AV02"           , AV_CODEC_ID_AV2},
+     {"V_AVS2"           , AV_CODEC_ID_AVS2},
+     {"V_AVS3"           , AV_CODEC_ID_AVS3},
+     {"V_DIRAC"          , AV_CODEC_ID_DIRAC},
+@@ -111,6 +113,8 @@
+     {"V_VP8"            , AV_CODEC_ID_VP8},
+     {"V_VP9"            , AV_CODEC_ID_VP9},
+     {"V_AV1"            , AV_CODEC_ID_AV1},
++    {"V_AV2"            , AV_CODEC_ID_AV2},
++    {"V_AV02"           , AV_CODEC_ID_AV2},
+ 
+     {"A_VORBIS"         , AV_CODEC_ID_VORBIS},
+     {"A_OPUS"           , AV_CODEC_ID_OPUS},
+diff --git a/third_party/ffmpeg/libavformat/mov.c b/third_party/ffmpeg/libavformat/mov.c
+index c0b99ca..4b5c1e9 100644
+--- a/third_party/ffmpeg/libavformat/mov.c
++++ b/third_party/ffmpeg/libavformat/mov.c
+@@ -210,8 +210,26 @@
+ }
+ 
+ /**
++ * Get the stream of the trak currently being parsed.
++ * Returns NULL when not inside a trak or while parsing HEIF item properties.
++ */
++static AVStream *get_curr_trak_st(MOVContext *c)
++{
++    if (c->fc->nb_streams < 1)
++        return NULL;
++
++    if (c->trak_index < 0 || c->in_iprp) {
++        av_log(c->fc, AV_LOG_WARNING, "Sample description atom outside TRAK\n");
++        return NULL;
++    }
++
++    return c->fc->streams[c->fc->nb_streams-1];
++}
++
++/**
+  * Get the current stream in the parsing process. This can either be the
+- * latest stream added to the context, or the stream referenced by an item.
++ * stream of the trak being parsed, or the stream referenced by an item.
++ * Returns NULL when neither a trak nor an item is being parsed.
+  */
+ static AVStream *get_curr_st(MOVContext *c)
+ {
+@@ -221,8 +239,8 @@
+     if (c->fc->nb_streams < 1)
+         return NULL;
+ 
+-    if (c->cur_item_id == -1)
+-        return c->fc->streams[c->fc->nb_streams-1];
++    if (!c->in_iprp)
++        return get_curr_trak_st(c);
+ 
+     item = get_heif_item(c, c->cur_item_id);
+     if (item)
+@@ -864,6 +882,8 @@
+ 
+ static int mov_read_esds(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+ {
++    if (!get_curr_trak_st(c))
++        return 0;
+     return ff_mov_read_esds(c->fc, pb);
+ }
+ 
+@@ -919,12 +939,13 @@
+     int nb_frames, disposition;
+     int version, ret;
+ 
++    st = get_curr_trak_st(c);
++    if (!st)
++        return 0;
++
+     if (atom.size < 5)
+         return AVERROR_INVALIDDATA;
+ 
+-    if (c->fc->nb_streams < 1)
+-        return 0;
+-
+     version = avio_r8(pb);
+     if (version != 1) {
+         av_log(c->fc, AV_LOG_ERROR, "%s configurationVersion %d",
+@@ -936,7 +957,6 @@
+     if (!descriptors_size || descriptors_size > INT_MAX)
+         return AVERROR_INVALIDDATA;
+ 
+-    st = c->fc->streams[c->fc->nb_streams - 1];
+     sc = st->priv_data;
+ 
+     if (st->codecpar->extradata) {
+@@ -1355,9 +1375,9 @@
+     AVStream *st;
+     int ret;
+ 
+-    if (c->fc->nb_streams < 1)
++    st = get_curr_trak_st(c);
++    if (!st)
+         return 0;
+-    st = c->fc->streams[c->fc->nb_streams-1];
+ 
+     if ((ret = ff_get_wav_header(c->fc, pb, st->codecpar, atom.size, 0)) < 0)
+         av_log(c->fc, AV_LOG_WARNING, "get_wav_header failed\n");
+@@ -1375,7 +1395,7 @@
+     AVRational pc_x, pc_y;
+     uint64_t top, bottom, left, right;
+ 
+-    item = get_heif_item(c, c->cur_item_id);
++    item = c->in_iprp ? get_heif_item(c, c->cur_item_id) : NULL;
+     st = get_curr_st(c);
+     if (!st)
+         return 0;
+@@ -2088,13 +2108,12 @@
+     return 0;
+ }
+ 
+-static void set_last_stream_little_endian(AVFormatContext *fc)
++static void set_curr_stream_little_endian(MOVContext *c)
+ {
+-    AVStream *st;
++    AVStream *st = get_curr_trak_st(c);
+ 
+-    if (fc->nb_streams < 1)
++    if (!st)
+         return;
+-    st = fc->streams[fc->nb_streams-1];
+ 
+     switch (st->codecpar->codec_id) {
+     case AV_CODEC_ID_PCM_S16BE:
+@@ -2122,7 +2141,7 @@
+     int little_endian = avio_rb16(pb) & 0xFF;
+     av_log(c->fc, AV_LOG_TRACE, "enda %d\n", little_endian);
+     if (little_endian == 1)
+-        set_last_stream_little_endian(c->fc);
++        set_curr_stream_little_endian(c);
+     return 0;
+ }
+ 
+@@ -2153,10 +2172,9 @@
+     format_flags = avio_r8(pb);
+     pcm_sample_size = avio_r8(pb);
+ 
+-    if (fc->nb_streams < 1)
+-        return AVERROR_INVALIDDATA;
+-
+-    st = fc->streams[fc->nb_streams - 1];
++    st = get_curr_trak_st(c);
++    if (!st)
++        return 0;
+     sc = st->priv_data;
+ 
+     if (sc->format == MOV_MP4_FPCM_TAG) {
+@@ -2197,7 +2215,7 @@
+     }
+ 
+     if (format_flags & 1) // indicates little-endian format. If not present, big-endian format is used
+-        set_last_stream_little_endian(c->fc);
++        set_curr_stream_little_endian(c);
+     st->codecpar->bits_per_coded_sample = av_get_bits_per_sample(st->codecpar->codec_id);
+ 
+     return 0;
+@@ -2213,7 +2231,7 @@
+ 
+     st = get_curr_st(c);
+     if (!st) {
+-        item = get_heif_item(c, c->cur_item_id);
++        item = c->in_iprp ? get_heif_item(c, c->cur_item_id) : NULL;
+         if (!item)
+             return 0;
+     }
+@@ -2728,9 +2746,9 @@
+     if (atom.size < 4)
+         return AVERROR_INVALIDDATA;
+ 
+-    st = get_curr_st(c);
++    st = get_curr_trak_st(c);
+     if (!st)
+-        return AVERROR_INVALIDDATA;
++        return 0;
+     sc = st->priv_data;
+ 
+     MovTref *tag = mov_add_tref_tag(sc, atom.type);
+@@ -3303,6 +3321,7 @@
+     case AV_CODEC_ID_EVC:
+     case AV_CODEC_ID_LCEVC:
+     case AV_CODEC_ID_AV1:
++    case AV_CODEC_ID_AV2:
+         /* field_order detection of H264 requires parsing */
+     case AV_CODEC_ID_H264:
+         sti->need_parsing = AVSTREAM_PARSE_HEADERS;
+@@ -3366,8 +3385,9 @@
+     MOVStreamContext *sc;
+     int pseudo_stream_id;
+ 
+-    av_assert0 (c->fc->nb_streams >= 1);
+-    st = c->fc->streams[c->fc->nb_streams-1];
++    st = get_curr_trak_st(c);
++    if (!st)
++        return 0;
+     sc = st->priv_data;
+ 
+     for (pseudo_stream_id = 0;
+@@ -3467,9 +3487,9 @@
+     MOVStreamContext *sc;
+     int ret, entries;
+ 
+-    if (c->fc->nb_streams < 1)
++    st = get_curr_trak_st(c);
++    if (!st)
+         return 0;
+-    st = c->fc->streams[c->fc->nb_streams - 1];
+     sc = st->priv_data;
+ 
+     if (sc->extradata) {
+@@ -5550,7 +5570,8 @@
+             out_sti->index_entries_allocated_size = sti->index_entries_allocated_size;
+             out_sti->nb_index_entries = sti->nb_index_entries;
+             out_sti->skip_samples = sti->skip_samples;
+-            memcpy(out_sti->index_entries, sti->index_entries, sti->index_entries_allocated_size);
++            if (sti->index_entries_allocated_size)
++                memcpy(out_sti->index_entries, sti->index_entries, sti->index_entries_allocated_size);
+         }
+     }
+ 
+@@ -7936,9 +7957,9 @@
+     enum AVCodecID id;
+     AVStream *st;
+ 
+-    if (c->fc->nb_streams < 1)
++    st = get_curr_trak_st(c);
++    if (!st)
+         return 0;
+-    st = c->fc->streams[c->fc->nb_streams - 1];
+     sc = st->priv_data;
+ 
+     switch (sc->format)
+@@ -9889,6 +9910,9 @@
+     HEIFItem *item;
+     uint32_t width, height;
+ 
++    if (!c->in_iprp)
++        return 0;
++
+     avio_r8(pb);  /* version */
+     avio_rb24(pb);  /* flags */
+     width  = avio_rb32(pb);
+@@ -9917,6 +9941,9 @@
+     HEIFItem *item;
+     int angle;
+ 
++    if (!c->in_iprp)
++        return 0;
++
+     angle = avio_r8(pb) & 0x3;
+ 
+     av_log(c->fc, AV_LOG_TRACE, "irot: item_id %d, angle %u\n",
+@@ -9937,6 +9964,9 @@
+     HEIFItem *item;
+     int axis;
+ 
++    if (!c->in_iprp)
++        return 0;
++
+     axis = avio_r8(pb) & 0x1;
+ 
+     av_log(c->fc, AV_LOG_TRACE, "imir: item_id %d, axis %u\n",
+@@ -9964,14 +9994,21 @@
+     unsigned count;
+     int nb_atoms = 0;
+     int version, flags;
++    int prev_item_id = c->cur_item_id;
+     int ret;
+ 
++    if (c->found_iprp || c->trak_index >= 0 || c->in_iprp) {
++        av_log(c->fc, AV_LOG_WARNING, "Ignoring iprp box\n");
++        return 0;
++    }
++
+     a.size = avio_rb32(pb);
+     a.type = avio_rl32(pb);
+ 
+     if (a.size < 8 || a.type != MKTAG('i','p','c','o'))
+         return AVERROR_INVALIDDATA;
+ 
++    c->in_iprp = 1;
+     a.size -= 8;
+     while (a.size >= 8) {
+         MOVAtoms *ref = av_dynarray2_add((void**)&atoms, &nb_atoms, sizeof(MOVAtoms), NULL);
+@@ -10052,9 +10089,11 @@
+         }
+     }
+ 
++    c->found_iprp = 1;
+     ret = 0;
+ fail:
+-    c->cur_item_id = -1;
++    c->in_iprp = 0;
++    c->cur_item_id = prev_item_id;
+     for (int i = 0; i < nb_atoms; i++)
+         av_free(atoms[i].data);
+     av_free(atoms);
+@@ -10140,6 +10179,8 @@
+ { MKTAG('A','R','E','S'), mov_read_ares },
+ { MKTAG('a','v','s','s'), mov_read_avss },
+ { MKTAG('a','v','1','C'), mov_read_glbl },
++{ MKTAG('a','v','2','C'), mov_read_glbl },
++{ MKTAG('a','v','2','c'), mov_read_glbl },
+ { MKTAG('c','h','p','l'), mov_read_chpl },
+ { MKTAG('c','o','6','4'), mov_read_stco },
+ { MKTAG('c','o','l','r'), mov_read_colr },
+@@ -11729,6 +11770,7 @@
+     mov->trak_index = -1;
+     mov->primary_item_id = -1;
+     mov->cur_item_id = -1;
++    mov->in_iprp = 0;
+     /* .mov and .mp4 aren't streamable anyway (only progressive download if moov is before mdat) */
+     if (pb->seekable & AVIO_SEEKABLE_NORMAL)
+         atom.size = avio_size(pb);
+@@ -11756,10 +11798,10 @@
+         if (err < 0)
+             return err;
+     }
+-    // prevent iloc and iinf boxes from being parsed while reading packets.
++    // prevent iloc, iinf, and iprp boxes from being parsed while reading packets.
+     // this is needed because an iinf box may have been parsed but ignored
+     // for having old infe boxes which create no streams.
+-    mov->found_iloc = mov->found_iinf = 1;
++    mov->found_iloc = mov->found_iinf = mov->found_iprp = 1;
+ 
+     if (pb->seekable & AVIO_SEEKABLE_NORMAL) {
+         if (mov->nb_chapter_tracks > 0 && !mov->ignore_chapters)
+diff --git a/third_party/ffmpeg/libavformat/oggdec.c b/third_party/ffmpeg/libavformat/oggdec.c
+index 2484a09..5155f97 100644
+--- a/third_party/ffmpeg/libavformat/oggdec.c
++++ b/third_party/ffmpeg/libavformat/oggdec.c
+@@ -48,7 +48,9 @@
+     &ff_speex_codec,
+ #endif
+     &ff_vorbis_codec,
++#if 0  // These codecs are not supported by Chromium.
+     &ff_theora_codec,
++#endif
+     &ff_flac_codec,
+     &ff_opus_codec,
+     &ff_vp8_codec,
+@@ -783,6 +785,7 @@
+         if (ogg->streams[i].header < 0) {
+             av_log(s, AV_LOG_ERROR, "Header parsing failed for stream %d\n", i);
+             ogg->streams[i].codec = NULL;
++            ogg->streams[i].header = 0;
+             av_freep(&ogg->streams[i].private);
+         } else if (os->codec && os->nb_header < os->codec->nb_header) {
+             av_log(s, AV_LOG_WARNING,
+diff --git a/third_party/ffmpeg/libavformat/riff.c b/third_party/ffmpeg/libavformat/riff.c
+index a4cde96..45a9613 100644
+--- a/third_party/ffmpeg/libavformat/riff.c
++++ b/third_party/ffmpeg/libavformat/riff.c
+@@ -483,6 +483,10 @@
+     { AV_CODEC_ID_SCPR,         MKTAG('S', 'C', 'P', 'R') },
+     { AV_CODEC_ID_CLEARVIDEO,   MKTAG('U', 'C', 'O', 'D') },
+     { AV_CODEC_ID_AV1,          MKTAG('A', 'V', '0', '1') },
++    { AV_CODEC_ID_AV2,          MKTAG('A', 'V', '0', '2') },
++    { AV_CODEC_ID_AV2,          MKTAG('a', 'v', '0', '2') },
++    { AV_CODEC_ID_AV2,          MKTAG('A', 'V', '2', '0') },
++    { AV_CODEC_ID_AV2,          MKTAG('a', 'v', '2', '0') },
+     { AV_CODEC_ID_MSCC,         MKTAG('M', 'S', 'C', 'C') },
+     { AV_CODEC_ID_SRGC,         MKTAG('S', 'R', 'G', 'C') },
+     { AV_CODEC_ID_IMM4,         MKTAG('I', 'M', 'M', '4') },
+diff --git a/third_party/ffmpeg/libavformat/rtpdec_qt.c b/third_party/ffmpeg/libavformat/rtpdec_qt.c
+index af00a7e..ce149d9 100644
+--- a/third_party/ffmpeg/libavformat/rtpdec_qt.c
++++ b/third_party/ffmpeg/libavformat/rtpdec_qt.c
+@@ -146,6 +146,8 @@
+                 if (!mc)
+                     return AVERROR(ENOMEM);
+                 mc->fc = s;
++                mc->cur_item_id = -1;
++                mc->trak_index  = st->index;
+                 st->priv_data = msc = av_mallocz(sizeof(MOVStreamContext));
+                 if (!msc) {
+                     av_free(mc);
+diff --git a/build/util/LASTCHANGE b/build/util/LASTCHANGE
+--- a/build/util/LASTCHANGE
++++ b/build/util/LASTCHANGE
+@@ -1,2 +1,2 @@
+-LASTCHANGE=8701f795aef2317462b981fbc4c2b2a084601d2e-refs/branch-heads/8154@{#3290}
++LASTCHANGE=320e043c27115e490236803d38a3bac84239eff5-refs/branch-heads/8154@{#3434}
+ LASTCHANGE_YEAR=2026
+diff --git a/build/util/LASTCHANGE.committime b/build/util/LASTCHANGE.committime
+--- a/build/util/LASTCHANGE.committime
++++ b/build/util/LASTCHANGE.committime
+@@ -1 +1 @@
+-1797289792
+\ No newline at end of file
++1797456033
+\ No newline at end of file
+diff --git a/gpu/config/gpu_lists_version.h b/gpu/config/gpu_lists_version.h
+--- a/gpu/config/gpu_lists_version.h
++++ b/gpu/config/gpu_lists_version.h
+@@ -3,6 +3,6 @@
+ #ifndef GPU_CONFIG_GPU_LISTS_VERSION_H_
+ #define GPU_CONFIG_GPU_LISTS_VERSION_H_
+ 
+-#define GPU_LISTS_VERSION "8701f795aef2317462b981fbc4c2b2a084601d2e"
++#define GPU_LISTS_VERSION "320e043c27115e490236803d38a3bac84239eff5"
+ 
+ #endif  // GPU_CONFIG_GPU_LISTS_VERSION_H_
+diff --git a/gpu/webgpu/DAWN_VERSION b/gpu/webgpu/DAWN_VERSION
+--- a/gpu/webgpu/DAWN_VERSION
++++ b/gpu/webgpu/DAWN_VERSION
+@@ -1 +1 @@
+-0628d9c29036aa59b0a6a27b9586ae8bf5340719
+\ No newline at end of file
++0538bada48babf48af3401c0a34706536fd46a3d
+\ No newline at end of file
+diff --git a/gpu/webgpu/dawn_commit_hash.h b/gpu/webgpu/dawn_commit_hash.h
+--- a/gpu/webgpu/dawn_commit_hash.h
++++ b/gpu/webgpu/dawn_commit_hash.h
+@@ -3,6 +3,6 @@
+ #ifndef GPU_WEBGPU_DAWN_COMMIT_HASH_H_
+ #define GPU_WEBGPU_DAWN_COMMIT_HASH_H_
+ 
+-#define DAWN_COMMIT_HASH "0628d9c29036aa59b0a6a27b9586ae8bf5340719"
++#define DAWN_COMMIT_HASH "0538bada48babf48af3401c0a34706536fd46a3d"
+ 
+ #endif  // GPU_WEBGPU_DAWN_COMMIT_HASH_H_
