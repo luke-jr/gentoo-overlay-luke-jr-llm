@@ -1,0 +1,260 @@
+Security fix for restricted crbug 596489066 "[SxS] Sanitize PDF extension
+initiator origins in RenderViewContextMenu": a context menu opened on a document
+in a dedicated (unprivileged) PDF content process forwarded the frame's origin,
+which can carry the PDF extension's chrome-extension:// origin, as the initiator
+of the navigations it starts (open link in new tab/window/split view, open
+image, ...), so they were treated as acting on behalf of the extension. The menu
+now records at construction whether its document is in a PDF process and passes
+GetInitiatorOrigin(), which replaces an extension-scheme origin (or precursor)
+with a fresh opaque origin.
+
+From main c547e15f693bff0a0dd0f9e069c59ac79e4762f8 (refs/heads/main@{#1773387}),
+merged to 161 as c669f6552c2f5505f294f9ffb0423905bfdd8328 (8219@{#108}) but not to
+160, without its tests. Adapted to 160 (8195@{#1832}):
+- extensions::util::SanitizeInitiatorOriginForPdfProcess(), which the fix uses,
+  came with 161's PDF-process hardening of extension_util, which 160 doesn't
+  have: added here as on 161 (a pure function of the origin);
+- 160's OpenLinkInSplitView() still navigates the partner tab with
+  LoadURLParams, whose initiator_origin gets GetInitiatorOrigin() (main's hunk
+  changes the newer OpenURLParams code there);
+- the header's new member goes after source_document_at_menu_open_, whose
+  comment differs.
+Drop this patch once 160's branch has the fix.
+
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index 153960c..426a61b 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -344,6 +344,10 @@
+ #include "extensions/common/extension.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++#include "extensions/browser/extension_util.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_PDF)
+ #include "chrome/browser/pdf/pdf_extension_util.h"
+ #include "components/pdf/browser/pdf_frame_util.h"
+@@ -1178,7 +1182,12 @@ RenderViewContextMenu::RenderViewContextMenu(
+       autofill_context_menu_manager_(this, &menu_model_),
+       is_paste_enabled_(is_paste_enabled),
+       is_paste_and_match_style_enabled_(is_paste_and_match_style_enabled),
+-      source_document_at_menu_open_(render_frame_host.GetWeakDocumentPtr()) {
++      source_document_at_menu_open_(render_frame_host.GetWeakDocumentPtr())
++#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++      ,
++      is_source_pdf_process_(render_frame_host.GetProcess()->IsPdf())
++#endif
++{
+   if (!g_custom_id_ranges_initialized) {
+     g_custom_id_ranges_initialized = true;
+     SetContentCustomCommandIdRange(IDC_CONTENT_CONTEXT_CUSTOM_FIRST,
+@@ -4042,7 +4051,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+       }
+ 
+       OpenURLParams params = GetOpenURLParamsWithExtraHeaders(
+-          params_.link_url, params_.frame_url, params_.frame_origin,
++          params_.link_url, params_.frame_url, GetInitiatorOrigin(),
+           new_tab_disposition, ui::PAGE_TRANSITION_LINK,
+           /*extra_headers=*/std::string(), /*started_from_context_menu=*/true);
+ 
+@@ -4063,7 +4072,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+     case IDC_CONTENT_CONTEXT_OPENLINKNEWWINDOW:
+       CHECK(!IsInProgressiveWebApp(), base::NotFatalUntil::M163);
+       OpenURLWithExtraHeaders(
+-          params_.link_url, params_.frame_url, params_.frame_origin,
++          params_.link_url, params_.frame_url, GetInitiatorOrigin(),
+           ui::mojom::WindowOpenDisposition::kNewWindow,
+           ui::PAGE_TRANSITION_LINK,
+           /*extra_headers=*/std::string(),
+@@ -4079,7 +4088,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+       // Note that PWA app windows are never incognito, we always open an
+       // incognito browser tab.
+       OpenURLWithExtraHeaders(
+-          params_.link_url, params_.frame_url, params_.frame_origin,
++          params_.link_url, params_.frame_url, GetInitiatorOrigin(),
+           ui::mojom::WindowOpenDisposition::kOffTheRecord,
+           ui::PAGE_TRANSITION_LINK,
+           /*extra_headers=*/std::string(),
+@@ -4245,7 +4254,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+ 
+     case IDC_CONTENT_CONTEXT_OPEN_ORIGINAL_IMAGE_NEW_TAB:
+       OpenURLWithExtraHeaders(
+-          params_.src_url, params_.frame_url, params_.frame_origin,
++          params_.src_url, params_.frame_url, GetInitiatorOrigin(),
+           ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+           ui::PAGE_TRANSITION_LINK,
+           /*extra_headers=*/std::string(), /*started_from_context_menu=*/false,
+@@ -4258,7 +4267,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+ 
+     case IDC_CONTENT_CONTEXT_OPENIMAGENEWTAB:
+     case IDC_CONTENT_CONTEXT_OPENAVNEWTAB:
+-      OpenURL(params_.src_url, params_.frame_url, params_.frame_origin,
++      OpenURL(params_.src_url, params_.frame_url, GetInitiatorOrigin(),
+               ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+               ui::PAGE_TRANSITION_LINK);
+       break;
+@@ -5143,11 +5152,11 @@ void RenderViewContextMenu::ExecOpenWebApp() {
+       *app_id, apps::LaunchContainer::kLaunchContainerWindow, disposition,
+       apps::LaunchSource::kFromMenu);
+   launch_params.override_url = params_.link_url;
+-  // Forwarding `params_.frame_origin`, `params_.frame_url.GetAsReferrer()`, and
++  // Forwarding `GetInitiatorOrigin()`, `params_.frame_url.GetAsReferrer()`, and
+   // `params_.referrer_policy` directly mirrors
+   // `GetOpenURLParamsWithExtraHeaders()` for other link context menu items
+   // (e.g. `IDC_CONTENT_CONTEXT_OPENLINKNEWTAB`).
+-  launch_params.initiator_origin = params_.frame_origin;
++  launch_params.initiator_origin = GetInitiatorOrigin();
+   launch_params.referrer_url = params_.frame_url.GetAsReferrer();
+   launch_params.referrer_policy = params_.referrer_policy;
+   apps::AppServiceProxyFactory::GetForProfile(GetProfile())
+@@ -5174,7 +5183,7 @@ void RenderViewContextMenu::ExecProtocolHandler(int event_flags,
+   ui::mojom::WindowOpenDisposition disposition = ui::DispositionFromEventFlags(
+       event_flags, ui::mojom::WindowOpenDisposition::kNewForegroundTab);
+   OpenURL(handlers[handler_index].TranslateUrl(params_.link_url),
+-          params_.frame_url, params_.frame_origin, disposition,
++          params_.frame_url, GetInitiatorOrigin(), disposition,
+           ui::PAGE_TRANSITION_LINK);
+ }
+ 
+@@ -5186,7 +5195,7 @@ void RenderViewContextMenu::ExecOpenLinkInProfile(int profile_index) {
+   base::FilePath profile_path = profile_link_paths_[profile_index];
+   profiles::SwitchToProfile(
+       profile_path, false,
+-      base::BindOnce(OnBrowserCreated, params_.link_url, params_.frame_origin));
++      base::BindOnce(OnBrowserCreated, params_.link_url, GetInitiatorOrigin()));
+ }
+ 
+ #if BUILDFLAG(ENABLE_COMPOSE)
+@@ -6232,6 +6241,17 @@ content::WebContents* RenderViewContextMenu::GetWebContentsForDataControls()
+   return source_web_contents_;
+ }
+ 
++url::Origin RenderViewContextMenu::GetInitiatorOrigin() const {
++#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++  if (is_source_pdf_process_) {
++    return extensions::util::SanitizeInitiatorOriginForPdfProcess(
++               params_.frame_origin)
++        .value_or(url::Origin());
++  }
++#endif
++  return params_.frame_origin;
++}
++
+ BrowserWindowInterface* RenderViewContextMenu::GetBrowser() const {
+   return GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+       embedder_web_contents_);
+@@ -6330,7 +6350,7 @@ void RenderViewContextMenu::OpenLinkInSplitView() {
+         // Navigate the tab that wasn't the source of the context menu to the
+         // URL
+         content::NavigationController::LoadURLParams params(params_.link_url);
+-        params.initiator_origin = params_.frame_origin;
++        params.initiator_origin = GetInitiatorOrigin();
+         params.started_from_context_menu = true;
+         params.transition_type = ui::PAGE_TRANSITION_LINK;
+         params.referrer = CreateReferrer(params_.link_url, params_);
+@@ -6348,7 +6368,7 @@ void RenderViewContextMenu::OpenLinkInSplitView() {
+   } else {
+     // Create new background tab.
+     OpenURLParams params = GetOpenURLParamsWithExtraHeaders(
+-        params_.link_url, params_.frame_url, params_.frame_origin,
++        params_.link_url, params_.frame_url, GetInitiatorOrigin(),
+         ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+         ui::PAGE_TRANSITION_LINK,
+         /*extra_headers=*/std::string(), /*started_from_context_menu=*/true);
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/chrome/browser/renderer_context_menu/render_view_context_menu.h
+index 0eb0f5d..e57dea9 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.h
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.h
+@@ -96,6 +96,10 @@ namespace ui {
+ class DataTransferEndpoint;
+ }
+ 
++namespace url {
++class Origin;
++}  // namespace url
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ namespace ash {
+ class SystemWebAppDelegate;
+@@ -495,6 +499,10 @@ class RenderViewContextMenu
+   // the original page being distilled.
+   content::WebContents* GetWebContentsForDataControls() const;
+ 
++  // Returns the initiator origin for navigations opened from this menu,
++  // sanitizing extension precursor origins when the menu was opened inside a
++  // dedicated PDF process.
++  url::Origin GetInitiatorOrigin() const;
+ 
+   // Returns a list of registered ProtocolHandlers that can handle the clicked
+   // on URL.
+@@ -680,6 +688,13 @@ class RenderViewContextMenu
+   // out if the tab navigated while the menu was open.
+   const content::WeakDocumentPtr source_document_at_menu_open_;
+ 
++#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++  // Whether the context menu was opened on a document hosted in a dedicated PDF
++  // process, captured at construction in case the process exits while the menu
++  // is open.
++  const bool is_source_pdf_process_;
++#endif
++
+   base::WeakPtrFactory<RenderViewContextMenu> weak_pointer_factory_{this};
+ };
+ 
+diff --git a/extensions/browser/extension_util.cc b/extensions/browser/extension_util.cc
+index fb45471..ed41a15 100644
+--- a/extensions/browser/extension_util.cc
++++ b/extensions/browser/extension_util.cc
+@@ -500,6 +500,16 @@ const gfx::ImageSkia& GetDefaultExtensionIcon() {
+       IDR_EXTENSION_DEFAULT_ICON);
+ }
+ 
++std::optional<url::Origin> SanitizeInitiatorOriginForPdfProcess(
++    std::optional<url::Origin> initiator_origin) {
++  if (initiator_origin &&
++      initiator_origin->GetTupleOrPrecursorTupleIfOpaque().scheme() ==
++          kExtensionScheme) {
++    return url::Origin();
++  }
++  return initiator_origin;
++}
++
+ ExtensionId GetExtensionIdForSiteInstance(
+     content::SiteInstance& site_instance) {
+   // <webview> guests always store the ExtensionId in the partition domain.
+diff --git a/extensions/browser/extension_util.h b/extensions/browser/extension_util.h
+index b2d896f..1f8baee 100644
+--- a/extensions/browser/extension_util.h
++++ b/extensions/browser/extension_util.h
+@@ -5,11 +5,13 @@
+ #ifndef EXTENSIONS_BROWSER_EXTENSION_UTIL_H_
+ #define EXTENSIONS_BROWSER_EXTENSION_UTIL_H_
+ 
++#include <optional>
+ #include <string>
+ 
+ #include "content/public/common/child_process_id.h"
+ #include "extensions/common/extension_id.h"
+ #include "extensions/common/manifest.h"
++#include "url/origin.h"
+ 
+ class GURL;
+ 
+@@ -158,6 +160,15 @@ void InitializeFileSchemeAccessForExtension(
+ // Returns the default extension/app icon (for extensions or apps that don't
+ // have one).
+ const gfx::ImageSkia& GetDefaultExtensionIcon();
++
++// Returns a fresh opaque origin with no precursor if `initiator_origin` has an
++// extension scheme (directly or as an opaque origin's precursor), and otherwise
++// returns `initiator_origin` unchanged. Used when an unprivileged PDF content
++// process initiates a request or navigation so downstream checks (e.g.,
++// web_accessible_resources) do not treat it as acting on behalf of an
++// extension.
++std::optional<url::Origin> SanitizeInitiatorOriginForPdfProcess(
++    std::optional<url::Origin> initiator_origin);
+ const gfx::ImageSkia& GetDefaultAppIcon();
+ 
+ // Gets the ExtensionId associated with the given `site_instance`.  An empty
