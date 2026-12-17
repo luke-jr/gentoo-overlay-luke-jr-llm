@@ -321,6 +321,8 @@ CHROMIUM_KEEPLIBS=(
 	third_party/openh264rs
 	third_party/safeint
 	third_party/sframe
+	# 161's tab context sync (components/sync_tab_context) encrypts with Tink's AEAD.
+	third_party/tink
 )
 # 158 removed the schema of this extension API TypeScript declaration (ChromeOS' wallpaper API):
 # kept as source.
