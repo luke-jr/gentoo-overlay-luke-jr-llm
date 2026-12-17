@@ -150,7 +150,12 @@ LICENSE+=" Apache-2.0 MIT Unicode-3.0 || ( MIT Unlicense )"
 SLOT="${PV}"
 # The dev-lang/rust slot this is built against.
 CRUBIT_RUST_SLOT="$(ver_cut 1-3)"
-KEYWORDS="amd64 ~arm64"
+# Never more stable than its dev-lang/rust: amd64 for the Rust releases ::gentoo has stable
+# (1.98.1, 1.99.1), ~amd64 for the others (1.99.0, 1.100.0), whose Rust is ~amd64.
+case ${CRUBIT_RUST_SLOT} in
+	1.98.1|1.99.1) KEYWORDS="amd64 ~arm64" ;;
+	*) KEYWORDS="~amd64 ~arm64" ;;
+esac
 # Crubit's tests need googletest + Bazel-only fixtures; Chromium doesn't run them either.
 RESTRICT="test"
 

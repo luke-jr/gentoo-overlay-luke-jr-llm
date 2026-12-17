@@ -574,10 +574,13 @@ DEPEND="${COMMON_DEPEND}
 
 # For each LLVM slot, a dev-util/crubit-<Rust version>_p${CRUBIT_DATE} (this version's Crubit
 # commit) for any Rust release that rust.eclass maps to the slot (within RUST_MIN_VER and
-# RUST_MAX_VER). No dev-lang/rust dependency of its own: each Crubit depends on the Rust it is
-# linked against, so the pair is always complete, and a newer Rust doesn't break the build
-# until its Crubit is installed too. pkg_setup builds with the newest Rust whose Crubit is
-# installed.
+# RUST_MAX_VER), newest first, each together with its dev-lang/rust slot. Each Crubit depends on
+# the Rust it is linked against anyway, but Portage picks the first || alternative whose own
+# atoms are visible, without looking at their dependencies: with the Crubit alone, a visible
+# Crubit for a masked Rust (1.100.0 while ~amd64, the newest for LLVM 23) was chosen over the
+# one for a stable Rust (1.99.1, also LLVM 23), and the dependency then failed. With the Rust in
+# the group, the newest Crubit whose Rust is visible is chosen. pkg_setup builds with the newest
+# Rust whose Crubit is installed.
 _chromium_crubit_dep() {
 	local slot r list usedep=${CHROMIUM_RUST_API_FROM_CPP:+[rust-api-from-cpp]}
 	for slot in "${LLVM_COMPAT[@]}"; do
@@ -586,7 +589,7 @@ _chromium_crubit_dep() {
 			# Releases only: no live or beta Rust.
 			[[ ${r} == *9999* || ${r} == *beta* ]] && continue
 			[[ ${_RUST_LLVM_MAP[${r}]} == "${slot}" ]] &&
-				list+=( "~dev-util/crubit-${r}_p${CRUBIT_DATE}${usedep}" )
+				list+=( "( ~dev-util/crubit-${r}_p${CRUBIT_DATE}${usedep} dev-lang/rust:${r} )" )
 		done
 		[[ ${#list[@]} -gt 0 ]] || die "No Rust for LLVM ${slot} within RUST_MIN_VER/RUST_MAX_VER"
 		echo "llvm_slot_${slot}? ( || ( ${list[*]} ) )"
