@@ -99,7 +99,9 @@ JS_SOURCES=(
 	"postcss-selector-parser-7 postcss/postcss-selector-parser 7.1.6"
 	"nanoid ai/nanoid 3.3.18"
 	"colordx dkryaklin/colordx @colordx/core@6.4.0"
-	# DevTools: build scripts (yargs, ...), esbuild's JavaScript API
+	# DevTools: build scripts (yargs, ...), esbuild's JavaScript API (not uuid, which 160 builds: its
+	# only importer, the devtools_json step, is no longer a dependency of chrome, and the keep list
+	# prunes it)
 	"yargs yargs/yargs v18.1.0"
 	"y18n yargs/y18n v5.0.5"
 	"cliui yargs/cliui v9.0.1"
@@ -107,7 +109,6 @@ JS_SOURCES=(
 	"escalade lukeed/escalade v3.2.0"
 	"get-caller-file stefanpenner/get-caller-file v2.0.5"
 	"js-yaml nodeca/js-yaml 5.4.1"
-	"uuid uuidjs/uuid v14.0.0"
 	"esbuild evanw/esbuild v0.28.2"
 	# WebUI's lit (3.3.0, lit-html 3.3.0, lit-element 4.2.0, @lit/reactive-element 2.1.0,
 	# one commit), built with its rollup-common.js: rollup-plugin-terser's terser and
@@ -585,7 +586,6 @@ REPLACED_PACKAGES=(
 	"third_party/devtools-frontend/src/node_modules/escalade 3.2.0"
 	"third_party/devtools-frontend/src/node_modules/get-caller-file 2.0.5"
 	"third_party/devtools-frontend/src/node_modules/js-yaml 5.4.1"
-	"third_party/devtools-frontend/src/node_modules/uuid 14.0.0"
 	"third_party/devtools-frontend/src/node_modules/esbuild 0.28.2"
 	"third_party/devtools-frontend/src/front_end/third_party/acorn/package 8.16.0"
 	"third_party/devtools-frontend/src/front_end/third_party/codemirror/package 5.61.0"
@@ -1041,8 +1041,6 @@ src_compile() {
 	edo "${ESBUILD}" "$(_dir get-caller-file)/index.ts" --format=cjs --platform=node --target=node18 \
 		--log-level=warning --outfile="${WORKDIR}/image/tree/${dt}/get-caller-file/index.js"
 	_bundle esm ${dt}/js-yaml/dist/js-yaml.mjs js-yaml:src/index.ts --packages=external --target=es2015
-	# uuid's Node.js build (src/ without the *-browser files)
-	_bundle esm ${dt}/uuid/dist-node/index.js uuid:src/index.ts
 	# esbuild's JavaScript API, as its scripts/esbuild.js builds lib/main.js
 	_bundle cjs ${dt}/esbuild/lib/main.js esbuild:lib/npm/node.ts --target=node10 \
 		--define:WASM=false --define:ESBUILD_VERSION=\"0.28.2\" esbuild=external
@@ -1737,7 +1735,6 @@ src_test() {
 	# bundle loads and does something.
 	local i=${WORKDIR}/image/tree bidi=third_party/chromium-bidi/node_modules webui=third_party/node/node_modules
 	local dt=third_party/devtools-frontend/src/node_modules
-	cp "${i}/${dt}/uuid/dist-node/index.js" "${T}/uuid.mjs" || die
 	# In Chromium's tree, a package.json next to it makes this one ESM.
 	cp "${i}/${bidi}/@rollup/plugin-node-resolve/dist/es/index.js" "${T}/node-resolve.mjs" || die
 	# rollup-plugin-license reads the package.json of the current directory.
@@ -1757,12 +1754,11 @@ src_test() {
 			assert.equal(typeof require(cleanup)().transform, "function");
 			assert.equal(typeof require(license)().renderChunk, "function");
 			assert.equal((await import(process.argv[6])).load("a: [1, 2]").a[1], 2);
-			assert.match((await import(process.argv[7])).v4(), /^[0-9a-f-]{36}$/);
 		})().catch((e) => { console.error(e); process.exit(1); });
 	' "${i}/${webui}/terser/dist/bundle.min.js" "${i}/${webui}/postcss-selector-parser/dist/index.js" \
 		"${T}/node-resolve.mjs" "${i}/${bidi}/rollup-plugin-cleanup/dist/rollup-plugin-cleanup.js" \
 		"${i}/${bidi}/rollup-plugin-license/dist/index.js" \
-		"${i}/${dt}/js-yaml/dist/js-yaml.mjs" "${T}/uuid.mjs"
+		"${i}/${dt}/js-yaml/dist/js-yaml.mjs"
 	# d3, as WebUI loads it (an ES module setting globalThis.d3)
 	cp "${i}/${webui}/d3/dist/d3.min.js" "${T}/d3.mjs" || die
 	edo node -e '
