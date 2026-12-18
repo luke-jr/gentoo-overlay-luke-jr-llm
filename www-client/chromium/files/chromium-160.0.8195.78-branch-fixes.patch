@@ -1,10 +1,10 @@
 Chromium 160.0.8195.78 + the later changes of its release branch, up to
-165d72730475147fbf2b9fd08ad02e4f2b6f2283 (refs/branch-heads/8195@{#1900}), for the
+e1671c92cd16ef6c73b9d1127889fc2636c6967f (refs/branch-heads/8195@{#1902}), for the
 160.0.8195.78 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.78.patch). The newest change it carries is
-8195@{#1900}.
+8195@{#1902}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..165d72730475 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..e1671c92cd16 and the
 dependencies whose DEPS revision changed: ANGLE 1874dec569e3..f427441bf911 (under
 third_party/angle/), Dawn 906458871d19..cd8437460546 (under third_party/dawn/), Skia
 834177a8f823..55ad93ee3cf7 (under third_party/skia/), V8 450c1cf7be67..8c89f153c444 (under
@@ -29,6 +29,7 @@ Commits contributing to it (oldest first):
   be9e68d4544e [M160] Fetch: defer IntegrityVerifier completion when execution context is frozen (8195@{#1898})
   11df4e9c8841 Roll commits from side projects in M160 (Dawn 906458871d19..cd8437460546, 8195@{#1899})
   165d72730475 [M160] [iOS][Fixit] Fix unmasked credit card injection (8195@{#1900})
+  e1671c92cd16 [M160] [editing] Isolate ReplacementFragment test rendering for text controls (8195@{#1902})
 Dependency commits of those rolls that touch kept files:
   f427441bf911 [M160] Do not restore lost context in SetContextCurrent (ANGLE: src/libGLESv2/global_state.cpp)
   cd8437460546 🌺 [M160] [cts] Suppress origins_and_extents flakes on Intel UHD 630 Ubuntu (Dawn: webgpu-cts/expectations.txt)
@@ -37,7 +38,7 @@ Dependency commits of those rolls that touch kept files:
   8c89f153c444 Version 16.0.141.29 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.78 tree; every patched file is byte-identical to its
-version at 165d72730475 (or ANGLE's f427441bf911) (or Dawn's cd8437460546) (or Skia's
+version at e1671c92cd16 (or ANGLE's f427441bf911) (or Dawn's cd8437460546) (or Skia's
 55ad93ee3cf7) (or V8's 8c89f153c444).
 
 Apply with git apply.
@@ -1161,6 +1162,255 @@ index bdb4c85..dde6f30 100644
   public:
    CreateLinkCommand(Document&, const String& link_url);
  
+diff --git a/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc b/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
+index a57937aa..907ff29b 100644
+--- a/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/replace_selection_command.cc
+@@ -207,6 +207,19 @@
+   return pos;
+ }
+ 
++namespace {
++
++String FilterTextBeforeInsertion(Element& editable_root, const String& text) {
++  if (RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled()) {
++    return editable_root.FilterBeforeTextInserted(text);
++  }
++  auto* event = MakeGarbageCollected<BeforeTextInsertedEvent>(text);
++  editable_root.DefaultEventHandler(*event);
++  return event->GetText();
++}
++
++}  // namespace
++
+ ReplacementFragment::ReplacementFragment(Document* document,
+                                          DocumentFragment* fragment,
+                                          const VisibleSelection& selection)
+@@ -256,6 +269,11 @@
+     }
+   }
+ 
++  const bool isolate_test_rendering =
++      RuntimeEnabledFeatures::
++          ReplacementFragmentAvoidUserAgentShadowTreeEnabled() &&
++      editable_root->IsInUserAgentShadowRoot();
++
+   if (!IsRichlyEditable(*editable_root)) {
+     bool is_plain_text = true;
+     for (Node& node : NodeTraversal::ChildrenOf(*fragment_)) {
+@@ -271,19 +289,17 @@
+     if (is_plain_text) {
+       RemoveInterchangeNodes(fragment_);
+       String original_text = fragment_->textContent();
+-      String filtered_text;
+-      if (RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled()) {
+-        filtered_text = editable_root->FilterBeforeTextInserted(original_text);
+-      } else {
+-        auto* event =
+-            MakeGarbageCollected<BeforeTextInsertedEvent>(original_text);
+-        editable_root->DefaultEventHandler(*event);
+-        filtered_text = event->GetText();
+-      }
++      String filtered_text =
++          FilterTextBeforeInsertion(*editable_root, original_text);
+       if (original_text != filtered_text) {
+         fragment_ = CreateFragmentFromText(
+             selection.ToNormalizedEphemeralRange(), filtered_text);
+         RemoveInterchangeNodes(fragment_);
++      } else if (isolate_test_rendering) {
++        fragment_ = document_->createDocumentFragment();
++        if (!filtered_text.empty()) {
++          fragment_->AppendChild(document_->createTextNode(filtered_text));
++        }
+       }
+       UpdateTrivialReplacementText();
+       if (IsA<HTMLTextAreaElement>(EnclosingTextControl(editable_root))) {
+@@ -294,41 +310,29 @@
+   }
+   UpdateTrivialReplacementText();
+ 
+-  HTMLElement* holder = InsertFragmentForTestRendering(editable_root);
+-  if (!holder) {
+-    RemoveInterchangeNodes(fragment_);
+-    return;
++  String text;
++  if (isolate_test_rendering) {
++    text = ComputePlainTextForRenderingInIsolatedDocument(
++        *document_, *fragment_, *editable_root);
++  } else {
++    HTMLElement* holder = InsertFragmentForTestRendering(editable_root);
++    if (!holder) {
++      RemoveInterchangeNodes(fragment_);
++      return;
++    }
++    text = ComputePlainTextForRenderingHolder(*holder);
++    RemoveInterchangeNodes(holder);
++    RemoveUnrenderedNodes(holder);
++    RestoreAndRemoveTestRenderingNodesToFragment(holder);
+   }
+ 
+-  const EphemeralRange range =
+-      CreateVisibleSelection(
+-          SelectionInDomTree::Builder().SelectAllChildren(*holder).Build())
+-          .ToNormalizedEphemeralRange();
+-  const TextIteratorBehavior& behavior = TextIteratorBehavior::Builder()
+-                                             .SetEmitsOriginalText(true)
+-                                             .SetIgnoresStyleVisibility(true)
+-                                             .Build();
+-  const String& text = PlainText(range, behavior);
+-
+-  RemoveInterchangeNodes(holder);
+-  RemoveUnrenderedNodes(holder);
+-  RestoreAndRemoveTestRenderingNodesToFragment(holder);
+-
+   // Give the root a chance to change the text.
+-  String filtered_text;
+-  if (RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled()) {
+-    filtered_text = editable_root->FilterBeforeTextInserted(text);
+-  } else {
+-    auto* evt = MakeGarbageCollected<BeforeTextInsertedEvent>(text);
+-    editable_root->DefaultEventHandler(*evt);
+-    filtered_text = evt->GetText();
+-  }
+-  if (text != filtered_text || !IsRichlyEditable(*editable_root)) {
+-    RestoreAndRemoveTestRenderingNodesToFragment(holder);
+-
++  String filtered_text = FilterTextBeforeInsertion(*editable_root, text);
++  if (isolate_test_rendering || text != filtered_text ||
++      !IsRichlyEditable(*editable_root)) {
+     // TODO(editing-dev): Use of UpdateStyleAndLayout
+     // needs to be audited.  See http://crbug.com/590369 for more details.
+-    document->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++    document_->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+ 
+     fragment_ = CreateFragmentFromText(selection.ToNormalizedEphemeralRange(),
+                                        filtered_text);
+@@ -339,10 +343,21 @@
+     if (!fragment_->HasChildren())
+       return;
+ 
+-    holder = InsertFragmentForTestRendering(editable_root);
+-    RemoveInterchangeNodes(holder);
+-    RemoveUnrenderedNodes(holder);
+-    RestoreAndRemoveTestRenderingNodesToFragment(holder);
++    if (isolate_test_rendering) {
++      RemoveInterchangeNodes(fragment_);
++      const ComputedStyle* style = editable_root->GetComputedStyle();
++      if (fragment_->HasChildren() &&
++          filtered_text.ContainsOnlyWhitespaceOrEmpty() &&
++          !(style && (style->ShouldPreserveWhiteSpaces() ||
++                      style->ShouldPreserveBreaks()))) {
++        RemoveNode(fragment_->firstChild());
++      }
++    } else {
++      HTMLElement* holder = InsertFragmentForTestRendering(editable_root);
++      RemoveInterchangeNodes(holder);
++      RemoveUnrenderedNodes(holder);
++      RestoreAndRemoveTestRenderingNodesToFragment(holder);
++    }
+   }
+ }
+ 
+diff --git a/third_party/blink/renderer/core/editing/serializers/serialization.cc b/third_party/blink/renderer/core/editing/serializers/serialization.cc
+index 2b267bc..bfeac88 100644
+--- a/third_party/blink/renderer/core/editing/serializers/serialization.cc
++++ b/third_party/blink/renderer/core/editing/serializers/serialization.cc
+@@ -44,6 +44,7 @@
+ #include "third_party/blink/renderer/core/css/css_identifier_value.h"
+ #include "third_party/blink/renderer/core/css/css_property_value_set.h"
+ #include "third_party/blink/renderer/core/css/css_value.h"
++#include "third_party/blink/renderer/core/css/properties/css_property.h"
+ #include "third_party/blink/renderer/core/css_value_keywords.h"
+ #include "third_party/blink/renderer/core/dom/cdata_section.h"
+ #include "third_party/blink/renderer/core/dom/child_list_mutation_scope.h"
+@@ -58,6 +59,8 @@
+ #include "third_party/blink/renderer/core/editing/editing_utilities.h"
+ #include "third_party/blink/renderer/core/editing/editor.h"
+ #include "third_party/blink/renderer/core/editing/ephemeral_range.h"
++#include "third_party/blink/renderer/core/editing/iterators/text_iterator.h"
++#include "third_party/blink/renderer/core/editing/selection_template.h"
+ #include "third_party/blink/renderer/core/editing/serializers/markup_accumulator.h"
+ #include "third_party/blink/renderer/core/editing/serializers/styled_markup_serializer.h"
+ #include "third_party/blink/renderer/core/editing/visible_selection.h"
+@@ -1022,6 +1025,54 @@
+   return final_markup;
+ }
+ 
++String ComputePlainTextForRenderingHolder(const Element& holder) {
++  const EphemeralRange range =
++      CreateVisibleSelection(
++          SelectionInDomTree::Builder().SelectAllChildren(holder).Build())
++          .ToNormalizedEphemeralRange();
++  const TextIteratorBehavior behavior = TextIteratorBehavior::Builder()
++                                            .SetEmitsOriginalText(true)
++                                            .SetIgnoresStyleVisibility(true)
++                                            .Build();
++  return PlainText(range, behavior);
++}
++
++String ComputePlainTextForRenderingInIsolatedDocument(
++    Document& document,
++    const DocumentFragment& fragment,
++    const Element& root_editable_element) {
++  if (!document.GetFrame()) {
++    return fragment.textContent(/*convert_brs_to_newlines=*/true);
++  }
++  Document* staging_document = CreateStagingDocumentForMarkupSanitization(
++      *document.GetFrame()->GetFrameScheduler()->GetAgentGroupScheduler());
++  auto* holder = MakeGarbageCollected<HTMLDivElement>(*staging_document);
++  if (const ComputedStyle* style = root_editable_element.GetComputedStyle()) {
++    for (CSSPropertyID property_id :
++         {CSSPropertyID::kWebkitUserModify, CSSPropertyID::kWhiteSpaceCollapse,
++          CSSPropertyID::kTextWrapMode}) {
++      if (const CSSValue* value =
++              CSSProperty::Get(property_id)
++                  .CSSValueFromComputedStyle(*style, /*layout_object=*/nullptr,
++                                             /*allow_visited_style=*/false,
++                                             CSSValuePhase::kComputedValue)) {
++        holder->SetInlineStyleProperty(property_id, *value);
++      }
++    }
++  }
++  if (Node* imported =
++          staging_document->importNode(const_cast<DocumentFragment*>(&fragment),
++                                       /*deep=*/true, IGNORE_EXCEPTION)) {
++    holder->AppendChild(imported);
++  }
++  staging_document->body()->AppendChild(holder);
++  staging_document->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
++
++  String text = ComputePlainTextForRenderingHolder(*holder);
++  staging_document->GetPage()->WillBeDestroyed();
++  return text;
++}
++
+ DocumentFragment* CreateStrictlyProcessedFragmentFromMarkupWithContext(
+     Document& document,
+     const String& raw_markup,
+diff --git a/third_party/blink/renderer/core/editing/serializers/serialization.h b/third_party/blink/renderer/core/editing/serializers/serialization.h
+index 1a624374..4e561cb 100644
+--- a/third_party/blink/renderer/core/editing/serializers/serialization.h
++++ b/third_party/blink/renderer/core/editing/serializers/serialization.h
+@@ -151,6 +151,19 @@
+ // (such as MathML or SVG) or has a "math" or "svg" tag name.
+ CORE_EXPORT bool IsInForeignContentForSerialization(const Node& node);
+ 
++// Extracts plain text from a temporary rendering container `holder` using the
++// editing selection and `TextIterator` options expected by
++// `ReplacementFragment`.
++String ComputePlainTextForRenderingHolder(const Element& holder);
++
++// Computes the plain text that `fragment` produces when rendered in an
++// isolated inert document inheriting `root_editable_element`'s editability and
++// `white-space` behavior, without connecting `fragment` into `document`.
++String ComputePlainTextForRenderingInIsolatedDocument(
++    Document& document,
++    const DocumentFragment& fragment,
++    const Element& root_editable_element);
++
+ bool PropertyMissingOrEqualToNone(CSSPropertyValueSet*, CSSPropertyID);
+ 
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/core/fetch/fetch_manager.cc b/third_party/blink/renderer/core/fetch/fetch_manager.cc
 index a1735ff..56a12c88 100644
 --- a/third_party/blink/renderer/core/fetch/fetch_manager.cc
@@ -1834,7 +2084,7 @@ index edf5fe0..7d6e0fb1a 100644
    PrimaryMap entries_by_primary_;
    SecondaryMap entries_by_secondary_;
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 483298a8..47317fc9 100644
+index 483298a8..fac692ad 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -3006,6 +3006,11 @@
@@ -1849,6 +2099,18 @@ index 483298a8..47317fc9 100644
        // Merge a pasted single-item list into an empty list item that is
        // itself the editable root instead of nesting the list inside it.
        // crbug.com/41103797
+@@ -5967,6 +5972,11 @@
+       status: "experimental",
+     },
+     {
++      // https://crbug.com/593140829
++      name: "ReplacementFragmentAvoidUserAgentShadowTree",
++      status: "stable",
++    },
++    {
+       name: "ReportFirstFrameTimeAsRenderTime",
+       status: "test",
+     },
 diff --git a/tools/metrics/actions/actions.xml b/tools/metrics/actions/actions.xml
 index 3c4d8bc..8b119dc 100644
 --- a/tools/metrics/actions/actions.xml
