@@ -202,7 +202,7 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="beta/fixes"
 KEYWORDS=""
 
-# The 161 branch's changes after the 161.0.8219.9 tag, up to #242 (see its header).
+# The 161 branch's changes after the 161.0.8219.9 tag, up to #275 (see its header).
 CHROMIUM_FIXES=(
 	chromium-161.0.8219.9-branch-fixes.patch
 )
