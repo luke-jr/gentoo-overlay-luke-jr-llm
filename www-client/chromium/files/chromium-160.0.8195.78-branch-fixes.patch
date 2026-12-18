@@ -1,10 +1,10 @@
 Chromium 160.0.8195.78 + the later changes of its release branch, up to
-fcc90fd081d43e59b8828b8c461e6d8b7e912b7e (refs/branch-heads/8195@{#1904}), for the
+c808c3515bc94e397dce378fb9af4d174e2e1bb8 (refs/branch-heads/8195@{#1905}), for the
 160.0.8195.78 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.78.patch). The newest change it carries is
-8195@{#1904}.
+8195@{#1905}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..fcc90fd081d4 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..c808c3515bc9 and the
 dependencies whose DEPS revision changed: ANGLE 1874dec569e3..f427441bf911 (under
 third_party/angle/), Dawn 906458871d19..cd8437460546 (under third_party/dawn/), Skia
 834177a8f823..55ad93ee3cf7 (under third_party/skia/), V8 450c1cf7be67..8c89f153c444 (under
@@ -31,6 +31,7 @@ Commits contributing to it (oldest first):
   165d72730475 [M160] [iOS][Fixit] Fix unmasked credit card injection (8195@{#1900})
   e1671c92cd16 [M160] [editing] Isolate ReplacementFragment test rendering for text controls (8195@{#1902})
   fcc90fd081d4 [M160] Validate cached assigned slot in FlatTreeParentForChildDirty (8195@{#1904})
+  c808c3515bc9 [M160] [CUJ] Fix UAF After Disabling NTP Extension in Customize Chrome (8195@{#1905})
 Dependency commits of those rolls that touch kept files:
   f427441bf911 [M160] Do not restore lost context in SetContextCurrent (ANGLE: src/libGLESv2/global_state.cpp)
   cd8437460546 🌺 [M160] [cts] Suppress origins_and_extents flakes on Intel UHD 630 Ubuntu (Dawn: webgpu-cts/expectations.txt)
@@ -39,7 +40,7 @@ Dependency commits of those rolls that touch kept files:
   8c89f153c444 Version 16.0.141.29 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.78 tree; every patched file is byte-identical to its
-version at fcc90fd081d4 (or ANGLE's f427441bf911) (or Dawn's cd8437460546) (or Skia's
+version at c808c3515bc9 (or ANGLE's f427441bf911) (or Dawn's cd8437460546) (or Skia's
 55ad93ee3cf7) (or V8's 8c89f153c444).
 
 Apply with git apply.
@@ -125,6 +126,108 @@ index e61cc60..ef415b6 100644
    }
    return !platform_util::IsBrowserLockedFullscreen(&browser_window_.get());
  #else
+diff --git a/chrome/browser/ui/views/side_panel/customize_chrome/customize_chrome_utils.h b/chrome/browser/ui/views/side_panel/customize_chrome/customize_chrome_utils.h
+index dca59c9..e909124 100644
+--- a/chrome/browser/ui/views/side_panel/customize_chrome/customize_chrome_utils.h
++++ b/chrome/browser/ui/views/side_panel/customize_chrome/customize_chrome_utils.h
+@@ -17,7 +17,10 @@
+ // Whether the wallpaper search feature is available for |profile|.
+ bool IsWallpaperSearchEnabledForProfile(Profile* profile);
+ 
+-// Disables the current NTP extension for |browser_context| if there is one.
++// Disables all extensions overriding the NTP for `browser_context`.
++// Disabling an extension can synchronously close extension tabs and destroy
++// tab-scoped UI such as the Customize Chrome side panel; callers owned by such
++// UI must not access `this` after calling this.
+ void MaybeDisableExtensionOverridingNtp(
+     content::BrowserContext* browser_context);
+ 
+diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/BUILD.gn b/chrome/browser/ui/webui/side_panel/customize_chrome/BUILD.gn
+index a243f50..152231b1 100644
+--- a/chrome/browser/ui/webui/side_panel/customize_chrome/BUILD.gn
++++ b/chrome/browser/ui/webui/side_panel/customize_chrome/BUILD.gn
+@@ -163,12 +163,16 @@
+   } else {
+     sources = [ "customize_chrome_page_handler_unittest.cc" ]
+     deps += [
++      "//chrome/browser/extensions",
++      "//chrome/browser/extensions:test_support",
+       "//chrome/browser/search_engines",
+       "//chrome/browser/ui:ui_features",
+       "//chrome/browser/ui/search",
+       "//chrome/browser/ui/select_file_policy",
+       "//chrome/test/base:testing_browser_process",
+       "//components/ntp_tiles:test_support",
++      "//extensions/browser",
++      "//extensions/common",
+     ]
+   }
+ }
+@@ -208,9 +212,11 @@
+       "//chrome/browser/ui:browser_commands",
+       "//chrome/browser/ui:ui_features",
+       "//chrome/browser/ui/side_panel:side_panel_views_dependent",
++      "//chrome/browser/ui/tabs:tab_strip",
+       "//chrome/browser/ui/views/new_tab_footer",
+       "//chrome/test:test_support",
+       "//content/test:test_support",
++      "//extensions/browser",
+       "//testing/gtest",
+     ]
+   }
+diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_page_handler.cc b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_page_handler.cc
+index 587de36..4eea19a4 100644
+--- a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_page_handler.cc
++++ b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_page_handler.cc
+@@ -905,6 +905,7 @@
+ void CustomizeChromePageHandler::FileSelected(const ui::SelectedFileInfo& file,
+                                               int index) {
+   CHECK(choose_local_custom_background_callback_, base::NotFatalUntil::M162);
++  bool should_disable_extension = false;
+   if (ntp_custom_background_service_) {
+     // Use the default theme color if wallpaper search is disabled.
+     // If wallpaper search is enabled, |ntp_custom_background_service_|
+@@ -918,11 +919,16 @@
+ 
+     profile_->set_last_selected_directory(file.path().DirName());
+     ntp_custom_background_service_->SelectLocalBackgroundImage(file.path());
+-    MaybeDisableExtensionOverridingNtp();
++    should_disable_extension = true;
+   }
+   select_file_dialog_ = nullptr;
+   LogEvent(NTP_BACKGROUND_UPLOAD_DONE);
+   std::move(choose_local_custom_background_callback_).Run(true);
++  if (should_disable_extension) {
++    // Must be last: disabling an NTP extension can synchronously close the
++    // active extension tab and destroy `this`.
++    MaybeDisableExtensionOverridingNtp();
++  }
+ }
+ 
+ void CustomizeChromePageHandler::FileSelectionCanceled() {
+diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/wallpaper_search/BUILD.gn b/chrome/browser/ui/webui/side_panel/customize_chrome/wallpaper_search/BUILD.gn
+index 0679e7a..b9ce6c4 100644
+--- a/chrome/browser/ui/webui/side_panel/customize_chrome/wallpaper_search/BUILD.gn
++++ b/chrome/browser/ui/webui/side_panel/customize_chrome/wallpaper_search/BUILD.gn
+@@ -65,10 +65,18 @@
+   sources = [ "wallpaper_search_interactive_uitest.cc" ]
+   deps = [
+     ":wallpaper_search",
++    "//chrome/app:command_ids",
++    "//chrome/browser/extensions:test_support",
+     "//chrome/browser/optimization_guide:test_support",
++    "//chrome/browser/ui:browser_commands",
++    "//chrome/browser/ui/side_panel:side_panel_views_dependent",
++    "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/webui/feedback",
+     "//chrome/test:test_support",
+     "//content/test:test_support",
++    "//extensions:test_support",
++    "//extensions/browser",
+     "//testing/gtest",
++    "//ui/actions:actions_headers",
+   ]
+ }
 diff --git a/chrome/browser/ui/webui/whats_new/whats_new_registrar.cc b/chrome/browser/ui/webui/whats_new/whats_new_registrar.cc
 index 352d96d6..c33bfd5 100644
 --- a/chrome/browser/ui/webui/whats_new/whats_new_registrar.cc
