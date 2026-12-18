@@ -1,10 +1,10 @@
 Chromium 160.0.8195.78 + the later changes of its release branch, up to
-988b848890433baba5c5860b1fb065a1bc13d08a (refs/branch-heads/8195@{#1885}), for the
+1e53b66fdfc799a68e9bfbe92b6ed3c5f5933ff9 (refs/branch-heads/8195@{#1886}), for the
 160.0.8195.78 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.78.patch). The newest change it carries is
-8195@{#1885}.
+8195@{#1886}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..988b84889043 (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..1e53b66fdfc7 (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.78
 tree's files): left out are files not in the release tarball,
@@ -20,9 +20,10 @@ Commits contributing to it (oldest first):
   5d4725095d0b [M160] [LockedState] Check IsLocked() instead of IsLockedFullscreen() (8195@{#1883})
   5632a4bcea43 [M160] [Focus] Register What's New Module for TabGroupsFocusing (8195@{#1884})
   988b84889043 [M160] Disallow createLink in plain text (8195@{#1885})
+  1e53b66fdfc7 [M160] Schedule layout tree update for dirty OrderedScopeTree scopes (8195@{#1886})
 
 Checked: applies to the 160.0.8195.78 tree; every patched file is byte-identical to its
-version at 988b84889043.
+version at 1e53b66fdfc7.
 
 Apply with git apply.
 
@@ -710,6 +711,120 @@ index acd5344..96db46c 100644
    int compressed_write_len_ = 0;
    int finalize_remaining_ = 0;
    int finalize_rounds_ = 0;
+diff --git a/third_party/blink/renderer/core/css/ordered_scope_tree.h b/third_party/blink/renderer/core/css/ordered_scope_tree.h
+index a4e8be1..5bd7a7ef 100644
+--- a/third_party/blink/renderer/core/css/ordered_scope_tree.h
++++ b/third_party/blink/renderer/core/css/ordered_scope_tree.h
+@@ -6,6 +6,8 @@
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_CSS_ORDERED_SCOPE_TREE_H_
+ 
+ #include "third_party/blink/renderer/core/css/ordered_scope.h"
++#include "third_party/blink/renderer/core/css/style_engine.h"
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+@@ -129,10 +131,10 @@
+ 
+     // Mark parent dirty if items or children were moved.
+     if (parent_has_changed) {
+-      UpdateOutermostDirtyScope(parent_scope);
++      UpdateOutermostDirtyScope(parent_scope, element.GetDocument());
+     }
+     // Always mark new scope as dirty to update subscriptions.
+-    UpdateOutermostDirtyScope(new_scope);
++    UpdateOutermostDirtyScope(new_scope, element.GetDocument());
+     return new_scope;
+   }
+ 
+@@ -148,6 +150,10 @@
+     RemoveScopeForElementInternal(element, /*reattach_to_parent=*/false);
+   }
+ 
++  bool NeedsUpdate() const { return outermost_dirty_scope_ != nullptr; }
++
++  void ClearDirtyScope() { outermost_dirty_scope_ = nullptr; }
++
+   // Updates all items starting from the outermost dirty scope.
+   void UpdateItems() {
+     if (outermost_dirty_scope_) {
+@@ -157,13 +163,24 @@
+   }
+ 
+   // Marks a scope as needing updates. Tracks the outermost dirty scope.
+-  void UpdateOutermostDirtyScope(ScopeType* scope) {
+-    if (!outermost_dirty_scope_) {
+-      outermost_dirty_scope_ = scope;
++  void UpdateOutermostDirtyScope(ScopeType* scope, Document& document) {
++    if (!scope) {
+       return;
+     }
+-    outermost_dirty_scope_ = blink::ordered_scope_internal::FindCommonAncestor(
+-        outermost_dirty_scope_.Get(), scope);
++    if (document.GetStyleEngine().InScrollMarkersAttachment()) {
++      // We don't support updates after layout, and scroll-markers are special
++      // that they attach LayoutObjects during layout. Need to just ignore
++      // updating quotes in ::scroll-markers for now.
++      return;
++    }
++    if (!outermost_dirty_scope_) {
++      outermost_dirty_scope_ = scope;
++    } else {
++      outermost_dirty_scope_ =
++          blink::ordered_scope_internal::FindCommonAncestor(
++              outermost_dirty_scope_.Get(), scope);
++    }
++    document.ScheduleLayoutTreeUpdateIfNeeded();
+   }
+ 
+   void Trace(Visitor* visitor) const {
+@@ -210,7 +227,7 @@
+       return;
+     }
+     ScopeType* scope = it->value.Get();
+-    UpdateOutermostDirtyScope(scope->Parent());
++    UpdateOutermostDirtyScope(scope->Parent(), element.GetDocument());
+     if (reattach_to_parent) {
+       scope->ReattachToParent();
+     } else {
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index 08d1c2ea..f328ff7f 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -1149,6 +1149,7 @@
+   }
+   environment_variables_ = nullptr;
+   style_containment_scope_tree_ = nullptr;
++  scroll_target_group_scope_tree_ = nullptr;
+   inspector_style_sheet_list_.clear();
+ }
+ 
+@@ -4400,6 +4401,12 @@
+     UpdateCounters();
+   } else {
+     style_recalc_root_.Clear();
++    if (StyleContainmentScopeTree* tree = GetStyleContainmentScopeTree()) {
++      tree->ClearDirtyScope();
++    }
++    if (ScrollTargetGroupScopeTree* tree = GetScrollTargetGroupScopeTree()) {
++      tree->ClearDirtyScope();
++    }
+   }
+   UpdateColorSchemeBackground();
+   GetStyleResolver().PropagateStyleToViewport();
+@@ -4945,7 +4952,11 @@
+ 
+ bool StyleEngine::NeedsFullStyleUpdate() const {
+   return NeedsActiveStyleUpdate() || IsViewportStyleDirty() ||
+-         viewport_unit_dirty_flags_ || is_env_dirty_;
++         viewport_unit_dirty_flags_ || is_env_dirty_ ||
++         (style_containment_scope_tree_ &&
++          style_containment_scope_tree_->NeedsUpdate()) ||
++         (scroll_target_group_scope_tree_ &&
++          scroll_target_group_scope_tree_->NeedsUpdate());
+ }
+ 
+ void StyleEngine::PropagateWritingModeAndDirectionToHTMLRoot() {
 diff --git a/third_party/blink/renderer/core/display_lock/display_lock_context.h b/third_party/blink/renderer/core/display_lock/display_lock_context.h
 index 56291ce9..123a56a 100644
 --- a/third_party/blink/renderer/core/display_lock/display_lock_context.h
@@ -868,6 +983,19 @@ index ff93b5b..b646def 100644
      context->NotifyForcedUpdateScopeStarted(phase_, emit_warnings_);
    }
  }
+diff --git a/third_party/blink/renderer/core/dom/pseudo_element.cc b/third_party/blink/renderer/core/dom/pseudo_element.cc
+index 445008f..ca12836 100644
+--- a/third_party/blink/renderer/core/dom/pseudo_element.cc
++++ b/third_party/blink/renderer/core/dom/pseudo_element.cc
+@@ -713,7 +713,7 @@
+         StyleContainmentScope* scope =
+             tree.FindOrCreateEnclosingScopeForElement(*this);
+         scope->AttachItem(*To<LayoutQuote>(child));
+-        tree.UpdateOutermostDirtyScope(scope);
++        tree.UpdateOutermostDirtyScope(scope, GetDocument());
+       }
+       if (auto* layout_counter = DynamicTo<LayoutCounter>(child)) {
+         if (context.counters_context.AttachmentRootIsDocumentElement()) {
 diff --git a/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc b/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc
 index 5d389342..29523dc 100644
 --- a/third_party/blink/renderer/core/editing/commands/composite_edit_command.cc
@@ -911,6 +1039,41 @@ index bdb4c85..dde6f30 100644
   public:
    CreateLinkCommand(Document&, const String& link_url);
  
+diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third_party/blink/renderer/core/html/html_anchor_element.cc
+index 79fbccbd..5680a2c 100644
+--- a/third_party/blink/renderer/core/html/html_anchor_element.cc
++++ b/third_party/blink/renderer/core/html/html_anchor_element.cc
+@@ -710,7 +710,7 @@
+   }
+ 
+   scope->AttachItem(*this);
+-  tree->UpdateOutermostDirtyScope(scope);
++  tree->UpdateOutermostDirtyScope(scope, GetDocument());
+ }
+ 
+ void HTMLAnchorElement::ClearScrollTargetGroupMembership() {
+diff --git a/third_party/blink/renderer/core/layout/layout_quote.cc b/third_party/blink/renderer/core/layout/layout_quote.cc
+index d610775c..21868918 100644
+--- a/third_party/blink/renderer/core/layout/layout_quote.cc
++++ b/third_party/blink/renderer/core/layout/layout_quote.cc
+@@ -59,7 +59,7 @@
+     GetDocument()
+         .GetStyleEngine()
+         .EnsureStyleContainmentScopeTree()
+-        .UpdateOutermostDirtyScope(scope_);
++        .UpdateOutermostDirtyScope(scope_, GetDocument());
+     scope_->DetachItem(*this);
+   }
+   LayoutInline::WillBeDestroyed(style);
+@@ -72,7 +72,7 @@
+     GetDocument()
+         .GetStyleEngine()
+         .EnsureStyleContainmentScopeTree()
+-        .UpdateOutermostDirtyScope(scope_);
++        .UpdateOutermostDirtyScope(scope_, GetDocument());
+     scope_->DetachItem(*this);
+   }
+ }
 diff --git a/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.cc b/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.cc
 index 87cddd6..939a21d 100644
 --- a/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.cc

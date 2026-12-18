@@ -201,13 +201,14 @@ BDEPEND+=" >=dev-util/chromium-node-modules-160.1-r1:160"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.78 tag, up to #1885 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.78 tag, up to #1886 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), V8's wasm try_table catch depth validation (crbug 595674994; on 161's V8), the
 # context menu's initiator origin from PDF processes (crbug 596489066; on 161), Skia's
 # Fontations sbix flip/dupe glyph handling (crbug 592810715; on 161's Skia), Isolated
 # Mode's extension settings behind a feature flag (crbug 597903311; on 161), V8's bounds
-# checks when growing a WebAssembly memory (crbug 593738673; on 161's V8).
+# checks when growing a WebAssembly memory (crbug 593738673; on 161's V8) and the form
+# validation bubble's positioning through box reflections (crbug 593423267; on 161).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.78-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -216,6 +217,7 @@ CHROMIUM_FIXES=(
 	chromium-160-skia-fontations-sbix-redirections.patch
 	chromium-160-isolated-mode-extension-settings-flag.patch
 	chromium-160-v8-wasm-memory-grow-underflow.patch
+	chromium-160-validation-message-overlay-reflection-uaf.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
