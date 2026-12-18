@@ -201,7 +201,7 @@ BDEPEND+=" >=dev-util/chromium-node-modules-160.1-r1:160"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.78 tag, up to #1895 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.78 tag, up to #1898 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), V8's wasm try_table catch depth validation (crbug 595674994; on 161's V8), the
 # context menu's initiator origin from PDF processes (crbug 596489066; on 161), Skia's
@@ -211,7 +211,7 @@ KEYWORDS="~amd64 ~arm64"
 # validation bubble's positioning through box reflections (crbug 593423267; on 161), Blink
 # wrapper creation running JavaScript (crbugs 594274469/594074947; on 161), Dawn's guards
 # against PowerVR's Vulkan shader compiler (crbugs 594316115/520781435; on 161's Dawn) and
-# fetch() integrity checks completing in a frozen context (crbug 595877476; on 161).
+# response body state changes in a frozen context (crbug 595881170; on 161).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.78-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -223,7 +223,7 @@ CHROMIUM_FIXES=(
 	chromium-160-validation-message-overlay-reflection-uaf.patch
 	chromium-160-blink-wrapper-creation-disallow-js.patch
 	chromium-160-dawn-powervr-guard-control-flow.patch
-	chromium-160-fetch-integrity-verifier-frozen-context.patch
+	chromium-160-body-stream-buffer-frozen-context.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
