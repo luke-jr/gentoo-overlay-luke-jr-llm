@@ -201,7 +201,7 @@ BDEPEND+=" >=dev-util/chromium-node-modules-160.1-r1:160"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.78 tag, up to #1885 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.78 tag, up to #1886 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), V8's wasm try_table catch depth validation (crbug 595674994; on 161's V8), the
 # context menu's initiator origin from PDF processes (crbug 596489066; on 161), Skia's
