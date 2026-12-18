@@ -1,10 +1,10 @@
 Chromium 160.0.8195.78 + the later changes of its release branch, up to
-8452d90c800217e02d39eb6a40ba329284ac69d6 (refs/branch-heads/8195@{#1911}), for the
+e18b37b3a8a21ce99cdfc48d28359ef3bef4f1f7 (refs/branch-heads/8195@{#1913}), for the
 160.0.8195.78 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.78.patch). The newest change it carries is
-8195@{#1911}.
+8195@{#1912}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..8452d90c8002 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..e18b37b3a8a2 and the
 dependencies whose DEPS revision changed: ANGLE 1874dec569e3..f427441bf911 (under
 third_party/angle/), Dawn 906458871d19..cd8437460546 (under third_party/dawn/), Skia
 834177a8f823..55ad93ee3cf7 (under third_party/skia/), V8 450c1cf7be67..8c89f153c444 (under
@@ -37,6 +37,7 @@ Commits contributing to it (oldest first):
   09c2d7a6eff7 [M160] Take the MenuButton pressed lock before showing the menu (8195@{#1909})
   aeefe8b15d4d [M160] [WebUI] Fix TrackedElementHandler teardown re-entrancy (8195@{#1910})
   8452d90c8002 [M160] Cancel pending messages in RTCDataChannel::Dispose (8195@{#1911})
+  910b6a41eee0 [M160] Fix reentrant Promise rejection in FaceDetector and TextDetector (8195@{#1912})
 Dependency commits of those rolls that touch kept files:
   f427441bf911 [M160] Do not restore lost context in SetContextCurrent (ANGLE: src/libGLESv2/global_state.cpp)
   cd8437460546 🌺 [M160] [cts] Suppress origins_and_extents flakes on Intel UHD 630 Ubuntu (Dawn: webgpu-cts/expectations.txt)
@@ -45,7 +46,7 @@ Dependency commits of those rolls that touch kept files:
   8c89f153c444 Version 16.0.141.29 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.78 tree; every patched file is byte-identical to its
-version at 8452d90c8002 (or ANGLE's f427441bf911) (or Dawn's cd8437460546) (or Skia's
+version at e18b37b3a8a2 (or ANGLE's f427441bf911) (or Dawn's cd8437460546) (or Skia's
 55ad93ee3cf7) (or V8's 8c89f153c444).
 
 Apply with git apply.
@@ -2576,6 +2577,98 @@ index 9107b72..5f57924 100644
        scoped_refptr<blink::WebRtcMediaStreamTrackAdapter>>;
  
    // Invoke on the main thread.
+diff --git a/third_party/blink/renderer/modules/shapedetection/face_detector.cc b/third_party/blink/renderer/modules/shapedetection/face_detector.cc
+index efda8df..9f6d9ad 100644
+--- a/third_party/blink/renderer/modules/shapedetection/face_detector.cc
++++ b/third_party/blink/renderer/modules/shapedetection/face_detector.cc
+@@ -10,7 +10,6 @@
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+-#include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_detected_face.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_face_detector_options.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_landmark.h"
+@@ -138,22 +137,21 @@
+ }
+ 
+ void FaceDetector::OnFaceServiceConnectionError() {
+-  for (const auto& request : face_service_requests_) {
++  face_service_.reset();
++
++  HeapHashSet<Member<ScriptPromiseResolver<IDLSequence<DetectedFace>>>>
++      requests;
++  requests.swap(face_service_requests_);
++  for (const auto& request : requests) {
+     // Check if callback's resolver is still valid.
+     if (!IsInParallelAlgorithmRunnable(request->GetExecutionContext(),
+                                        request->GetScriptState())) {
+       continue;
+     }
+-    // Enter into resolver's context to support creating DOMException.
+-    ScriptState::Scope script_state_scope(request->GetScriptState());
+ 
+-    request->Reject(V8ThrowDOMException::CreateOrDie(
+-        request->GetScriptState()->GetIsolate(),
+-        DOMExceptionCode::kNotSupportedError,
+-        "Face Detection not implemented."));
++    request->RejectWithDOMException(DOMExceptionCode::kNotSupportedError,
++                                    "Face Detection not implemented.");
+   }
+-  face_service_requests_.clear();
+-  face_service_.reset();
+ }
+ 
+ void FaceDetector::Trace(Visitor* visitor) const {
+diff --git a/third_party/blink/renderer/modules/shapedetection/text_detector.cc b/third_party/blink/renderer/modules/shapedetection/text_detector.cc
+index 0f67bb5..1dc5d12 100644
+--- a/third_party/blink/renderer/modules/shapedetection/text_detector.cc
++++ b/third_party/blink/renderer/modules/shapedetection/text_detector.cc
+@@ -8,7 +8,6 @@
+ 
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+-#include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_detected_text.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_point_2d.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+@@ -133,6 +132,8 @@
+ }
+ 
+ void TextDetector::OnTextServiceConnectionError() {
++  text_service_.reset();
++
+   if (auto* resolver = create_request_.Release()) {
+     if (IsInParallelAlgorithmRunnable(resolver->GetExecutionContext(),
+                                       resolver->GetScriptState())) {
+@@ -140,22 +141,18 @@
+                                        "Text Detection not implemented.");
+     }
+   }
+-  for (const auto& request : text_service_requests_) {
++  HeapHashSet<Member<ScriptPromiseResolverBase>> requests;
++  requests.swap(text_service_requests_);
++  for (const auto& request : requests) {
+     // Check if callback's resolver is still valid.
+     if (!IsInParallelAlgorithmRunnable(request->GetExecutionContext(),
+                                        request->GetScriptState())) {
+       continue;
+     }
+-    // Enter into resolver's context to support creating DOMException.
+-    ScriptState::Scope script_state_scope(request->GetScriptState());
+ 
+-    request->Reject(V8ThrowDOMException::CreateOrDie(
+-        request->GetScriptState()->GetIsolate(),
+-        DOMExceptionCode::kNotSupportedError,
+-        "Text Detection not implemented."));
++    request->RejectWithDOMException(DOMExceptionCode::kNotSupportedError,
++                                    "Text Detection not implemented.");
+   }
+-  text_service_requests_.clear();
+-  text_service_.reset();
+ }
+ 
+ void TextDetector::Trace(Visitor* visitor) const {
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
 index f8bd1d8..5cf7f31 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
