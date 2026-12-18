@@ -207,7 +207,8 @@ KEYWORDS="~amd64 ~arm64"
 # context menu's initiator origin from PDF processes (crbug 596489066; on 161), Skia's
 # Fontations sbix flip/dupe glyph handling (crbug 592810715; on 161's Skia), Isolated
 # Mode's extension settings behind a feature flag (crbug 597903311; on 161), V8's bounds
-# checks when growing a WebAssembly memory (crbug 593738673; on 161's V8).
+# checks when growing a WebAssembly memory (crbug 593738673; on 161's V8) and the form
+# validation bubble's positioning through box reflections (crbug 593423267; on 161).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.78-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -216,6 +217,7 @@ CHROMIUM_FIXES=(
 	chromium-160-skia-fontations-sbix-redirections.patch
 	chromium-160-isolated-mode-extension-settings-flag.patch
 	chromium-160-v8-wasm-memory-grow-underflow.patch
+	chromium-160-validation-message-overlay-reflection-uaf.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
