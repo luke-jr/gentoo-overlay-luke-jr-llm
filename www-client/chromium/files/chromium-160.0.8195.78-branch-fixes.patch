@@ -1,10 +1,10 @@
 Chromium 160.0.8195.78 + the later changes of its release branch, up to
-c808c3515bc94e397dce378fb9af4d174e2e1bb8 (refs/branch-heads/8195@{#1905}), for the
+8452d90c800217e02d39eb6a40ba329284ac69d6 (refs/branch-heads/8195@{#1911}), for the
 160.0.8195.78 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.78.patch). The newest change it carries is
-8195@{#1905}.
+8195@{#1911}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..c808c3515bc9 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..8452d90c8002 and the
 dependencies whose DEPS revision changed: ANGLE 1874dec569e3..f427441bf911 (under
 third_party/angle/), Dawn 906458871d19..cd8437460546 (under third_party/dawn/), Skia
 834177a8f823..55ad93ee3cf7 (under third_party/skia/), V8 450c1cf7be67..8c89f153c444 (under
@@ -32,6 +32,11 @@ Commits contributing to it (oldest first):
   e1671c92cd16 [M160] [editing] Isolate ReplacementFragment test rendering for text controls (8195@{#1902})
   fcc90fd081d4 [M160] Validate cached assigned slot in FlatTreeParentForChildDirty (8195@{#1904})
   c808c3515bc9 [M160] [CUJ] Fix UAF After Disabling NTP Extension in Customize Chrome (8195@{#1905})
+  f2dab97d9c7a [M160] [DisplayLock] Propagate blocked dirty bits when layout is allowed (8195@{#1907})
+  54437dad757c [M160] Fix UAF in ValidationMessageOverlayDelegate::AdjustBubblePosition (8195@{#1908})
+  09c2d7a6eff7 [M160] Take the MenuButton pressed lock before showing the menu (8195@{#1909})
+  aeefe8b15d4d [M160] [WebUI] Fix TrackedElementHandler teardown re-entrancy (8195@{#1910})
+  8452d90c8002 [M160] Cancel pending messages in RTCDataChannel::Dispose (8195@{#1911})
 Dependency commits of those rolls that touch kept files:
   f427441bf911 [M160] Do not restore lost context in SetContextCurrent (ANGLE: src/libGLESv2/global_state.cpp)
   cd8437460546 🌺 [M160] [cts] Suppress origins_and_extents flakes on Intel UHD 630 Ubuntu (Dawn: webgpu-cts/expectations.txt)
@@ -40,7 +45,7 @@ Dependency commits of those rolls that touch kept files:
   8c89f153c444 Version 16.0.141.29 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.78 tree; every patched file is byte-identical to its
-version at c808c3515bc9 (or ANGLE's f427441bf911) (or Dawn's cd8437460546) (or Skia's
+version at 8452d90c8002 (or ANGLE's f427441bf911) (or Dawn's cd8437460546) (or Skia's
 55ad93ee3cf7) (or V8's 8c89f153c444).
 
 Apply with git apply.
@@ -1015,7 +1020,7 @@ index a4e8be1..5bd7a7ef 100644
        scope->ReattachToParent();
      } else {
 diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
-index 08d1c2ea..f328ff7f 100644
+index 08d1c2ea..a5cfd77d 100644
 --- a/third_party/blink/renderer/core/css/style_engine.cc
 +++ b/third_party/blink/renderer/core/css/style_engine.cc
 @@ -1149,6 +1149,7 @@
@@ -1052,8 +1057,244 @@ index 08d1c2ea..f328ff7f 100644
  }
  
  void StyleEngine::PropagateWritingModeAndDirectionToHTMLRoot() {
+@@ -5171,6 +5182,14 @@
+   if (InContainerQueryStyleRecalc()) {
+     return true;
+   }
++  if (InPositionTryStyleRecalc()) {
++    // Speculative @position-try fallback can't skip style, because a fallback
++    // that overflows and reverts before laying out descendants can leave a
++    // skipped size container inside a subtree that will no longer be laid out
++    // (for example, a content-visibility: auto lock temporarily allowed by an
++    // anchored() scroll-marker-group rule), so its recalc would never resume.
++    return false;
++  }
+   if (LocalFrameView* view = GetDocument().View()) {
+     // Existing layout roots before starting style recalc may end up being
+     // inside skipped subtrees if we allowed skipping. If we start out with an
+diff --git a/third_party/blink/renderer/core/display_lock/display_lock_context.cc b/third_party/blink/renderer/core/display_lock/display_lock_context.cc
+index 3f18708ba..e3659748c 100644
+--- a/third_party/blink/renderer/core/display_lock/display_lock_context.cc
++++ b/third_party/blink/renderer/core/display_lock/display_lock_context.cc
+@@ -87,6 +87,9 @@
+   if (state_ == state) {
+     return;
+   }
++  const bool was_style_allowed = ShouldStyleChildrenWithoutAccessibility();
++  const bool was_layout_allowed = ShouldLayoutChildrenWithoutAccessibility();
++  const bool was_prepaint_allowed = ShouldPrePaintChildren();
+   state_ = state;
+   base::AutoReset<bool> scope(&set_requested_state_scope_, true);
+   switch (state_) {
+@@ -122,6 +125,11 @@
+   // Note that we call this here since the |state_| change is a render affecting
+   // state, but is tracked independently.
+   NotifyRenderAffectingStateChanged();
++  if (RuntimeEnabledFeatures::
++          DisplayLockPropagateDirtyBitsWhenAllowedEnabled()) {
++    MarkNewlyAllowedLifecyclePhasesIfNeeded(
++        was_style_allowed, was_layout_allowed, was_prepaint_allowed);
++  }
+ 
+   // Since our state changed, check if we need to create a scoped force update
+   // object. This is only needed if a lock is requested: there is nothing to
+@@ -380,7 +388,7 @@
+ bool DisplayLockContext::ShouldActivateForScreenReader() const {
+   return document_->GetStyleEngine().SkippedContainerRecalc() &&
+          IsActivatable(DisplayLockActivationReason::kAccessibility) &&
+-         IsScreenReaderActive();
++         ShouldAllowStyleForAccessibility(*document_);
+ }
+ 
+ void DisplayLockContext::DidLayoutChildren() {
+@@ -498,28 +506,33 @@
+   DCHECK_LT(static_cast<int>(old_phase), static_cast<int>(new_phase));
+ 
+   auto old_forced_info = forced_info_;
++  const bool was_style_allowed = ShouldStyleChildrenWithoutAccessibility();
++  const bool was_layout_allowed = ShouldLayoutChildrenWithoutAccessibility();
++  const bool was_prepaint_allowed = ShouldPrePaintChildren();
+   forced_info_.end(old_phase);
+   forced_info_.start(new_phase);
+   if (IsLocked()) {
+-    // Now that the update is forced, we should ensure that style layout, and
+-    // prepaint code can reach it via dirty bits. Note that paint isn't a part
+-    // of this, since |forced_info_| doesn't force paint to happen. See
+-    // ShouldPaint(). Also, we could have forced a lock from SetRequestedState
+-    // during a style update. If that's the case, don't mark style as dirty
+-    // from within style recalc. We rely on `TakeBlockedStyleRecalcChange`
+-    // to be called from self style recalc.
+-    if (CanDirtyStyle() &&
+-        !old_forced_info.is_forced(ForcedPhase::kStyleAndLayoutTree) &&
+-        forced_info_.is_forced(ForcedPhase::kStyleAndLayoutTree)) {
+-      MarkForStyleRecalcIfNeeded();
+-    }
+-    if (!old_forced_info.is_forced(ForcedPhase::kLayout) &&
+-        forced_info_.is_forced(ForcedPhase::kLayout)) {
+-      MarkForLayoutIfNeeded();
+-    }
+-    if (!old_forced_info.is_forced(ForcedPhase::kPrePaint) &&
+-        forced_info_.is_forced(ForcedPhase::kPrePaint)) {
+-      MarkForPrePaintIfNeeded();
++    // Now that the update is forced, ensure that newly allowed style, layout,
++    // and pre-paint phases can reach this element via dirty bits. Note that
++    // paint isn't part of this since |forced_info_| doesn't force paint.
++    if (RuntimeEnabledFeatures::
++            DisplayLockPropagateDirtyBitsWhenAllowedEnabled()) {
++      MarkNewlyAllowedLifecyclePhasesIfNeeded(
++          was_style_allowed, was_layout_allowed, was_prepaint_allowed);
++    } else {
++      if (CanDirtyStyle() &&
++          !old_forced_info.is_forced(ForcedPhase::kStyleAndLayoutTree) &&
++          forced_info_.is_forced(ForcedPhase::kStyleAndLayoutTree)) {
++        MarkForStyleRecalcIfNeeded();
++      }
++      if (!old_forced_info.is_forced(ForcedPhase::kLayout) &&
++          forced_info_.is_forced(ForcedPhase::kLayout)) {
++        MarkForLayoutIfNeeded();
++      }
++      if (!old_forced_info.is_forced(ForcedPhase::kPrePaint) &&
++          forced_info_.is_forced(ForcedPhase::kPrePaint)) {
++        MarkForPrePaintIfNeeded();
++      }
+     }
+ 
+     if (emit_warnings && document_ &&
+@@ -712,7 +725,7 @@
+     // Ensure any layout-type specific caches are dirty.
+     layout_object->SetGridPlacementDirty(true);
+ 
+-    if (child_layout_was_blocked_ || HasStashedScrollOffset()) {
++    if (child_layout_was_blocked_ || NeedsLayoutDueToScrollOffsets()) {
+       // We've previously blocked a child traversal when doing self-layout for
+       // the locked element, so we're marking it with child-needs-layout so that
+       // it will traverse to the locked element and do the child traversal
+@@ -738,9 +751,11 @@
+         layout_object->MarkContainerChainForLayout();
+       }
+     } else {
+-      // Since the dirty layout propagation stops at the locked element, we need
+-      // to mark its ancestors as dirty here so that it will be traversed to on
+-      // the next layout.
++      // Ensure full child layout rather than simplified-only layout (so caches
++      // invalidated above are recomputed), then explicitly mark the container
++      // chain since SetChildNeedsLayout(kMarkContainerChain) skips ancestors
++      // when ChildNeedsFullLayout() was already true at the locked boundary.
++      layout_object->SetChildNeedsLayout(kMarkOnlyThis);
+       layout_object->MarkContainerChainForLayout();
+     }
+     return true;
+@@ -748,6 +763,44 @@
+   return false;
+ }
+ 
++void DisplayLockContext::MarkNewlyAllowedLifecyclePhasesIfNeeded(
++    bool was_style_allowed,
++    bool was_layout_allowed,
++    bool was_prepaint_allowed) {
++  // Even while `is_locked_` remains true, individual child lifecycle phases can
++  // transition from blocked to allowed (for example, via forced scopes, forced
++  // activatable locks, or a content-visibility: auto lock under a
++  // scroll-marker-group scroller). Because Unlock() did not run, propagate any
++  // dirty bits that were previously blocked at this lock boundary.
++  // Note that we may be called during style recalc (or SetRequestedState); in
++  // that case CanDirtyStyle() is false and child style traversal relies on
++  // TakeBlockedStyleRecalcChange() from self style recalc.
++  if (!IsLocked() || !ConnectedToView()) {
++    return;
++  }
++  if (!was_style_allowed && ShouldStyleChildrenWithoutAccessibility() &&
++      CanDirtyStyle()) {
++    MarkForStyleRecalcIfNeeded();
++  }
++  if (!was_layout_allowed && ShouldLayoutChildrenWithoutAccessibility()) {
++    MarkForLayoutIfNeeded();
++  }
++  if (!was_prepaint_allowed && ShouldPrePaintChildren()) {
++    MarkForPrePaintIfNeeded();
++  }
++}
++
++void DisplayLockContext::NotifyStyleWasSkippedForContainer() {
++  // Forced update scopes upgrade to forcing layout elsewhere, but when a screen
++  // reader is active style recalc runs without a forced scope and a skipped
++  // size container flips ShouldActivateForScreenReader() to allow child layout.
++  // Propagate blocked layout dirty bits so layout visits the container and
++  // resumes style.
++  if (IsLocked() && ConnectedToView() && ShouldActivateForScreenReader()) {
++    MarkForLayoutIfNeeded();
++  }
++}
++
+ bool DisplayLockContext::MarkForPrePaintIfNeeded() {
+   // TODO(vmpstr): We should add a compositing phase for proper bookkeeping.
+   bool compositing_dirtied = MarkForCompositingUpdatesIfNeeded();
+@@ -853,7 +906,7 @@
+ bool DisplayLockContext::IsElementDirtyForLayout() const {
+   if (auto* layout_object = element_->GetLayoutObject()) {
+     return layout_object->NeedsLayout() || child_layout_was_blocked_ ||
+-           HasStashedScrollOffset();
++           NeedsLayoutDueToScrollOffsets();
+   }
+   return false;
+ }
+@@ -1375,6 +1428,26 @@
+   NotifyRenderAffectingStateChanged();
+ }
+ 
++void DisplayLockContext::SetHasScrollerWithScrollMarkerGroup(bool flag) {
++  // This function marks layout dirty when layout becomes allowed, so it must
++  // only be called during style recalc (where child style continues in the
++  // current pass and layout invalidation is allowed).
++  CHECK(document_->InStyleRecalc());
++  CHECK(!document_->InvalidationDisallowed());
++  if (HasScrollerWithScrollMarkerGroup() == flag) {
++    return;
++  }
++  const bool was_layout_allowed = ShouldLayoutChildrenWithoutAccessibility();
++  render_affecting_state_[static_cast<int>(
++      RenderAffectingState::kHasScrollerWithScrollMarkerGroup)] = flag;
++  if (RuntimeEnabledFeatures::
++          DisplayLockPropagateDirtyBitsWhenAllowedEnabled() &&
++      IsLocked() && ConnectedToView() && !was_layout_allowed &&
++      ShouldLayoutChildrenWithoutAccessibility()) {
++    MarkForLayoutIfNeeded();
++  }
++}
++
+ void DisplayLockContext::NotifyRenderAffectingStateChanged() {
+   auto state = [this](RenderAffectingState state) {
+     return render_affecting_state_[static_cast<int>(state)];
+@@ -1525,6 +1598,12 @@
+   return stashed_scroll_offset_.has_value();
+ }
+ 
++bool DisplayLockContext::NeedsLayoutDueToScrollOffsets() const {
++  // Stashed scroll offsets are only restored in DidLayoutChildren() once
++  // unlocked.
++  return !is_locked_ && HasStashedScrollOffset();
++}
++
+ bool DisplayLockContext::ActivatableDisplayLocksForced() const {
+   return document_->GetDisplayLockDocumentState().ActivatableDisplayLocksForced(
+       IsAuto());
+@@ -1534,9 +1613,11 @@
+   SetRenderAffectingState(RenderAffectingState::kDescendantIsAnchorTarget, val);
+ }
+ 
+-bool DisplayLockContext::IsScreenReaderActive() const {
+-  return document_->ExistingAXObjectCache() &&
+-         document_->ExistingAXObjectCache()->IsScreenReaderActive();
++// static
++bool DisplayLockContext::ShouldAllowStyleForAccessibility(
++    const Document& document) {
++  return document.ExistingAXObjectCache() &&
++         document.ExistingAXObjectCache()->IsScreenReaderActive();
+ }
+ 
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/core/display_lock/display_lock_context.h b/third_party/blink/renderer/core/display_lock/display_lock_context.h
-index 56291ce9..123a56a 100644
+index 56291ce9..d08e5fcd 100644
 --- a/third_party/blink/renderer/core/display_lock/display_lock_context.h
 +++ b/third_party/blink/renderer/core/display_lock/display_lock_context.h
 @@ -6,8 +6,10 @@
@@ -1067,7 +1308,157 @@ index 56291ce9..123a56a 100644
  #include "third_party/blink/renderer/core/core_export.h"
  #include "third_party/blink/renderer/core/css/style_recalc_change.h"
  #include "third_party/blink/renderer/core/dom/node_rare_data_field.h"
-@@ -481,13 +483,17 @@
+@@ -90,41 +92,22 @@
+   void NotifyIsNotIntersectingViewport();
+ 
+   // Lifecycle state functions.
++  // Returns true if style and layout tree updates are allowed for children,
++  // either because the lock allows child style directly or because this lock is
++  // activatable for accessibility and accessibility requires child style.
+   ALWAYS_INLINE bool ShouldStyleChildren() const {
+-    // Any of the following allows style:
+-    // - This isn't locked.
+-    // - Style and layout tree are forced for this lock.
+-    // - This is an activatable lock and activatable locks of this type are
+-    //   forced.
+-    // - This is content-visibility: auto within an element with a non-none
+-    //   scroll-marker-group property.
+-    // - This is an activatable for a11y lock and a11y is enabled.
+-    return !is_locked_ ||
+-           forced_info_.is_forced(ForcedPhase::kStyleAndLayoutTree) ||
+-           (IsActivatable(DisplayLockActivationReason::kAny) &&
+-            ActivatableDisplayLocksForced()) ||
+-           (IsAuto() && HasScrollerWithScrollMarkerGroup()) ||
++    return ShouldStyleChildrenWithoutAccessibility() ||
+            (IsActivatable(DisplayLockActivationReason::kAccessibility) &&
+-            IsScreenReaderActive());
++            ShouldAllowStyleForAccessibility(*document_));
+   }
+ 
+   void DidStyleSelf();
+   void DidStyleChildren();
++  // Returns true if layout is allowed for children, either because the lock
++  // allows child layout directly or because a screen reader is active during a
++  // container query update.
+   ALWAYS_INLINE bool ShouldLayoutChildren() const {
+-    // Any of the following allows layout:
+-    // - This isn't locked.
+-    // - Layout is forced for this lock.
+-    // - This is an activatable lock and activatable locks of this type are
+-    //   forced.
+-    // - We're doing a container query, and one of the following is true:
+-    //   - This is content-visibility: auto within an element with a non-none
+-    //     scroll-marker-group property.
+-    //   - This is an activatable for a11y lock and a11y is enabled.
+-    // TODO(400977357): Optimize layout for the scroll-marker-group cases.
+-    bool should = !is_locked_ || forced_info_.is_forced(ForcedPhase::kLayout) ||
+-                  (IsActivatable(DisplayLockActivationReason::kAny) &&
+-                   ActivatableDisplayLocksForced()) ||
+-                  (IsAuto() && HasScrollerWithScrollMarkerGroup()) ||
++    bool should = ShouldLayoutChildrenWithoutAccessibility() ||
+                   ShouldActivateForScreenReader();
+     // Should only lay out if style recalc is allowed.
+     DCHECK(!should || ShouldStyleChildren());
+@@ -233,9 +216,9 @@
+   void DidForceActivatableDisplayLocks() {
+     if (IsLocked() && IsActivatable(DisplayLockActivationReason::kAny) &&
+         ActivatableDisplayLocksForced()) {
+-      MarkForStyleRecalcIfNeeded();
+-      MarkForLayoutIfNeeded();
+-      MarkForPrePaintIfNeeded();
++      MarkNewlyAllowedLifecyclePhasesIfNeeded(/*was_style_allowed=*/false,
++                                              /*was_layout_allowed=*/false,
++                                              /*was_prepaint_allowed=*/false);
+     }
+   }
+ 
+@@ -288,14 +271,13 @@
+   bool DescendantIsAnchorTargetFromOutsideDisplayLock();
+ 
+   // Sets whether this lock is in a subtree of an element with a
+-  // scroll-marker-group non-none property. This is set after setting the
++  // scroll-marker-group non-none property. Must only be called from
++  // Element::StyleForLayoutObject() during style recalc, after setting the
+   // requested state of the lock. Note that this affects whether auto locks
+   // process style and layout, but does not affect whether the context is
+-  // unlocked.
+-  void SetHasScrollerWithScrollMarkerGroup(bool flag) {
+-    render_affecting_state_[static_cast<int>(
+-        RenderAffectingState::kHasScrollerWithScrollMarkerGroup)] = flag;
+-  }
++  // unlocked. If this transitions child layout from disallowed to allowed while
++  // locked, blocked layout dirty bits are propagated to ancestors.
++  void SetHasScrollerWithScrollMarkerGroup(bool flag);
+ 
+  private:
+   // Give access to |NotifyForcedUpdateScopeStarted()| and
+@@ -352,6 +334,46 @@
+   bool MarkForCompositingUpdatesIfNeeded();
+   bool MarkForVisualOverflowRecalcIfNeeded();
+ 
++  // Propagates blocked dirty bits when child style, layout, or pre-paint
++  // transitions from disallowed to allowed while `is_locked_` remains true.
++  void MarkNewlyAllowedLifecyclePhasesIfNeeded(bool was_style_allowed,
++                                               bool was_layout_allowed,
++                                               bool was_prepaint_allowed);
++
++  // Called by DisplayLockUtilities when a descendant size container skips style
++  // recalc, so this lock can propagate blocked layout dirty bits if layout is
++  // now allowed.
++  void NotifyStyleWasSkippedForContainer();
++
++  ALWAYS_INLINE bool ShouldStyleChildrenWithoutAccessibility() const {
++    // Any of the following allows child style (excluding accessibility):
++    // - This isn't locked.
++    // - Style and layout tree are forced for this lock.
++    // - This is an activatable lock and activatable locks of this type are
++    //   forced.
++    // - This is content-visibility: auto within an element with a non-none
++    //   scroll-marker-group property.
++    return !is_locked_ ||
++           forced_info_.is_forced(ForcedPhase::kStyleAndLayoutTree) ||
++           (IsActivatable(DisplayLockActivationReason::kAny) &&
++            ActivatableDisplayLocksForced()) ||
++           (IsAuto() && HasScrollerWithScrollMarkerGroup());
++  }
++  ALWAYS_INLINE bool ShouldLayoutChildrenWithoutAccessibility() const {
++    // Any of the following allows child layout (excluding accessibility):
++    // - This isn't locked.
++    // - Layout is forced for this lock.
++    // - This is an activatable lock and activatable locks of this type are
++    //   forced.
++    // - This is content-visibility: auto within an element with a non-none
++    //   scroll-marker-group property.
++    // TODO(400977357): Optimize layout for the scroll-marker-group cases.
++    return !is_locked_ || forced_info_.is_forced(ForcedPhase::kLayout) ||
++           (IsActivatable(DisplayLockActivationReason::kAny) &&
++            ActivatableDisplayLocksForced()) ||
++           (IsAuto() && HasScrollerWithScrollMarkerGroup());
++  }
++
+   bool IsElementDirtyForStyleRecalc() const;
+   bool IsElementDirtyForLayout() const;
+ 
+@@ -441,6 +463,7 @@
+   void StashScrollOffsetIfAvailable();
+   void RestoreScrollOffsetIfStashed();
+   bool HasStashedScrollOffset() const;
++  bool NeedsLayoutDueToScrollOffsets() const;
+ 
+   bool SubtreeHasTopLayerElement() const;
+ 
+@@ -454,7 +477,9 @@
+         RenderAffectingState::kHasScrollerWithScrollMarkerGroup)];
+   }
+ 
+-  bool IsScreenReaderActive() const;
++  // Returns true if accessibility requires allowing style inside activatable
++  // locked subtrees for `document`.
++  static bool ShouldAllowStyleForAccessibility(const Document& document);
+ 
+   Member<Element> element_;
+   WeakMember<Document> document_;
+@@ -481,13 +506,17 @@
          case ForcedPhase::kNone:
            break;
          case ForcedPhase::kStyleAndLayoutTree:
@@ -1088,7 +1479,7 @@ index 56291ce9..123a56a 100644
        }
      }
  
-@@ -496,16 +502,17 @@
+@@ -496,16 +525,17 @@
          case ForcedPhase::kNone:
            break;
          case ForcedPhase::kStyleAndLayoutTree:
@@ -1112,7 +1503,7 @@ index 56291ce9..123a56a 100644
        }
      }
  
-@@ -513,9 +520,9 @@
+@@ -513,9 +543,9 @@
      // Each of the forced modes includes forcing phases before. For instance,
      // layout_update_forced_ == 1 would also ensure that style and layout tree
      // are up to date.
@@ -1126,10 +1517,34 @@ index 56291ce9..123a56a 100644
  
    UpdateForcedInfo forced_info_;
 diff --git a/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc b/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc
-index ff93b5b..b646def 100644
+index ff93b5b..d12880b 100644
 --- a/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc
 +++ b/third_party/blink/renderer/core/display_lock/display_lock_utilities.cc
-@@ -369,31 +369,37 @@
+@@ -7,6 +7,7 @@
+ #include "base/feature_list.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
++#include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_context.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+@@ -16,6 +17,7 @@
+ #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.h"
+ #include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
++#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+ #include "third_party/blink/renderer/core/dom/text.h"
+ #include "third_party/blink/renderer/core/editing/editing_boundary.h"
+ #include "third_party/blink/renderer/core/editing/editing_utilities.h"
+@@ -31,6 +33,7 @@
+ #include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/heap/member.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ 
+ namespace blink {
+ 
+@@ -369,31 +372,37 @@
  VectorOf<Element> DisplayLockUtilities::InclusiveAncestorsOfRange(
      const Range& range) {
    VectorOf<Element> elements;
@@ -1178,7 +1593,7 @@ index ff93b5b..b646def 100644
    }
    return elements;
  }
-@@ -426,8 +432,7 @@
+@@ -426,8 +435,7 @@
  
    for (Element* element : InclusiveAncestorsOfRange(*range)) {
      if (DisplayLockContext* context = element->GetDisplayLockContext()) {
@@ -1188,7 +1603,7 @@ index ff93b5b..b646def 100644
      }
    }
  }
-@@ -516,16 +521,15 @@
+@@ -516,16 +524,15 @@
  
  void DisplayLockUtilities::ScopedForcedUpdate::Impl::
      AddForcedUpdateScopeForContext(DisplayLockContext* context) {
@@ -1210,11 +1625,94 @@ index ff93b5b..b646def 100644
      context->NotifyForcedUpdateScopeStarted(phase_, emit_warnings_);
    }
  }
+@@ -1159,4 +1166,39 @@
+   return false;
+ }
+ 
++void DisplayLockUtilities::NotifyStyleWasSkippedForContainer(const Node& node) {
++  if (!RuntimeEnabledFeatures::
++          DisplayLockPropagateDirtyBitsWhenAllowedEnabled()) {
++    return;
++  }
++  Document& document = node.GetDocument();
++  if (!document.GetDisplayLockDocumentState().HasActivatableLocks() ||
++      !DisplayLockContext::ShouldAllowStyleForAccessibility(document)) {
++    return;
++  }
++  const StyleEngine& style_engine = document.GetStyleEngine();
++  Element* interleaving_root = nullptr;
++  if (style_engine.InInterleavedStyleRecalc()) {
++    interleaving_root = style_engine.GetInterleavingRecalcRoot();
++    // A null interleaving root during interleaved style recalc means the root
++    // is a pseudo-element, whose ancestors are already in layout.
++    if (!interleaving_root) {
++      return;
++    }
++  }
++  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(document);
++  for (Node& ancestor : FlatTreeTraversal::InclusiveAncestorsOf(node)) {
++    if (&ancestor == interleaving_root) {
++      break;
++    }
++    auto* element = DynamicTo<Element>(ancestor);
++    if (!element) {
++      continue;
++    }
++    if (DisplayLockContext* context = element->GetDisplayLockContext()) {
++      context->NotifyStyleWasSkippedForContainer();
++    }
++  }
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/display_lock/display_lock_utilities.h b/third_party/blink/renderer/core/display_lock/display_lock_utilities.h
+index 46e20bfb..88ba263 100644
+--- a/third_party/blink/renderer/core/display_lock/display_lock_utilities.h
++++ b/third_party/blink/renderer/core/display_lock/display_lock_utilities.h
+@@ -347,6 +347,11 @@
+   // See StyleEngine::style_recalc_root_.
+   static bool IsPotentialStyleRecalcRoot(const Node& node);
+ 
++  // Notifies inclusive display-lock ancestors that a size container skipped
++  // style recalc and therefore requires layout to reach it in order to resume
++  // style.
++  static void NotifyStyleWasSkippedForContainer(const Node& node);
++
+  private:
+   static bool IsDisplayLockedPreventingPaintUnmemoized(const Node& node,
+                                                        bool inclusive_check);
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 029e9961..f4b6d67 100644
+index 029e9961..db9119c1 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -11440,7 +11440,8 @@
+@@ -5494,9 +5494,15 @@
+       context = &EnsureDisplayLockContext();
+     }
+     context->SetRequestedState(style->ContentVisibility());
+-    context->SetHasScrollerWithScrollMarkerGroup(
+-        style_recalc_context
+-            .has_scroller_ancestor_with_scroll_marker_group_property);
++    // Do not toggle scroll-marker-group lock state on the out-of-flow root
++    // itself during interleaved OOF fallback evaluation (consistent with
++    // skipping TakeBlockedStyleRecalcChange() in RecalcOwnStyle()). Descendants
++    // still update so winning fallbacks apply.
++    if (!style_recalc_context.anchor_evaluator) {
++      context->SetHasScrollerWithScrollMarkerGroup(
++          style_recalc_context
++              .has_scroller_ancestor_with_scroll_marker_group_property);
++    }
+     style = context->AdjustElementStyle(style);
+   }
+ 
+@@ -5598,6 +5604,7 @@
+       .SkipStyleRecalc(child_change.ForceMarkReattachLayoutTree());
+ 
+   GetDocument().GetStyleEngine().IncrementSkippedContainerRecalc();
++  DisplayLockUtilities::NotifyStyleWasSkippedForContainer(*this);
+ 
+   if (HasCustomStyleCallbacks()) {
+     DidRecalcStyle(child_change);
+@@ -11440,7 +11447,8 @@
    if (!CanGeneratePseudoElement(kPseudoIdColumn)) {
      return ClearColumnPseudoElements();
    }
@@ -1792,6 +2290,43 @@ index 79fbccbd..5680a2c 100644
  }
  
  void HTMLAnchorElement::ClearScrollTargetGroupMembership() {
+diff --git a/third_party/blink/renderer/core/layout/layout_object.cc b/third_party/blink/renderer/core/layout/layout_object.cc
+index 99b75c0a..fe06e77 100644
+--- a/third_party/blink/renderer/core/layout/layout_object.cc
++++ b/third_party/blink/renderer/core/layout/layout_object.cc
+@@ -1715,7 +1715,10 @@
+     }
+ 
+     if (simplified_normal_flow_layout) {
+-      if (object->NeedsSimplifiedLayout()) {
++      // Full child layout subsumes simplified layout; stopping here also avoids
++      // walking past subtree layout roots already marked with
++      // ChildNeedsFullLayout() during PerformLayout().
++      if (object->NeedsSimplifiedLayout() || object->ChildNeedsFullLayout()) {
+         return;
+       }
+       object->SetNeedsSimplifiedLayout(true);
+diff --git a/third_party/blink/renderer/core/layout/layout_object.h b/third_party/blink/renderer/core/layout/layout_object.h
+index 3369423..c9adb81 100644
+--- a/third_party/blink/renderer/core/layout/layout_object.h
++++ b/third_party/blink/renderer/core/layout/layout_object.h
+@@ -4208,11 +4208,12 @@
+   if (!ChildLayoutBlockedByDisplayLock()) {
+     SetChildNeedsFullLayout(false);
+     SetNeedsSimplifiedLayout(false);
+-  } else if (!ChildNeedsFullLayout() && !NeedsSimplifiedLayout()) {
++  } else if (!ChildNeedsFullLayout()) {
+     // We aren't clearing the child dirty bits because the node is locked and
+-    // layout for children is not done. If the children aren't dirty,  we need
+-    // to notify the display lock that child traversal was blocked so that when
+-    // the subtree gets updated/unlocked we will traverse the children.
++    // layout for children was skipped. If ChildNeedsFullLayout() is already
++    // set, the next unlocked layout is already guaranteed to perform full
++    // child layout. Otherwise, notify the display lock so it marks full child
++    // layout when the subtree is updated or unlocked.
+     auto* context = GetDisplayLockContext();
+     DCHECK(context);
+     context->NotifyChildLayoutWasBlocked();
 diff --git a/third_party/blink/renderer/core/layout/layout_quote.cc b/third_party/blink/renderer/core/layout/layout_quote.cc
 index d610775c..21868918 100644
 --- a/third_party/blink/renderer/core/layout/layout_quote.cc
@@ -1814,6 +2349,177 @@ index d610775c..21868918 100644
      scope_->DetachItem(*this);
    }
  }
+diff --git a/third_party/blink/renderer/core/page/validation_message_client_impl.cc b/third_party/blink/renderer/core/page/validation_message_client_impl.cc
+index c419dbfa..e75b2e0 100644
+--- a/third_party/blink/renderer/core/page/validation_message_client_impl.cc
++++ b/third_party/blink/renderer/core/page/validation_message_client_impl.cc
+@@ -140,9 +140,9 @@
+   timer_ = nullptr;
+   current_anchor_ = nullptr;
+   message_ = String();
++  overlay_delegate_ = nullptr;
+   if (overlay_)
+     overlay_.Release()->Destroy();
+-  overlay_delegate_ = nullptr;
+   page_->GetChromeClient().UnregisterPopupOpeningObserver(this);
+   ValidationMessageVisibilityChanged(anchor);
+ }
+@@ -181,8 +181,12 @@
+     return;
+   }
+ 
+-  gfx::Rect new_anchor_rect_in_local_root =
+-      current_anchor_->VisibleBoundsInLocalRoot();
++  Element* anchor = current_anchor_;
++  gfx::Rect new_anchor_rect_in_local_root = anchor->VisibleBoundsInLocalRoot();
++  // VisibleBoundsInLocalRoot() may re-entrantly clear or change the anchor.
++  if (current_anchor_ != anchor) {
++    return;
++  }
+   if (new_anchor_rect_in_local_root.IsEmpty()) {
+     // In a remote frame, VisibleBoundsInLocalRoot() may return an empty
+     // rectangle while waiting for updated ancestor rects from the browser
+diff --git a/third_party/blink/renderer/core/page/validation_message_overlay_delegate.cc b/third_party/blink/renderer/core/page/validation_message_overlay_delegate.cc
+index 5d6bf00..2b41f59 100644
+--- a/third_party/blink/renderer/core/page/validation_message_overlay_delegate.cc
++++ b/third_party/blink/renderer/core/page/validation_message_overlay_delegate.cc
+@@ -121,6 +121,7 @@
+ 
+ void ValidationMessageOverlayDelegate::UpdateFrameViewState(
+     const FrameOverlay& overlay) {
++  auto weak_this = GetWeakPtr();
+   gfx::Size view_size = overlay.Size();
+   if (FrameView().Size() != view_size) {
+     FrameView().Resize(view_size);
+@@ -130,6 +131,10 @@
+   AdjustBubblePosition(intersection.IsEmpty()
+                            ? gfx::Rect(gfx::Point(), view_size)
+                            : intersection);
++  // AdjustBubblePosition() may re-entrantly destroy this delegate.
++  if (!weak_this) {
++    return;
++  }
+ 
+   // This manual invalidation is necessary to avoid a DCHECK failure in
+   // FindVisualRectNeedingUpdateScopeBase::CheckVisualRect().
+@@ -269,8 +274,13 @@
+     const gfx::Rect& view_rect) {
+   if (IsHiding())
+     return;
++  auto weak_this = GetWeakPtr();
+   float zoom_factor = To<LocalFrame>(page_->MainFrame())->LayoutZoomFactor();
+   gfx::Rect anchor_rect = anchor_->VisibleBoundsInLocalRoot();
++  // VisibleBoundsInLocalRoot() may re-entrantly hide or destroy this delegate.
++  if (!weak_this || IsHiding()) {
++    return;
++  }
+ 
+   Page* anchor_page = anchor_->GetDocument().GetPage();
+   // If the main frame is local the overlay is attached to it so we have to
+@@ -284,6 +294,10 @@
+         ->LocalFrameRoot()
+         .ContentLayoutObject()
+         ->MapToVisualRectInAncestorSpace(nullptr, rect);
++    // MapToVisualRectInAncestorSpace() may re-entrantly hide or destroy this.
++    if (!weak_this || IsHiding()) {
++      return;
++    }
+     anchor_rect = ToPixelSnappedRect(rect);
+     anchor_rect =
+         anchor_page->GetVisualViewport().RootFrameToViewport(anchor_rect);
+diff --git a/third_party/blink/renderer/core/paint/box_reflection_utils.cc b/third_party/blink/renderer/core/paint/box_reflection_utils.cc
+index 0fb7edfb..d61050c 100644
+--- a/third_party/blink/renderer/core/paint/box_reflection_utils.cc
++++ b/third_party/blink/renderer/core/paint/box_reflection_utils.cc
+@@ -16,7 +16,8 @@
+ namespace blink {
+ 
+ BoxReflection BoxReflectionForPaintLayer(const PaintLayer& layer,
+-                                         const ComputedStyle& style) {
++                                         const ComputedStyle& style,
++                                         bool include_mask) {
+   const StyleReflection* reflect_style = style.BoxReflect();
+ 
+   const LayoutBox* layout_box = layer.GetLayoutBox();
+@@ -53,9 +54,8 @@
+   }
+ 
+   const NinePieceImage& mask_nine_piece = reflect_style->Mask();
+-  if (!mask_nine_piece.HasImage()) {
+-    return BoxReflection(direction, offset, PaintRecord(), gfx::RectF(),
+-                         /*origin_tainted=*/false);
++  if (!include_mask || !mask_nine_piece.HasImage()) {
++    return BoxReflection(direction, offset);
+   }
+ 
+   PhysicalRect mask_rect(PhysicalOffset(), stitched_size);
+diff --git a/third_party/blink/renderer/core/paint/box_reflection_utils.h b/third_party/blink/renderer/core/paint/box_reflection_utils.h
+index 820088ae..6e45ede 100644
+--- a/third_party/blink/renderer/core/paint/box_reflection_utils.h
++++ b/third_party/blink/renderer/core/paint/box_reflection_utils.h
+@@ -12,9 +12,11 @@
+ class PaintLayer;
+ 
+ // Utilities for manipulating box reflections in terms of core concepts, like
+-// PaintLayer.
+-BoxReflection BoxReflectionForPaintLayer(const PaintLayer&,
+-                                         const ComputedStyle&);
++// PaintLayer. If `include_mask` is false, computes only direction and offset
++// without painting the reflection mask image.
++BoxReflection BoxReflectionForPaintLayer(const PaintLayer& layer,
++                                         const ComputedStyle& style,
++                                         bool include_mask = true);
+ 
+ }  // namespace blink
+ 
+diff --git a/third_party/blink/renderer/core/paint/paint_layer.cc b/third_party/blink/renderer/core/paint/paint_layer.cc
+index ce997621..ed3fbf2b 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer.cc
+@@ -2673,7 +2673,17 @@
+ gfx::RectF PaintLayer::MapRectForFilter(const gfx::RectF& rect) const {
+   if (!HasFilterThatMovesPixels())
+     return rect;
+-  return FilterOperationsIncludingReflection().MapRect(rect);
++  // Avoid FilterOperationsIncludingReflection() so we don't paint the
++  // -webkit-box-reflect mask image during geometry mapping; BoxReflection's
++  // MapRect() only uses direction and offset.
++  const ComputedStyle& style = GetLayoutObject().Style();
++  gfx::RectF mapped_rect = style.Filter().MapRect(rect);
++  if (GetLayoutObject().HasReflection() && GetLayoutObject().IsBox()) {
++    mapped_rect =
++        BoxReflectionForPaintLayer(*this, style, /*include_mask=*/false)
++            .MapRect(mapped_rect);
++  }
++  return mapped_rect;
+ }
+ 
+ PhysicalRect PaintLayer::MapRectForFilter(const PhysicalRect& rect) const {
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_data_channel.cc b/third_party/blink/renderer/modules/peerconnection/rtc_data_channel.cc
+index b5f7067..148983a 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_data_channel.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_data_channel.cc
+@@ -657,7 +657,6 @@
+   stopped_ = true;
+   state_ = webrtc::DataChannelInterface::kClosed;
+   feature_handle_for_scheduler_.reset();
+-  CancelPendingMessages();
+ }
+ 
+ // ActiveScriptWrappable
+@@ -825,6 +824,12 @@
+ }
+ 
+ void RTCDataChannel::Dispose() {
++  // A channel created in an already-destroyed ExecutionContext never receives
++  // ContextDestroyed() and is not kept alive by HasPendingActivity(), so it can
++  // be collected with reads still in flight. Cancel them here so that no
++  // watcher notification can run on the dead (but not yet finalized) loaders.
++  CancelPendingMessages();
++
+   if (stopped_)
+     return;
+ 
 diff --git a/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.cc b/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.cc
 index 87cddd6..939a21d 100644
 --- a/third_party/blink/renderer/modules/peerconnection/webrtc_media_stream_track_adapter_map.cc
@@ -2230,10 +2936,21 @@ index edf5fe0..7d6e0fb1a 100644
    PrimaryMap entries_by_primary_;
    SecondaryMap entries_by_secondary_;
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 483298a8..fac692ad 100644
+index 483298a8..93a4fb1 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -3006,6 +3006,11 @@
+@@ -2797,6 +2797,10 @@
+       // Android P+.
+       status: { "Android": "stable" },
+     },
++    {
++      name: "DisplayLockPropagateDirtyBitsWhenAllowed",
++      status: "stable",
++    },
+ 
+     {
+       name: "DocumentCookie",
+@@ -3006,6 +3010,11 @@
        status: "stable",
      },
      {
@@ -2245,7 +2962,7 @@ index 483298a8..fac692ad 100644
        // Merge a pasted single-item list into an empty list item that is
        // itself the editable root instead of nesting the list inside it.
        // crbug.com/41103797
-@@ -5967,6 +5972,11 @@
+@@ -5967,6 +5976,11 @@
        status: "experimental",
      },
      {
@@ -2281,6 +2998,72 @@ index 227417a..0a9e1b4 100644
    <variant name="TabGroupsSync"
        summary="the module for Tab Groups that Sync (obsolete)"/>
    <variant name="TabOrganizer"
+diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
+index 9434bb49..3f39d36 100644
+--- a/ui/views/controls/menu/menu_controller.cc
++++ b/ui/views/controls/menu/menu_controller.cc
+@@ -964,6 +964,12 @@
+   state_ = State();
+   UpdateInitialLocation(anchor_bounds, position, menu_type);
+ 
++  // Lock before showing the menu, which may synchronously delete the button.
++  if (button_controller) {
++    pressed_lock_ = button_controller->TakeLock(
++        false, ui::LocatedEvent::FromIfValid(event));
++  }
++
+   if (views::PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard && to_select) {
+     // If menu is opened via keyboard, set focus on first selectable menu item,
+     // but don't open the submenu automatically to maintain the behavior a
+@@ -995,11 +1001,6 @@
+     SetSelection(root, SELECTION_OPEN_SUBMENU | SELECTION_UPDATE_IMMEDIATELY);
+   }
+ 
+-  if (button_controller) {
+-    pressed_lock_ = button_controller->TakeLock(
+-        false, ui::LocatedEvent::FromIfValid(event));
+-  }
+-
+   if (for_drop_) {
+     if (!is_nested_drag) {
+       // Start the timer to hide the menu. This is needed as we get no
+diff --git a/ui/webui/tracked_element/tracked_element_handler.cc b/ui/webui/tracked_element/tracked_element_handler.cc
+index 1e07b925..a7fdb32b 100644
+--- a/ui/webui/tracked_element/tracked_element_handler.cc
++++ b/ui/webui/tracked_element/tracked_element_handler.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "ui/webui/tracked_element/tracked_element_handler.h"
+ 
++#include <string>
++
+ #include "base/check.h"
+ #include "base/check_is_test.h"
+ #include "base/debug/crash_logging.h"
+@@ -108,7 +110,22 @@
+   RegisterIdentifiers(identifiers);
+ }
+ 
+-TrackedElementHandler::~TrackedElementHandler() = default;
++TrackedElementHandler::~TrackedElementHandler() {
++  // Stop observing WebContents and incoming Mojo calls before destroying
++  // tracked elements so callbacks fired from `~TrackedElementWebUI()` (for
++  // example, closing an anchored bubble and recomputing window occlusion)
++  // cannot re-enter this handler while `elements_` is being torn down.
++  Observe(nullptr);
++  receiver_.reset();
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  help_bubble_handler_.reset();
++
++  // Move `elements_` out before destroying its entries so `elements_` is empty
++  // and all other handler members (such as `manager_remote_`) remain valid
++  // while `~TrackedElementWebUI()` notifies observers.
++  MapType<std::string, SecondaryIdentifierMapType> elements_to_destroy;
++  elements_.swap(elements_to_destroy);
++}
+ 
+ void TrackedElementHandler::BindInterface(
+     mojo::PendingReceiver<tracked_element::mojom::TrackedElementHandler>
 diff --git a/third_party/angle/src/libGLESv2/global_state.cpp b/third_party/angle/src/libGLESv2/global_state.cpp
 index a6644a4..55164a0 100644
 --- a/third_party/angle/src/libGLESv2/global_state.cpp
