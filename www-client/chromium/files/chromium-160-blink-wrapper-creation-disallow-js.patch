@@ -1,0 +1,102 @@
+Security fix for restricted crbugs 594274469/594074947 "Disallow JS execution
+during wrapper creation": creating a Blink DOM wrapper or interface object is
+meant to be free of side effects, so callers hold raw pointers or iterators
+across it, but corrupted V8 objects (an attacker with a V8 heap corruption
+primitive, within the V8 sandbox threat model) could make wrapper construction
+or prototype lookup run JavaScript synchronously and mutate Blink state under
+them. The slow wrapper and interface object creation paths
+(V8PerContextData::CreateWrapperFromCacheSlowCase, ConstructorForTypeSlowCase,
+PrototypeForType, V8ObjectConstructor::CreateInterfaceObject and the
+detached-context branch of V8DOMWrapper::CreateWrapper) now crash on any
+JavaScript execution instead of re-entering Blink.
+
+From main f3e7e9511ae2e5d3186f4017d0b8aa7c87bfb60a (refs/heads/main@{#1772941}),
+merged to 161 as ba1bd07d4593 (8219@{#335}); not merged to 160 (no M160 CL).
+Without its tests (and their bindings.gni entry). Adapted to 160: the
+v8-isolate.h include goes after 160's extra event_loop.h include in
+v8_per_context_data.cc; the code changes are main's as is. Drop this patch
+once 160's branch has the fix.
+
+diff --git a/third_party/blink/renderer/platform/bindings/v8_dom_wrapper.cc b/third_party/blink/renderer/platform/bindings/v8_dom_wrapper.cc
+index 167ced9..22507e9 100644
+--- a/third_party/blink/renderer/platform/bindings/v8_dom_wrapper.cc
++++ b/third_party/blink/renderer/platform/bindings/v8_dom_wrapper.cc
+@@ -34,6 +34,7 @@
+ #include "third_party/blink/renderer/platform/bindings/v8_object_constructor.h"
+ #include "third_party/blink/renderer/platform/bindings/v8_per_context_data.h"
+ #include "third_party/blink/renderer/platform/bindings/v8_per_isolate_data.h"
++#include "v8/include/v8-isolate.h"
+ 
+ namespace blink {
+ 
+@@ -63,6 +64,9 @@
+     // the correct settings.  Should follow the same way as
+     // V8PerContextData::createWrapperFromCache, though there is no need to
+     // cache resulting objects or their constructors.
++    v8::Isolate::DisallowJavascriptExecutionScope disallow_js(
++        isolate,
++        v8::Isolate::DisallowJavascriptExecutionScope::CRASH_ON_FAILURE);
+     const DOMWrapperWorld& world = script_state->World();
+     wrapper = type->GetV8ClassTemplate(isolate, world)
+                   .As<v8::FunctionTemplate>()
+diff --git a/third_party/blink/renderer/platform/bindings/v8_object_constructor.cc b/third_party/blink/renderer/platform/bindings/v8_object_constructor.cc
+index abc6314..5effb71 100644
+--- a/third_party/blink/renderer/platform/bindings/v8_object_constructor.cc
++++ b/third_party/blink/renderer/platform/bindings/v8_object_constructor.cc
+@@ -31,6 +31,7 @@
+ #include "third_party/blink/renderer/platform/bindings/v8_set_return_value.h"
+ #include "third_party/blink/renderer/platform/bindings/v8_throw_exception.h"
+ #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
++#include "v8/include/v8-isolate.h"
+ 
+ namespace blink {
+ 
+@@ -76,6 +77,8 @@
+     v8::Isolate* isolate,
+     v8::Local<v8::Function> parent_interface,
+     CreationMode creation_mode) {
++  v8::Isolate::DisallowJavascriptExecutionScope disallow_js(
++      isolate, v8::Isolate::DisallowJavascriptExecutionScope::CRASH_ON_FAILURE);
+   v8::Local<v8::FunctionTemplate> interface_template =
+       type->GetV8ClassTemplate(isolate, world).As<v8::FunctionTemplate>();
+   // Getting the function might fail if we're running out of stack or memory.
+diff --git a/third_party/blink/renderer/platform/bindings/v8_per_context_data.cc b/third_party/blink/renderer/platform/bindings/v8_per_context_data.cc
+--- a/third_party/blink/renderer/platform/bindings/v8_per_context_data.cc
++++ b/third_party/blink/renderer/platform/bindings/v8_per_context_data.cc
+@@ -45,6 +45,7 @@
+ #include "third_party/blink/renderer/platform/bindings/wrapper_type_info.h"
+ #include "third_party/blink/renderer/platform/instrumentation/instance_counters.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
++#include "v8/include/v8-isolate.h"
+ 
+ namespace blink {
+ 
+@@ -97,6 +98,8 @@
+     v8::Isolate* isolate,
+     const WrapperTypeInfo* type) {
+   DCHECK(!wrapper_boilerplates_.Contains(type));
++  v8::Isolate::DisallowJavascriptExecutionScope disallow_js(
++      isolate, v8::Isolate::DisallowJavascriptExecutionScope::CRASH_ON_FAILURE);
+   v8::Context::Scope scope(GetContext());
+   v8::Local<v8::Function> interface_object = ConstructorForType(type);
+   if (interface_object.IsEmpty()) [[unlikely]] {
+@@ -119,6 +122,9 @@
+ v8::Local<v8::Function> V8PerContextData::ConstructorForTypeSlowCase(
+     const WrapperTypeInfo* type) {
+   DCHECK(!constructor_map_.Contains(type));
++  v8::Isolate::DisallowJavascriptExecutionScope disallow_js(
++      isolate_,
++      v8::Isolate::DisallowJavascriptExecutionScope::CRASH_ON_FAILURE);
+   v8::Local<v8::Context> context = GetContext();
+   v8::Context::Scope scope(context);
+ 
+@@ -164,6 +170,9 @@
+ 
+ v8::Local<v8::Object> V8PerContextData::PrototypeForType(
+     const WrapperTypeInfo* type) {
++  v8::Isolate::DisallowJavascriptExecutionScope disallow_js(
++      isolate_,
++      v8::Isolate::DisallowJavascriptExecutionScope::CRASH_ON_FAILURE);
+   v8::Local<v8::Object> constructor = ConstructorForType(type);
+   if (constructor.IsEmpty())
+     return v8::Local<v8::Object>();
