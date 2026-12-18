@@ -1,10 +1,10 @@
 Chromium 160.0.8195.78 + the later changes of its release branch, up to
-9fcb84ea1a9f56cc19b6df34dd2fbc5ce2aa3e95 (refs/branch-heads/8195@{#1895}), for the
+be9e68d4544e3004352f49b708f4942e369ae648 (refs/branch-heads/8195@{#1898}), for the
 160.0.8195.78 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.78.patch). The newest change it carries is
-8195@{#1895}.
+8195@{#1898}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..9fcb84ea1a9f and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.78..be9e68d4544e and the
 dependencies whose DEPS revision changed: Skia 834177a8f823..55ad93ee3cf7 (under
 third_party/skia/), V8 450c1cf7be67..8c89f153c444 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.78
@@ -25,13 +25,14 @@ Commits contributing to it (oldest first):
   d0e25735b431 Roll commits from side projects in M160 (V8 450c1cf7be67..8c89f153c444, 8195@{#1890})
   e37b8b7b9cef [M160] [Extensions] Stop caching JSRunner* in EventEmitter::DispatchSync (8195@{#1894})
   9fcb84ea1a9f Roll commits from side projects in M160 (Skia 834177a8f823..55ad93ee3cf7, 8195@{#1895})
+  be9e68d4544e [M160] Fetch: defer IntegrityVerifier completion when execution context is frozen (8195@{#1898})
 Dependency commits of those rolls that touch kept files:
   55ad93ee3cf7 [m160] [core] Reject non-invertible scale in Builder::blur (Skia: src/core/SkImageFilterTypes.cpp)
   f74abc400ca2 [M160] [wasm] Invalidate stale negative entries in WasmCodeLookupCache (V8: src/wasm/wasm-code-manager.cc, src/wasm/wasm-code-manager.h)
   8c89f153c444 Version 16.0.141.29 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.78 tree; every patched file is byte-identical to its
-version at 9fcb84ea1a9f (or Skia's 55ad93ee3cf7) (or V8's 8c89f153c444).
+version at be9e68d4544e (or Skia's 55ad93ee3cf7) (or V8's 8c89f153c444).
 
 Apply with git apply.
 
@@ -1091,6 +1092,228 @@ index bdb4c85..dde6f30 100644
   public:
    CreateLinkCommand(Document&, const String& link_url);
  
+diff --git a/third_party/blink/renderer/core/fetch/fetch_manager.cc b/third_party/blink/renderer/core/fetch/fetch_manager.cc
+index a1735ff..56a12c88 100644
+--- a/third_party/blink/renderer/core/fetch/fetch_manager.cc
++++ b/third_party/blink/renderer/core/fetch/fetch_manager.cc
+@@ -13,6 +13,7 @@
+ 
+ #include "base/check.h"
+ #include "base/feature_list.h"
++#include "base/location.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/strcat.h"
+@@ -107,6 +108,7 @@
+ #include "third_party/blink/renderer/platform/network/http_names.h"
+ #include "third_party/blink/renderer/platform/network/network_utils.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "third_party/blink/renderer/platform/scheduler/public/post_cancellable_task.h"
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+ #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+@@ -523,7 +525,12 @@
+       OnStateChange();
+     }
+ 
+-    void Cancel() { body_->Cancel(); }
++    void Cancel() {
++      deferred_finish_task_handle_.Cancel();
++      finished_ = true;
++      buffer_.Clear();
++      body_->Cancel();
++    }
+ 
+     void OnStateChange() override {
+       using Result = BytesConsumer::Result;
+@@ -531,6 +538,10 @@
+       DCHECK(loader_);
+       DCHECK(response_);
+ 
++      if (finished_ || deferred_finish_task_handle_.IsActive()) {
++        return;
++      }
++
+       Result result = Result::kOk;
+       while (result == Result::kOk) {
+         base::span<const char> buffer;
+@@ -543,6 +554,36 @@
+           return;
+       }
+ 
++      ExecutionContext* execution_context = loader_->GetExecutionContext();
++      if (execution_context && !execution_context->IsContextDestroyed() &&
++          execution_context->IsContextFrozenOrPaused()) {
++        if (result != Result::kDone) {
++          buffer_.Clear();
++        }
++        // Defer verification and promise settlement to the freezable networking
++        // task runner while the context is frozen or paused.
++        deferred_finish_task_handle_ = PostCancellableTask(
++            *execution_context->GetTaskRunner(TaskType::kNetworking), FROM_HERE,
++            BindOnce(&IntegrityVerifier::Finish, WrapPersistent(this), result));
++        return;
++      }
++
++      Finish(result);
++    }
++
++   private:
++    void Finish(BytesConsumer::Result result) {
++      using Result = BytesConsumer::Result;
++      if (finished_) {
++        return;
++      }
++      ExecutionContext* execution_context = loader_->GetExecutionContext();
++      if (!execution_context || execution_context->IsContextDestroyed()) {
++        finished_ = true;
++        buffer_.Clear();
++        return;
++      }
++
+       String error_message;
+       finished_ = true;
+       if (result == Result::kDone) {
+@@ -577,6 +618,7 @@
+               MakeGarbageCollected<FormDataBytesConsumer>(std::move(buffer_)));
+           loader_->response_resolver_->Resolve(response_);
+           loader_->response_resolver_.Clear();
++          loader_->DidFinishIntegrityVerification();
+           return;
+         }
+       }
+@@ -587,9 +629,13 @@
+       loader_->PerformNetworkError(error_message);
+     }
+ 
++   public:
+     String DebugName() const override { return "IntegrityVerifier"; }
+ 
+     bool IsFinished() const { return finished_; }
++    bool HasPendingDeferredFinish() const {
++      return deferred_finish_task_handle_.IsActive();
++    }
+ 
+     void Trace(Visitor* visitor) const override {
+       visitor->Trace(body_);
+@@ -608,12 +654,14 @@
+     KURL url_;
+     SegmentedBuffer buffer_;
+     bool finished_ = false;
++    TaskHandle deferred_finish_task_handle_;
+   };
+ 
+  private:
+   bool IsDeferred() const override;
+   void Abort() override;
+   void NotifyFinished();
++  void DidFinishIntegrityVerification();
+   void CreateLoader(
+       ResourceRequest request,
+       const ResourceLoaderOptions& resource_loader_options) override;
+@@ -631,8 +679,9 @@
+   FetchAbortedReason DeduceAbortedReason() const;
+ 
+   // Records the terminal state of this fetch() request. Called at most once,
+-  // from DidFinishLoading(), WillFollowRedirect() (for manual redirects), or
+-  // DidFail().
++  // from DidReceiveResponse() (for empty-Location redirects),
++  // DidFinishLoading(), WillFollowRedirect() (for manual redirects), DidFail(),
++  // or Dispose() (when aborted after DidFinishLoading() was deferred).
+   void RecordFetchCompletion(int net_error);
+ 
+   Member<FetchManager> fetch_manager_;
+@@ -641,6 +690,9 @@
+   Member<PlaceHolderBytesConsumer> place_holder_body_;
+   bool failed_;
+   bool finished_;
++  // Set when DidFinishLoading() is deferred while `integrity_verifier_` has a
++  // pending deferred completion task.
++  bool did_finish_loading_ = false;
+   int response_http_status_code_;
+   bool response_has_no_store_header_ = false;
+   // Distinguishes the two failures script can observe: a failure while this is
+@@ -710,6 +762,18 @@
+     DidStartLoadingResponseBody(*BytesConsumer::CreateClosed());
+ 
+     if (threadable_loader_) {
++      if (integrity_verifier_ &&
++          integrity_verifier_->HasPendingDeferredFinish()) {
++        did_finish_loading_ = true;
++        auto loader = threadable_loader_;
++        threadable_loader_ = nullptr;
++        if (GetFetchRequestData()->Keepalive()) {
++          loader->Detach();
++        } else {
++          loader->Cancel();
++        }
++        return false;
++      }
+       finished_ = true;
+       RecordFetchCompletion(net::OK);
+       NotifyFinished();
+@@ -880,6 +944,11 @@
+   DCHECK(!place_holder_body_);
+   DCHECK(!failed_);
+ 
++  if (integrity_verifier_ && integrity_verifier_->HasPendingDeferredFinish()) {
++    did_finish_loading_ = true;
++    return;
++  }
++
+   finished_ = true;
+   RecordFetchCompletion(net::OK);
+ 
+@@ -903,6 +972,13 @@
+ 
+ void FetchManager::Loader::DidFail(uint64_t identifier,
+                                    const ResourceError& error) {
++  if (did_finish_loading_) {
++    // WillFollowRedirect() in manual mode cancels `threadable_loader_` after
++    // deferring completion to `integrity_verifier_`; ignore the resulting
++    // ERR_ABORTED.
++    return;
++  }
++
+   // Dispose() cancels `threadable_loader_` after a request has already
+   // completed (e.g. `redirect: 'manual'`) or failed a pre-network check (e.g.
+   // `redirect: 'error'`), which synchronously re-enters DidFail(ERR_ABORTED).
+@@ -1065,8 +1141,21 @@
+     }
+     threadable_loader_ = nullptr;
+   }
+-  if (integrity_verifier_)
++  if (integrity_verifier_) {
+     integrity_verifier_->Cancel();
++  }
++  if (did_finish_loading_ && !finished_) {
++    did_finish_loading_ = false;
++    if (!failed_ &&
++        (!GetFetchRequestData()->Keepalive() || Signal()->aborted())) {
++      failed_ = true;
++      RecordFetchCompletion(net::ERR_ABORTED);
++      if (GetExecutionContext()) {
++        GetExecutionContext()->MaybeRecordFetchError(net::ERR_ABORTED,
++                                                     GetFetchRequestData());
++      }
++    }
++  }
+   SetExecutionContext(nullptr);
+ }
+ 
+@@ -1382,6 +1471,12 @@
+     fetch_manager_->OnLoaderFinished(this);
+ }
+ 
++void FetchManager::Loader::DidFinishIntegrityVerification() {
++  if (did_finish_loading_ && !failed_ && !finished_ && fetch_manager_) {
++    DidFinishLoading(0);
++  }
++}
++
+ namespace {
+ 
+ // For documents, Frame::Detach() advances the frame lifecycle to kDetaching and
 diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third_party/blink/renderer/core/html/html_anchor_element.cc
 index 79fbccbd..5680a2c 100644
 --- a/third_party/blink/renderer/core/html/html_anchor_element.cc
