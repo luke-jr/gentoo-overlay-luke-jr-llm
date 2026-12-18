@@ -1,0 +1,85 @@
+Security fix for restricted crbug 595881170 "Defer
+BodyStreamBuffer::OnStateChange() while context is frozen or paused": a
+response body's BytesConsumer can report state changes on an unfreezable task
+queue while the page or worker is frozen or paused (for example in the
+back/forward cache), and BodyStreamBuffer::OnStateChange() then entered V8 and
+delivered stream state changes in that context. It now defers the handling to
+the freezable networking task runner while the context is frozen or paused
+(one coalesced, cancellable task), and cancels that task in CancelConsumer()
+(also run from ContextDestroyed()) and ReleaseHandle(), so it doesn't keep the
+BodyStreamBuffer alive past teardown or a consumer handoff.
+
+From main 3f508646c71ab33117809e9d431a59439054b268 (refs/heads/main@{#1772897}),
+merged to 161 as 39defda38815 (8219@{#361}); 160's merge (CL 9011425,
+identical) is not merged yet. Without its tests. Applies to 160 cleanly. Drop
+this patch once 160's branch has the fix.
+
+diff --git a/third_party/blink/renderer/core/fetch/body_stream_buffer.cc b/third_party/blink/renderer/core/fetch/body_stream_buffer.cc
+index 6d1bb37..1d4b6c205 100644
+--- a/third_party/blink/renderer/core/fetch/body_stream_buffer.cc
++++ b/third_party/blink/renderer/core/fetch/body_stream_buffer.cc
+@@ -9,6 +9,7 @@
+ #include "base/auto_reset.h"
+ #include "base/compiler_specific.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+@@ -391,6 +392,20 @@
+     return;
+   }
+ 
++  if (GetExecutionContext()->IsContextFrozenOrPaused()) {
++    // `OnStateChange()` may run on an unfreezable task runner while the
++    // context is frozen or paused (e.g. in the back/forward cache). Defer
++    // processing to a freezable and pausable task runner so V8 is not entered
++    // until the context resumes.
++    if (!deferred_state_change_task_.IsActive()) {
++      deferred_state_change_task_ = PostCancellableTask(
++          *GetExecutionContext()->GetTaskRunner(TaskType::kNetworking),
++          FROM_HERE,
++          BindOnce(&BodyStreamBuffer::OnStateChange, WrapPersistent(this)));
++    }
++    return;
++  }
++
+   // `consumer_` can call this from a task, with no script running. Fulfilling
+   // a read request can still run script, e.g. a "then" getter on the result. A
+   // callback called from that script must not perform a microtask checkpoint,
+@@ -561,6 +576,7 @@
+ }
+ 
+ void BodyStreamBuffer::CancelConsumer() {
++  deferred_state_change_task_.Cancel();
+   cached_metadata_.reset();
+   virtual_time_pauser_.UnpauseVirtualTime();
+   if (consumer_) {
+@@ -730,6 +746,7 @@
+   const bool is_closed = IsStreamClosed();
+   const bool is_errored = IsStreamErrored();
+ 
++  deferred_state_change_task_.Cancel();
+   BytesConsumer* consumer = consumer_.Release();
+ 
+   CloseAndLockAndDisturb(exception_state);
+diff --git a/third_party/blink/renderer/core/fetch/body_stream_buffer.h b/third_party/blink/renderer/core/fetch/body_stream_buffer.h
+index d5fa982..0713a40 100644
+--- a/third_party/blink/renderer/core/fetch/body_stream_buffer.h
++++ b/third_party/blink/renderer/core/fetch/body_stream_buffer.h
+@@ -22,6 +22,7 @@
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/self_keep_alive.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/bytes_consumer.h"
++#include "third_party/blink/renderer/platform/scheduler/public/post_cancellable_task.h"
+ 
+ namespace blink {
+ 
+@@ -180,6 +181,7 @@
+   // as service workers, can call TakeCachedMetadata() prior to consumption.
+   scoped_refptr<BlobDataHandle> cached_metadata_;
+   WebScopedVirtualTimePauser virtual_time_pauser_;
++  TaskHandle deferred_state_change_task_;
+   bool stream_needs_more_ = false;
+   bool made_from_readable_stream_;
+   bool in_process_data_ = false;
