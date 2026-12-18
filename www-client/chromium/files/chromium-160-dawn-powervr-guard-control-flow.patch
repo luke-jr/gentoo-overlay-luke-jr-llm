@@ -1,0 +1,79 @@
+Security fix for restricted crbugs 594316115 and 520781435: Imagination's
+proprietary PowerVR Vulkan shader compiler (USC) reads and writes out of bounds
+when it removes an unreachable switch default after merging duplicate
+successors, and it can rebuild switch statements from the if-else chains Tint's
+CaseSwitchToIfElse polyfill emits for it. Dawn now guards dynamic control-flow
+conditions with a non-constant zero immediate on that driver too
+(MayBeImaginationProprietary(), which includes Linux, not only Android), and
+runs CaseSwitchToIfElse before that guard, so the if-else chains get guarded
+as well.
+
+Combines two Dawn main changes, without their tests:
+- 9fab07c532cb3856e744f58bedc2380e82acb63a "[spirv][opengl] Guard control flow
+  for PowerVR" (crbug 594316115; in 161's Dawn, not merged to 160). Only its
+  Vulkan part: 160 already has the guard transform (identical to main's before
+  that change moved it to Tint's core) behind its older toggle name
+  VulkanGuardControlFlowConditions, so this enables that toggle for Imagination
+  with main's comment and toggle description. The OpenGL part is left out.
+- 32afbe9853baed1343f5b8cc6e892e000c0f5f98 "[vulkan] Run CaseSwitchToIfElse
+  earlier" (crbug 520781435), merged to 161's Dawn as 45d53cb34e14; no M160
+  merge. raise.cc as is; its comment line goes in the guard's comment.
+
+Drop this patch once 160's Dawn has both fixes.
+
+diff --git a/third_party/dawn/src/dawn/native/Toggles.cpp b/third_party/dawn/src/dawn/native/Toggles.cpp
+--- a/third_party/dawn/src/dawn/native/Toggles.cpp
++++ b/third_party/dawn/src/dawn/native/Toggles.cpp
+@@ -1091,7 +1091,7 @@
+     {Toggle::VulkanGuardControlFlowConditions,
+      {"vulkan_guard_control_flow_conditions",
+       "Guard dynamic control-flow conditions (If, BreakIf, Switch) with a non-constant zero "
+-      "immediate to work around a Mali CodeGenPrepare bug.",
++      "immediate to work around shader compiler bugs.",
+       "https://crbug.com/589368929", ToggleStage::Device}},
+     {Toggle::VulkanPolyfillBoolVecConstruct,
+      {"vulkan_polyfill_bool_vec_construct",
+diff --git a/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+--- a/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/third_party/dawn/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -1160,6 +1160,14 @@
+         // crbug.com/588514168 - Driver returns wrong values for dynamically indexed reads of
+         // boolean vectors.
+         deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, true);
++
++        // crbug.com/594316115: Guard dynamic control-flow conditions with a non-constant zero
++        // immediate to work around an out-of-bounds read/write in PowerVR USC when removing an
++        // unreachable switch default after merging duplicate successors.
++        // TODO(https://crbug.com/594316115): Limit this to old drivers once there's a driver fix.
++        // TODO(https://crbug.com/520781435): This is also needed for another switch-case bug, so
++        // only remove this guard when both driver bugs are fixed.
++        deviceToggles->Default(Toggle::VulkanGuardControlFlowConditions, true);
+     }
+ 
+     // AMD Mesa front end optimizer bug for unary negation and abs.
+diff --git a/third_party/dawn/src/tint/lang/spirv/writer/raise/raise.cc b/third_party/dawn/src/tint/lang/spirv/writer/raise/raise.cc
+--- a/third_party/dawn/src/tint/lang/spirv/writer/raise/raise.cc
++++ b/third_party/dawn/src/tint/lang/spirv/writer/raise/raise.cc
+@@ -133,6 +133,12 @@
+     TINT_CHECK_RESULT_UNWRAP(immediate_data_layout, core::ir::transform::PrepareImmediateData(
+                                                         module, immediate_data_config));
+ 
++    // CaseSwitchToIfElse runs before GuardControlFlowConditions so that the if-else chain it
++    // produces is also guarded against downstream compilers reconstructing a switch.
++    if (options.workarounds.polyfill_case_switch) {
++        TINT_CHECK_RESULT(raise::CaseSwitchToIfElse(module));
++    }
++
+     // GuardControlFlowConditions runs right after PrepareImmediateData so it guards user control
+     // flow without guarding synthetic fixed-count loops introduced by later transforms such as
+     // ZeroInitWorkgroupMemory, PreservePadding, and DecomposeAccess (which should remain
+@@ -290,9 +296,6 @@
+     // kAllowAnyInputAttachmentIndexType required after ExpandImplicitSplats
+     TINT_CHECK_RESULT(raise::HandleMatrixArithmetic(module));
+     TINT_CHECK_RESULT(raise::MergeReturn(module));
+-    if (options.workarounds.polyfill_case_switch) {
+-        TINT_CHECK_RESULT(raise::CaseSwitchToIfElse(module));
+-    }
+     TINT_CHECK_RESULT(raise::RemoveUnreachableInLoopContinuing(module));
+     TINT_CHECK_RESULT(raise::ShaderIO(
+         module,
