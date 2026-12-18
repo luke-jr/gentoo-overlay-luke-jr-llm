@@ -43,9 +43,9 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 160.0.8195.77, the 160 branch's newest tag (8195@{#1824}), has no tarball: built from Google's
+# 160.0.8195.78, the 160 branch's newest tag (8195@{#1874}), has no tarball: built from Google's
 # lite tarball of 160.0.8195.60, the newest of 160, plus
-# files/chromium-160.0.8195.60-to-160.0.8195.77.patch (see its header).
+# files/chromium-160.0.8195.60-to-160.0.8195.78.patch (see its header).
 CHROMIUM_TARBALL_PV="160.0.8195.60"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
@@ -201,23 +201,21 @@ BDEPEND+=" >=dev-util/chromium-node-modules-160.1-r1:160"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.77 tag, up to #1878 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.78 tag, up to #1885 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), V8's wasm try_table catch depth validation (crbug 595674994; on 161's V8), the
 # context menu's initiator origin from PDF processes (crbug 596489066; on 161), Skia's
 # Fontations sbix flip/dupe glyph handling (crbug 592810715; on 161's Skia), Isolated
 # Mode's extension settings behind a feature flag (crbug 597903311; on 161), V8's bounds
-# checks when growing a WebAssembly memory (crbug 593738673; on 161's V8) and MediaStream
-# components' uint64_t IDs with validated adapter map keys (crbug 595868842; on 161).
+# checks when growing a WebAssembly memory (crbug 593738673; on 161's V8).
 CHROMIUM_FIXES=(
-	chromium-160.0.8195.77-branch-fixes.patch
+	chromium-160.0.8195.78-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-v8-wasm-try-table-catch-depth.patch
 	chromium-160-context-menu-pdf-initiator-origin.patch
 	chromium-160-skia-fontations-sbix-redirections.patch
 	chromium-160-isolated-mode-extension-settings-flag.patch
 	chromium-160-v8-wasm-memory-grow-underflow.patch
-	chromium-160-mediastream-component-uint64-ids.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
