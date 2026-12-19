@@ -339,8 +339,8 @@ OpenXR's with `USE=-openxr`, XNNPACK's RISC-V kernels).
 
 ## 160
 
-`160.0.8195.79_p1918_pre` is 160's bleeding-edge build: the 160.0.8195.79 tag (the newest of 160's release
-branch, `refs/branch-heads/8195`, cut 2026-12-01: 8195@{#1912}) plus the branch up to 8195@{#1918}
+`160.0.8195.79_p1920_pre` is 160's bleeding-edge build: the 160.0.8195.79 tag (the newest of 160's release
+branch, `refs/branch-heads/8195`, cut 2026-12-01: 8195@{#1912}) plus the branch up to 8195@{#1920}
 (`files/chromium-160.0.8195.79-branch-fixes.patch`), from Google's lite
 tarball of 160.0.8195.60 (the newest of 160) plus
 `files/chromium-160.0.8195.60-to-160.0.8195.79.patch`:
