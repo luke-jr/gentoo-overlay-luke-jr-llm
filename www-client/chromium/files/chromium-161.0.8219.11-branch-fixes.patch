@@ -1,0 +1,2264 @@
+Chromium 161.0.8219.11 + the later changes of its release branch, up to
+589966cc76ddda43b3d05cf3b0295aa9691a4270 (refs/branch-heads/8219@{#411}), for the
+161.0.8219.11 tree (the chromium-161.0.8219.8-lite.tar.xz tarball, upgrade patches:
+chromium-161.0.8219.8-to-161.0.8219.11.patch). The newest change it carries is 8219@{#407}.
+
+Generated from the upstream diffs chromium/src refs/tags/161.0.8219.11..589966cc76dd (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 161.0.8219.11
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 161.0.8219.11 tag are not tags yet),
+the DEPS files and the stamp files stay at 161.0.8219.11.
+
+Commits contributing to it (oldest first):
+  56a5b49bdece [M161] [Omnibox] Scroll RTL text to caret on paste and direction flips (8219@{#387})
+  2d2b45d11bd2 [M161] [Contextual Tasks] Require transient user activation for text directives (8219@{#389})
+  caadea99fab6 [M161] [contextual-tasks] Open tooltip help link in detached tab (8219@{#390})
+  277a4b2a4489 [M161] [Omnibox] Underline IME compositions in the full WebUI omnibox (8219@{#391})
+  76f6a899b61d [M161] [Omnibox] Narrate each selection once, by a new labeled option (8219@{#392})
+  bdd8cf57efb7 [M161] [WebUI Toolbar] Fix animation jitter. (8219@{#393})
+  2427517974f5 [M161] [Omnibox] Clear selection a11y label when ESC restores the page URL (8219@{#394})
+  fd0c4c14ccd5 [M161] [composebox] Move auto-suggested tab state out of ComposeboxMixin (8219@{#395})
+  cf4034fea4b3 [M161] Cancel pending messages in RTCDataChannel::Dispose (8219@{#396})
+  5887bf60fe0f [M161] [Segmentation] Suppress FuseboxPromo using 28-day Fusebox UMA signals (8219@{#403})
+  a1039e3b66b3 [M161] Don't report duplicate process exits for crashed RenderViewHosts (8219@{#407})
+
+Checked: applies to the 161.0.8219.11 tree; every patched file is byte-identical to its
+version at 589966cc76dd.
+
+Apply with git apply.
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 8669361..1a1ced37 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -4768,7 +4768,9 @@
+             target_url, disposition,
+             ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL, referrer,
+             opener->GetCurrentInitiatorNavigationState());
+-    url_params.user_gesture = user_gesture;
++    const bool verified_user_gesture =
++        user_gesture && opener->HasTransientUserActivation();
++    url_params.user_gesture = verified_user_gesture;
+     content::WebContents* responsible_web_contents =
+         web_contents->GetResponsibleWebContents();
+     bool is_from_embedded_page =
+@@ -4785,6 +4787,9 @@
+             /*initiator_origin=*/opener->GetLastCommittedOrigin(),
+             /*initiator_frame_token=*/opener->GetGlobalFrameToken(),
+             features)) {
++      if (verified_user_gesture) {
++        std::ignore = contextual_tasks::ConsumeUserActivation(opener);
++      }
+       return false;
+     }
+   }
+diff --git a/chrome/browser/contextual_tasks/BUILD.gn b/chrome/browser/contextual_tasks/BUILD.gn
+index 7aa7ef23..044da92 100644
+--- a/chrome/browser/contextual_tasks/BUILD.gn
++++ b/chrome/browser/contextual_tasks/BUILD.gn
+@@ -928,6 +928,7 @@
+     "//base/test:test_support",
+     "//chrome/browser:global_features",
+     "//chrome/browser/autocomplete:aim_eligibility_service",
++    "//chrome/browser/companion/text_finder",
+     "//chrome/browser/content_settings",
+     "//chrome/browser/contextual_search",
+     "//chrome/browser/media/webrtc",
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_navigation_throttle.cc b/chrome/browser/contextual_tasks/contextual_tasks_navigation_throttle.cc
+index 33508df..d782c75 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_navigation_throttle.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_navigation_throttle.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/contextual_tasks/contextual_tasks_navigation_throttle.h"
+ 
++#include <tuple>
++
+ #include "base/functional/bind.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/task/sequenced_task_runner.h"
+@@ -15,6 +17,7 @@
+ #include "chrome/browser/contextual_tasks/contextual_tasks_ui.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+ #include "chrome/browser/contextual_tasks/guest_opener_user_data.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "components/contextual_search/contextual_search_session_handle.h"
+@@ -24,6 +27,7 @@
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "net/base/url_util.h"
+ #include "net/http/http_request_headers.h"
+@@ -76,6 +80,26 @@
+ 
+   content::OpenURLParams url_params =
+       content::OpenURLParams::FromNavigationHandle(navigation_handle());
++  content::RenderFrameHost* verified_initiator_rfh = nullptr;
++  if (url_params.is_renderer_initiated && url_params.user_gesture) {
++    if (navigation_handle()->GetInitiatorFrameToken().has_value()) {
++      content::RenderFrameHost* initiator_rfh =
++          content::RenderFrameHost::FromFrameToken(
++              content::GlobalRenderFrameHostToken(
++                  navigation_handle()->GetInitiatorProcessId(),
++                  navigation_handle()->GetInitiatorFrameToken().value()));
++      if (initiator_rfh &&
++          content::WebContents::FromRenderFrameHost(initiator_rfh)
++                  ->GetOutermostWebContents() ==
++              web_contents->GetOutermostWebContents() &&
++          HasUnconsumedUserActivation(initiator_rfh)) {
++        verified_initiator_rfh = initiator_rfh;
++      }
++    }
++    if (!verified_initiator_rfh) {
++      url_params.user_gesture = false;
++    }
++  }
+ 
+   ContextualTasksUiService* const ui_service =
+       ContextualTasksUiServiceFactory::GetForBrowserContext(
+@@ -159,6 +183,9 @@
+           /*from_can_create_window=*/false, is_same_site_or_from_ui,
+           is_mobile_ua, initiator_origin, initiator_frame_token,
+           blink::mojom::WindowFeatures())) {
++    if (verified_initiator_rfh) {
++      std::ignore = ConsumeUserActivation(verified_initiator_rfh);
++    }
+     return CANCEL;
+   }
+   return PROCEED;
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_onboarding_tooltip_controller.cc b/chrome/browser/contextual_tasks/contextual_tasks_onboarding_tooltip_controller.cc
+index 1fb6456..cbcb51b 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_onboarding_tooltip_controller.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_onboarding_tooltip_controller.cc
+@@ -551,10 +551,16 @@
+                         ContextualTasksOnboardingBubbleView::Variant::kAskGoogle
+                     ? GetContextualTasksTabHelpUrl()
+                     : GetContextualTasksOnboardingTooltipHelpUrl());
+-  if (help_url.is_valid()) {
+-    browser_window_->OpenGURL(
+-        help_url, ui::mojom::WindowOpenDisposition::kNewForegroundTab);
++  if (!help_url.is_valid()) {
++    return;
+   }
++  if (auto* panel_controller =
++          ContextualTasksPanelController::From(browser_window_)) {
++    panel_controller->OpenUrlInNewTab(help_url);
++    return;
++  }
++  browser_window_->OpenGURL(
++      help_url, ui::mojom::WindowOpenDisposition::kNewForegroundTab);
+ }
+ 
+ void ContextualTasksOnboardingTooltipController::OnImpressionTimerFired(
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_page_handler.cc b/chrome/browser/contextual_tasks/contextual_tasks_page_handler.cc
+index 1468228b..bec3944 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_page_handler.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_page_handler.cc
+@@ -62,6 +62,7 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_ui.h"
+ #include "google_apis/gaia/gaia_constants.h"
+@@ -484,23 +485,41 @@
+   } else if (aim_to_client_message.has_unlock_input()) {
+     web_ui_controller_->GetPageRemote()->UnlockInput();
+   } else if (aim_to_client_message.has_open_link_in_side_panel_mode()) {
+-    tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(
+-        web_ui_controller_->GetWebUIWebContents());
+-    BrowserWindowInterface* browser = web_ui_controller_->GetBrowser();
+     GURL target_url(aim_to_client_message.open_link_in_side_panel_mode().url());
+     // Only accept valid URLs that are HTTP or HTTPS.
+-    if (target_url.is_valid() && target_url.SchemeIsHTTPOrHTTPS()) {
+-      ui_service_->OnThreadLinkClicked(
+-          target_url, web_ui_controller_->GetTaskId().value_or(base::Uuid()),
+-          tab ? tab->GetWeakPtr() : nullptr,
+-          browser ? browser->GetWeakPtr() : nullptr,
+-          /*initiator_origin=*/
+-          web_ui_controller_->GetInnerWebContents()
+-              ? web_ui_controller_->GetInnerWebContents()
+-                    ->GetPrimaryMainFrame()
+-                    ->GetLastCommittedOrigin()
+-              : url::Origin());
++    if (!target_url.is_valid() || !target_url.SchemeIsHTTPOrHTTPS()) {
++      return;
+     }
++
++    // Require and consume transient user activation so a compromised side panel
++    // renderer cannot programmatically trigger or replay tab focus / text
++    // fragment lookups on the active tab. Prefer `inner_contents` whenever it
++    // is present so activation on the outer WebUI does not authorize the
++    // embedded `<webview>`.
++    content::WebContents* inner_contents =
++        web_ui_controller_->GetInnerWebContents();
++    content::WebContents* webui_contents =
++        web_ui_controller_->GetWebUIWebContents();
++    content::RenderFrameHost* inner_rfh =
++        inner_contents ? inner_contents->GetPrimaryMainFrame() : nullptr;
++    content::RenderFrameHost* activation_rfh =
++        inner_contents ? inner_rfh
++                       : (webui_contents ? webui_contents->GetPrimaryMainFrame()
++                                         : nullptr);
++    if (!activation_rfh || !activation_rfh->HasTransientUserActivation() ||
++        !contextual_tasks::ConsumeUserActivation(activation_rfh)) {
++      return;
++    }
++
++    tabs::TabInterface* tab =
++        tabs::TabInterface::MaybeGetFromContents(webui_contents);
++    BrowserWindowInterface* browser = web_ui_controller_->GetBrowser();
++    ui_service_->OnThreadLinkClicked(
++        target_url, web_ui_controller_->GetTaskId().value_or(base::Uuid()),
++        tab ? tab->GetWeakPtr() : nullptr,
++        browser ? browser->GetWeakPtr() : nullptr,
++        /*initiator_origin=*/
++        inner_rfh ? inner_rfh->GetLastCommittedOrigin() : url::Origin());
+   }
+ }
+ 
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_ui_service.cc b/chrome/browser/contextual_tasks/contextual_tasks_ui_service.cc
+index 257c05f2..93b315d 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_ui_service.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_ui_service.cc
+@@ -402,6 +402,15 @@
+   return false;
+ }
+ 
++// Returns true if the navigation was initiated by the browser or by a renderer
++// with a user gesture. Renderer-initiated navigations without a user gesture
++// must not trigger citation or thread-link handling, as a compromised side
++// panel renderer could otherwise probe cross-origin tabs via text fragment
++// lookups and tab-focus side-channels.
++bool CanHandleAsUserLinkClick(const content::OpenURLParams& url_params) {
++  return !url_params.is_renderer_initiated || url_params.user_gesture;
++}
++
+ }  // namespace
+ 
+ ContextualTasksUiService::ContextualTasksUiService(
+@@ -1644,7 +1653,7 @@
+         !url_params.user_gesture) {
+       return true;
+     }
+-    if (!ShouldHandleCitationClick(url_params.url, source_contents)) {
++    if (!ShouldHandleCitationClick(url_params, source_contents)) {
+       return false;
+     }
+   }
+@@ -1694,7 +1703,7 @@
+   }
+ 
+   // Check if the navigation is a citation link or scroll-to-text link.
+-  if (ShouldHandleCitationClick(url_params.url, source_contents)) {
++  if (ShouldHandleCitationClick(url_params, source_contents)) {
+     return HandleCitationClick(std::move(url_params), source_contents, tab,
+                                window_features);
+   }
+@@ -1964,12 +1973,14 @@
+ }
+ 
+ bool ContextualTasksUiService::ShouldHandleCitationClick(
+-    const GURL& url,
++    const content::OpenURLParams& url_params,
+     content::WebContents* source_contents) {
+-  if (!IsWebContentsInSidePanel(source_contents)) {
++  if (!CanHandleAsUserLinkClick(url_params) ||
++      !IsWebContentsInSidePanel(source_contents)) {
+     return false;
+   }
+ 
++  const GURL& url = url_params.url;
+   if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+     return false;
+   }
+@@ -2032,6 +2043,17 @@
+     content::WebContents* source_contents,
+     tabs::TabInterface* tab,
+     const blink::mojom::WindowFeatures& window_features) {
++  // TODO(crbug.com/533072235): Clean up this fallback once HandleCitationClick
++  // is only called after ShouldHandleCitationClick has already been checked.
++  // Renderer-initiated navigations without a user gesture must not be treated
++  // as citation clicks, as focusing existing tabs or running text-fragment
++  // lookups would expose a cross-origin side-channel to a compromised
++  // side-panel renderer. Route them as standard external navigations instead.
++  if (!CanHandleAsUserLinkClick(url_params)) {
++    return HandleSidePanelExternalNavigation(
++        std::move(url_params), source_contents, tab, window_features);
++  }
++
+   const GURL url = url_params.url;
+   OMNIBOX_LOG("nav_trace") << "ContextualTasks HandleCitationClick: "
+                            << url.spec();
+@@ -2272,6 +2294,17 @@
+     content::WebContents* source_contents,
+     tabs::TabInterface* tab,
+     const blink::mojom::WindowFeatures& window_features) {
++  // Block renderer-initiated external navigations without a verified user
++  // gesture so a compromised side panel renderer cannot bypass the popup
++  // blocker and spawn tabs programmatically.
++  if (!CanHandleAsUserLinkClick(url_params)) {
++    OMNIBOX_LOG("nav_trace")
++        << "ContextualTasks HandleSidePanelExternalNavigation: blocking "
++           "renderer-initiated external navigation without user gesture: "
++        << url_params.url.spec();
++    return true;
++  }
++
+   BrowserWindowInterface* browser_window =
+       webui::GetBrowserWindowInterface(source_contents);
+   if (!browser_window && tab) {
+@@ -2464,7 +2497,8 @@
+     nav_params.initiator_origin = url::Origin();
+   }
+ 
+-  if (contextual_tasks::IsContextualTasksClobberActiveTabEnabled() &&
++  if (CanHandleAsUserLinkClick(url_params) &&
++      contextual_tasks::IsContextualTasksClobberActiveTabEnabled() &&
+       (url_params.disposition ==
+            ui::mojom::WindowOpenDisposition::kNewForegroundTab ||
+        url_params.disposition ==
+@@ -3152,10 +3186,14 @@
+     // A message about how to treat links is only received from aim pages. In
+     // lens flows, link behavior is still treated as best-guess since the SRP
+     // doesn't message the browser when a link is clicked - search results
+-    // links still need to be opened as a thread link.
+-    if (base::FeatureList::IsEnabled(kAimTriggeredThreadLinks) &&
+-        !is_nav_from_embedded_non_ai_page) {
+-      if (is_forward_link_navigation) {
++    // links still need to be opened as a thread link. Renderer-initiated
++    // navigations without a user gesture must also enter this non-thread
++    // branch (and not be treated as thread links) to avoid exposing tab-focus
++    // and text-fragment lookup side-channels to a compromised renderer.
++    if ((base::FeatureList::IsEnabled(kAimTriggeredThreadLinks) &&
++         !is_nav_from_embedded_non_ai_page) ||
++        !CanHandleAsUserLinkClick(url_params)) {
++      if (is_forward_link_navigation && CanHandleAsUserLinkClick(url_params)) {
+         base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+             FROM_HERE,
+             base::BindOnce(
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_ui_service.h b/chrome/browser/contextual_tasks/contextual_tasks_ui_service.h
+index 2a4932b..e0f334746 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_ui_service.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_ui_service.h
+@@ -624,10 +624,11 @@
+   // Captcha, or sign-in domain).
+   virtual bool IsAllowedSidePanelUrl(const GURL& url);
+ 
+-  // Returns whether the given navigation should be treated as a citation link
+-  // click from within the side panel.
+-  virtual bool ShouldHandleCitationClick(const GURL& url,
+-                                         content::WebContents* source_contents);
++  // Returns whether the given navigation should be treated as a user-initiated
++  // citation link click from within the side panel.
++  virtual bool ShouldHandleCitationClick(
++      const content::OpenURLParams& url_params,
++      content::WebContents* source_contents);
+ 
+   // Handles a citation link click originating in the side panel.
+   // Routes video and PDF citations to the active tab, activates and scrolls
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_ui_service_test_base.h b/chrome/browser/contextual_tasks/contextual_tasks_ui_service_test_base.h
+index 4658944..fb9a0fe1 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_ui_service_test_base.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_ui_service_test_base.h
+@@ -205,16 +205,19 @@
+     const GURL& url,
+     bool is_renderer_initiated,
+     ui::PageTransition page_transition =
+-        ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL) {
++        ui::PageTransition::PAGE_TRANSITION_AUTO_TOPLEVEL,
++    bool user_gesture = true) {
+   content::Referrer referrer;
+   if (!is_renderer_initiated) {
+     return content::OpenURLParams::CreateBrowserInitiated(
+         url, ui::mojom::WindowOpenDisposition::kCurrentTab, page_transition,
+         referrer);
+   }
+-  return content::OpenURLParams(url, referrer,
++  content::OpenURLParams params(url, referrer,
+                                 ui::mojom::WindowOpenDisposition::kCurrentTab,
+                                 page_transition, is_renderer_initiated);
++  params.user_gesture = user_gesture;
++  return params;
+ }
+ 
+ // A matcher that checks that an OpenURLParams object has the specified URL.
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils.cc b/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
+index a8a53dd..4a1ccfb 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
+@@ -18,6 +18,7 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/time/time.h"
+ #include "base/timer/elapsed_timer.h"
+ #include "base/uuid.h"
+ #include "build/build_config.h"
+@@ -48,6 +49,8 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents_user_data.h"
+ #include "net/http/http_response_headers.h"
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "build/branding_buildflags.h"
+@@ -1202,4 +1205,86 @@
+   return page_url;
+ }
+ 
++namespace {
++
++// Tracks the latest browser-verified user interaction timestamp consumed by
++// `ConsumeUserActivation()` for an outermost `WebContents`, preventing a single
++// click from being replayed via `HasRecentInteraction()`.
++class ConsumedUserInteractionData
++    : public content::WebContentsUserData<ConsumedUserInteractionData> {
++ public:
++  ~ConsumedUserInteractionData() override = default;
++
++  base::TimeTicks last_consumed_interaction_time() const {
++    return last_consumed_interaction_time_;
++  }
++
++  void RecordConsumedInteractionTime(base::TimeTicks interaction_time) {
++    last_consumed_interaction_time_ =
++        std::max(last_consumed_interaction_time_, interaction_time);
++  }
++
++ private:
++  explicit ConsumedUserInteractionData(content::WebContents* web_contents)
++      : content::WebContentsUserData<ConsumedUserInteractionData>(
++            *web_contents) {}
++  friend class content::WebContentsUserData<ConsumedUserInteractionData>;
++
++  base::TimeTicks last_consumed_interaction_time_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(ConsumedUserInteractionData);
++
++}  // namespace
++
++bool HasUnconsumedUserActivation(content::RenderFrameHost* source_rfh) {
++  if (!source_rfh) {
++    return false;
++  }
++  if (source_rfh->HasTransientUserActivation()) {
++    return true;
++  }
++  content::WebContents* source_wc =
++      content::WebContents::FromRenderFrameHost(source_rfh);
++  if (!source_wc || !source_wc->HasRecentInteraction()) {
++    return false;
++  }
++  const auto* data = ConsumedUserInteractionData::FromWebContents(
++      source_wc->GetOutermostWebContents());
++  const base::TimeTicks last_consumed =
++      data ? data->last_consumed_interaction_time() : base::TimeTicks();
++  return source_wc->GetLastInteractionTimeTicks() > last_consumed;
++}
++
++bool ConsumeUserActivation(content::RenderFrameHost* source_rfh) {
++  if (!source_rfh) {
++    return false;
++  }
++  content::WebContents* source_wc =
++      content::WebContents::FromRenderFrameHost(source_rfh);
++  if (source_rfh->ConsumeTransientUserActivation()) {
++    if (source_wc && source_wc->HasRecentInteraction()) {
++      ConsumedUserInteractionData::GetOrCreateForWebContents(
++          source_wc->GetOutermostWebContents())
++          ->RecordConsumedInteractionTime(
++              source_wc->GetLastInteractionTimeTicks());
++    }
++    return true;
++  }
++  if (!source_wc || !source_wc->HasRecentInteraction()) {
++    return false;
++  }
++  const base::TimeTicks interaction_time =
++      source_wc->GetLastInteractionTimeTicks();
++  auto* data = ConsumedUserInteractionData::GetOrCreateForWebContents(
++      source_wc->GetOutermostWebContents());
++  if (interaction_time <= data->last_consumed_interaction_time()) {
++    return false;
++  }
++  data->RecordConsumedInteractionTime(interaction_time);
++  return true;
++}
++
+ }  // namespace contextual_tasks
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils.h b/chrome/browser/contextual_tasks/contextual_tasks_utils.h
+index 234bdb9..2a7fdd2 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils.h
+@@ -34,6 +34,7 @@
+ 
+ namespace content {
+ class NavigationHandle;
++class RenderFrameHost;
+ class WebContents;
+ }  // namespace content
+ 
+@@ -385,6 +386,22 @@
+ GURL GetFeedbackPageUrl(BrowserWindowInterface* browser,
+                         content::WebContents* fallback_web_contents);
+ 
++// Returns true if `source_rfh` has transient user activation, or if its
++// `WebContents` has a recent browser-verified user interaction (such as when
++// Blink already consumed transient activation in `FrameLoader::StartNavigation`
++// before sending `BeginNavigation`) that has not yet been consumed by
++// `ConsumeUserActivation()`. `source_rfh` may be null, in which case this
++// returns false.
++bool HasUnconsumedUserActivation(content::RenderFrameHost* source_rfh);
++
++// Consumes transient user activation on `source_rfh`, or falls back to
++// consuming an unconsumed recent browser-verified user interaction on its
++// `WebContents`. Records the latest interaction timestamp on the outermost
++// `WebContents` in either case so a single user click cannot be replayed across
++// checks or navigation paths. `source_rfh` may be null, in which case this
++// returns false.
++bool ConsumeUserActivation(content::RenderFrameHost* source_rfh);
++
+ }  // namespace contextual_tasks
+ 
+ #endif  // CHROME_BROWSER_CONTEXTUAL_TASKS_CONTEXTUAL_TASKS_UTILS_H_
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+index 8d43133..d8acd7ed 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+@@ -1686,6 +1686,15 @@
+   }
+ 
+   content::WebContents* web_contents = &GetWebContents();
++  // Require and consume transient user activation so a compromised side panel
++  // renderer cannot programmatically trigger or replay tab focus / text
++  // fragment lookups on the active tab.
++  content::RenderFrameHost* main_frame = web_contents->GetPrimaryMainFrame();
++  if (!main_frame || !main_frame->HasTransientUserActivation() ||
++      !ConsumeUserActivation(main_frame)) {
++    return;
++  }
++
+   auto* ui_service =
+       contextual_tasks::ContextualTasksUiServiceFactory::GetForBrowserContext(
+           web_contents->GetBrowserContext());
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_view.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_view.cc
+index 4f6be647..aab6b95b 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_view.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_view.cc
+@@ -14,7 +14,6 @@
+ #include "base/logging.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+-#include "base/time/time.h"
+ #include "chrome/browser/contextual_search/contextual_search_web_contents_helper.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_panel_controller.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_permission_controller.h"
+@@ -1150,28 +1149,6 @@
+   }
+ }
+ 
+-bool ContextualTasksWebView::ConsumeUserActivation(
+-    content::RenderFrameHost* source_rfh) {
+-  if (!source_rfh) {
+-    return false;
+-  }
+-  if (source_rfh->ConsumeTransientUserActivation()) {
+-    return true;
+-  }
+-  content::WebContents* source_wc =
+-      content::WebContents::FromRenderFrameHost(source_rfh);
+-  if (!source_wc || !source_wc->HasRecentInteraction()) {
+-    return false;
+-  }
+-  const base::TimeTicks interaction_time =
+-      source_wc->GetLastInteractionTimeTicks();
+-  if (interaction_time <= last_consumed_interaction_time_) {
+-    return false;
+-  }
+-  last_consumed_interaction_time_ = interaction_time;
+-  return true;
+-}
+-
+ bool ContextualTasksWebView::IsMediaAccessAllowed(
+     content::WebContents* web_contents) const {
+   return GetWidget() != nullptr &&
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_view.h b/chrome/browser/contextual_tasks/contextual_tasks_web_view.h
+index a6cbb9ab..7ffb7e11 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_view.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_view.h
+@@ -14,7 +14,6 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+-#include "base/time/time.h"
+ #include "components/infobars/core/infobar_container.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
+ #include "content/public/browser/media_stream_request.h"
+@@ -223,12 +222,6 @@
+   // redirect to `url`.
+   void UpdateGhostLoaderForPendingNavigation(const GURL& url);
+ 
+-  // Consumes and returns whether `source_rfh` has a valid transient user
+-  // activation or a recent unconsumed browser-verified user interaction (when
+-  // Blink already consumed the transient activation before sending `OpenURL()`,
+-  // e.g. for Cmd+Click).
+-  bool ConsumeUserActivation(content::RenderFrameHost* source_rfh);
+-
+   // Returns whether a permission request chip or activity indicator chip is
+   // currently visible in the side panel toolbar.
+   bool IsPermissionChipVisible() const;
+@@ -286,10 +279,6 @@
+   // flushed in `AddedToWidget()`.
+   std::optional<std::u16string> pending_alert_;
+ 
+-  // Timestamp of the last browser-verified user interaction consumed by
+-  // `ConsumeUserActivation()` to prevent replay.
+-  base::TimeTicks last_consumed_interaction_time_;
+-
+   // Subscription for synced thread title updates on the active `WebContents`.
+   base::CallbackListSubscription thread_title_changed_subscription_;
+ 
+diff --git a/chrome/browser/resources/contextual_tasks/contextual_tasks_inner_composebox.ts b/chrome/browser/resources/contextual_tasks/contextual_tasks_inner_composebox.ts
+index 7f40f4e..ae591b0 100644
+--- a/chrome/browser/resources/contextual_tasks/contextual_tasks_inner_composebox.ts
++++ b/chrome/browser/resources/contextual_tasks/contextual_tasks_inner_composebox.ts
+@@ -14,7 +14,7 @@
+ import '//resources/cr_components/search/animated_glow.js';
+ import '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
+ 
+-import {ComposeboxFile, GlifAnimationState, recordBoolean, recordUserAction} from '//resources/cr_components/composebox/common.js';
++import {ComposeboxFile, GlifAnimationState, recordBoolean, recordUserAction, TabSuggestionsState} from '//resources/cr_components/composebox/common.js';
+ import type {TabUpload} from '//resources/cr_components/composebox/common.js';
+ import type {PageHandlerRemote} from '//resources/cr_components/composebox/composebox.mojom-webui.js';
+ import type {ComposeboxDropdownElement} from '//resources/cr_components/composebox/composebox_dropdown.js';
+@@ -74,9 +74,8 @@
+       querySubmitted: boolean, shouldBlockAutoSuggestedTabs: boolean): void;
+   clearInputsForNewThread(): void;
+   clearAutocompleteMatches(): void;
+-  deleteFile(
+-      uuidToDelete: UnguessableToken, fromUserAction?: boolean,
+-      fromAutoSuggestedChip?: boolean): ComposeboxFile|null;
++  deleteFile(uuidToDelete: UnguessableToken, fromUserAction?: boolean):
++      ComposeboxFile|null;
+   focusInput(): void;
+   getAutomaticActiveTabChipElement(): HTMLElement|null;
+   getDropTarget(): HTMLElement;
+@@ -168,6 +167,9 @@
+   private carouselResizeObserver_: ResizeObserver|null = null;
+   private readonly smartTabSharingSupported_: boolean =
+       loadTimeData.getBoolean('composeboxSmartTabSharingSupported');
++  private automaticActiveTab_: ComposeboxFile|null = null;
++  private pendingAutomaticActiveTabUrl_: string = '';
++  private pendingAutomaticActiveTabTitle_: string = '';
+ 
+   private get webUIOmniboxAskGAboutThisPageEnabled_(): boolean {
+     return loadTimeData.valueExists('webUIOmniboxAskGAboutThisPageEnabled') &&
+@@ -375,12 +377,33 @@
+     super.onSmartTabSharingActiveChanged(e);
+   }
+ 
++  override onSmartTabSharingDeactivated() {
++    super.onSmartTabSharingDeactivated();
++    if (this.automaticActiveTab_?.tabId) {
++      this.addedTabsIds = new Map([[
++        this.automaticActiveTab_.tabId,
++        this.automaticActiveTab_.uuid,
++      ]]);
++    }
++  }
++
++  override clearContextForSmartTabSharingActive() {
++    this.clearManualTabs(this.automaticActiveTab_?.uuid);
++    if (this.automaticActiveTab_) {
++      const uuid = this.automaticActiveTab_.uuid;
++      this.automaticActiveTab_ = null;
++      this.pendingAutomaticActiveTabUrl_ = '';
++      this.pendingAutomaticActiveTabTitle_ = '';
++      this.deleteFile(uuid, /*fromUserAction=*/ false);
++    }
++  }
++
+   private async updateAutoSuggestedTabContext_(
+       tab: TabInfo|null, invocationSource: string|null) {
+     if (this.smartTabSharingSupported_ && this.smartTabSharingActive) {
+-      if (this.automaticActiveTab) {
+-        this.deleteFile(this.automaticActiveTab.uuid);
+-        this.automaticActiveTab = null;
++      if (this.automaticActiveTab_) {
++        this.deleteFile(this.automaticActiveTab_.uuid);
++        this.automaticActiveTab_ = null;
+       }
+       return;
+     }
+@@ -398,17 +421,17 @@
+     // We should delete the automatic active tab if it is different from the
+     // current tab when webUIOmniboxAskGAboutThisPageEnabled_ is true. Make sure
+     // to keep the existing tab if we are returning from another tab.
+-    const hasTabMismatch = !!this.automaticActiveTab && !!tab &&
+-        this.automaticActiveTab.url !== tab.url;
++    const hasTabMismatch = !!this.automaticActiveTab_ && !!tab &&
++        this.automaticActiveTab_.url !== tab.url;
+     const shouldDeleteAutomaticActiveTab = askGAndPageAction ?
+         hasTabMismatch :
+-        this.automaticActiveTab && (!tab || hasTabMismatch);
++        this.automaticActiveTab_ && (!tab || hasTabMismatch);
+ 
+     if (shouldDeleteAutomaticActiveTab) {
+-      this.deleteFile(this.automaticActiveTab!.uuid);
+-      this.automaticActiveTab = null;
+-      this.pendingAutomaticActiveTabUrl = '';
+-      this.pendingAutomaticActiveTabTitle = '';
++      this.deleteFile(this.automaticActiveTab_!.uuid);
++      this.automaticActiveTab_ = null;
++      this.pendingAutomaticActiveTabUrl_ = '';
++      this.pendingAutomaticActiveTabTitle_ = '';
+ 
+       // TODO(crbug.com/482150500): Correctly query for url based suggestions
+       // when delayed tab is present. Right now, while url-based suggestions are
+@@ -420,8 +443,8 @@
+     }
+ 
+     if (!tab) {
+-      this.pendingAutomaticActiveTabUrl = '';
+-      this.pendingAutomaticActiveTabTitle = '';
++      this.pendingAutomaticActiveTabUrl_ = '';
++      this.pendingAutomaticActiveTabTitle_ = '';
+       return;
+     }
+ 
+@@ -437,15 +460,16 @@
+ 
+     if (tab) {
+       // Ignore the `TabInfo` update if there is a matching
+-      // `automaticActiveTab`, unless the title has changed.
+-      if (this.automaticActiveTab && tab.url === this.automaticActiveTab.url &&
+-          tab.tabId === this.automaticActiveTab.tabId) {
+-        if (this.automaticActiveTab.name !== tab.title) {
++      // `automaticActiveTab_`, unless the title has changed.
++      if (this.automaticActiveTab_ &&
++          tab.url === this.automaticActiveTab_.url &&
++          tab.tabId === this.automaticActiveTab_.tabId) {
++        if (this.automaticActiveTab_.name !== tab.title) {
+           const updatedFile = new ComposeboxFile(
+-              this.automaticActiveTab.uuid, tab.title,
+-              this.automaticActiveTab.type, this.automaticActiveTab.inputType,
+-              this.automaticActiveTab);
+-          this.automaticActiveTab = updatedFile;
++              this.automaticActiveTab_.uuid, tab.title,
++              this.automaticActiveTab_.type, this.automaticActiveTab_.inputType,
++              this.automaticActiveTab_);
++          this.automaticActiveTab_ = updatedFile;
+           const fileMap = new Map(this.attachedContext);
+           fileMap.set(updatedFile.uuid, updatedFile);
+           this.attachedContext = fileMap;
+@@ -459,26 +483,24 @@
+       // If the url is the same, this is an update for the same tab so just
+       // allow updates to the uploading tab's title from this update,
+       // but do not upload it again.
+-      if (this.pendingAutomaticActiveTabUrl === tab.url) {
+-        this.pendingAutomaticActiveTabTitle = tab.title;
++      if (this.pendingAutomaticActiveTabUrl_ === tab.url) {
++        this.pendingAutomaticActiveTabTitle_ = tab.title;
+         return;
+       }
+       // Otherwise, prepare to replace the auto chip:
+-      this.pendingAutomaticActiveTabUrl = tab.url;
+-      this.pendingAutomaticActiveTabTitle = tab.title;
++      this.pendingAutomaticActiveTabUrl_ = tab.url;
++      this.pendingAutomaticActiveTabTitle_ = tab.title;
+ 
+       // Do not reset above pending states in this async callback since
+       // later requests make any older async callback updates irrelevant.
+       // Add the `TabInfo` as `ComposeboxFile` in carousel.
+-      const attachment = await this.addTabContextHandleCallback(
+-          {
+-            tabId: tab.tabId,
+-            title: tab.title,
+-            url: tab.url,
+-            delayUpload: !askGAndPageAction,
+-            origin: TabAttachmentSource.kAutoActive,
+-          } as TabUpload,
+-          /*replaceAutoActiveTabToken=*/ true);
++      const attachment = await this.addAutoActiveTabContext_({
++        tabId: tab.tabId,
++        title: tab.title,
++        url: tab.url,
++        delayUpload: !askGAndPageAction,
++        origin: TabAttachmentSource.kAutoActive,
++      } as TabUpload);
+ 
+       if (!askGAndPageAction || !attachment) {
+         this.clearAutocompleteMatches();
+@@ -486,18 +508,15 @@
+     }
+   }
+ 
+-  override async addTabContextHandleCallback(
+-      tabUpload: TabUpload, replaceAutoActiveTabToken: boolean = false):
++  private async addAutoActiveTabContext_(tabUpload: TabUpload):
+       Promise<ComposeboxFile|null> {
+-    const attachment = await super.addTabContextHandleCallback(
+-        tabUpload, replaceAutoActiveTabToken, (attachment) => {
++    const attachment =
++        await this.addTabContextHandleCallback(tabUpload, (attachment) => {
+           // Do not reset pending active tab to avoid overwriting
+           // synchronous "pending statuses" that are queued (since this
+           // function is asynchronous and can run much later).
+-          if (replaceAutoActiveTabToken) {
+-            this.automaticActiveTab =
+-                Object.assign(attachment, {uuid: attachment.uuid});
+-          }
++          this.automaticActiveTab_ =
++              Object.assign(attachment, {uuid: attachment.uuid});
+         });
+ 
+     if (!attachment) {
+@@ -508,29 +527,38 @@
+     // to prevent adding duplicate chips from this update, simply update the
+     // title of the initial upload instead based on whatever the latest
+     // title update received is.
+-    if (replaceAutoActiveTabToken && this.automaticActiveTab) {
+-      if (this.automaticActiveTab.name !==
+-          this.pendingAutomaticActiveTabTitle) {
+-        const updatedFile = new ComposeboxFile(
+-            this.automaticActiveTab.uuid, this.pendingAutomaticActiveTabTitle,
+-            this.automaticActiveTab.type, this.automaticActiveTab.inputType,
+-            this.automaticActiveTab);
+-        this.automaticActiveTab = updatedFile;
+-        const fileMap = new Map(this.attachedContext);
+-        fileMap.set(updatedFile.uuid, updatedFile);
+-        this.attachedContext = fileMap;
+-      }
++    if (this.automaticActiveTab_ &&
++        this.automaticActiveTab_.name !==
++            this.pendingAutomaticActiveTabTitle_) {
++      const updatedFile = new ComposeboxFile(
++          this.automaticActiveTab_.uuid, this.pendingAutomaticActiveTabTitle_,
++          this.automaticActiveTab_.type, this.automaticActiveTab_.inputType,
++          this.automaticActiveTab_);
++      this.automaticActiveTab_ = updatedFile;
++      const fileMap = new Map(this.attachedContext);
++      fileMap.set(updatedFile.uuid, updatedFile);
++      this.attachedContext = fileMap;
+     }
+     return attachment;
+   }
+ 
++  override deleteFileContext(
++      uuidToDelete: UnguessableToken, fromUserAction?: boolean) {
++    this.attachedContext = new Map([...this.attachedContext.entries()].filter(
++        ([uuid, _]) => uuid !== uuidToDelete));
++    const fromAutoSuggestedChip =
++        uuidToDelete === this.automaticActiveTab_?.uuid &&
++        (fromUserAction === true);
++    this.getSearchboxHandler().deleteContext(
++        uuidToDelete, fromAutoSuggestedChip);
++  }
++
+   override deleteFile(uuidToDelete: UnguessableToken, fromUserAction?: boolean):
+       ComposeboxFile|null {
+     const fromAutoSuggestedChip =
+-        uuidToDelete === this.automaticActiveTab?.uuid &&
++        uuidToDelete === this.automaticActiveTab_?.uuid &&
+         (fromUserAction === true);
+-    const file =
+-        super.deleteFile(uuidToDelete, fromUserAction, fromAutoSuggestedChip);
++    const file = super.deleteFile(uuidToDelete, fromUserAction);
+ 
+     if (!file) {
+       return null;
+@@ -543,9 +571,9 @@
+           this.composeboxSource;
+       recordUserAction(metricName);
+       recordBoolean(metricName, true);
+-      this.automaticActiveTab = null;
+-      this.pendingAutomaticActiveTabUrl = '';
+-      this.pendingAutomaticActiveTabTitle = '';
++      this.automaticActiveTab_ = null;
++      this.pendingAutomaticActiveTabUrl_ = '';
++      this.pendingAutomaticActiveTabTitle_ = '';
+     }
+     // We should not be querying autocomplete in the presence of a tab
+     // with delayed upload until URL suggestions are implemented.
+@@ -562,12 +590,40 @@
+     return file;
+   }
+ 
++  clearInputsForNewThread() {
++    this.clearInput();
++    this.getInputElement().resetHeight();
++    this.resetModes();
++    this.resetSmartComposeStats();
++
++    // Delete all manually added files/tabs, keeping the auto-suggested tab.
++    const fileMap = new Map(this.files);
++    for (const [uuid, file] of fileMap.entries()) {
++      if (!this.automaticActiveTab_ ||
++          file.uuid !== this.automaticActiveTab_.uuid) {
++        this.deleteFile(uuid, /*fromUserAction=*/ false);
++      }
++    }
++
++    // Restored tabs are the tabs submitted in the previous thread. A new
++    // thread starts with no submitted context, so drop them regardless of
++    // `shouldResetRestoredTabs()`.
++    const hadRestoredTabs = this.aimThreadRestoredTabs.length > 0;
++    this.resetRestoredTabs();
++    if (hadRestoredTabs &&
++        this.tabSuggestionsState === TabSuggestionsState.LOADED) {
++      // Restored tabs are merged into (and deduped against) the tab
++      // suggestions, so recompute them without the stale entries.
++      this.refreshTabSuggestions(/*forceRefresh=*/ true);
++    }
++  }
++
+   override clearAllInputs(
+       querySubmitted: boolean, shouldBlockAutoSuggestedTabs: boolean) {
+     // Reset side-panel specific suggested tab context URL/Title pointers
+-    this.automaticActiveTab = null;
+-    this.pendingAutomaticActiveTabUrl = '';
+-    this.pendingAutomaticActiveTabTitle = '';
++    this.automaticActiveTab_ = null;
++    this.pendingAutomaticActiveTabUrl_ = '';
++    this.pendingAutomaticActiveTabTitle_ = '';
+     super.clearAllInputs(querySubmitted, shouldBlockAutoSuggestedTabs);
+   }
+ 
+@@ -611,8 +667,8 @@
+ 
+     // The file hint should only be shown when there is context that was
+     // deliberately added by the user (i.e. not the automatic active tab).
+-    const isOnlyAutoTab = this.attachedContext.size === 1
+-        && !!this.automaticActiveTab;
++    const isOnlyAutoTab =
++        this.attachedContext.size === 1 && !!this.automaticActiveTab_;
+     const shouldUseFileHint = this.enableFileHint && this.hasFiles() &&
+         !isOnlyAutoTab && this.inputState?.activeTool === ToolMode.kUnspecified;
+     if (shouldUseFileHint) {
+@@ -664,7 +720,7 @@
+   }
+ 
+   getAutomaticActiveTabChipElement(): HTMLElement|null {
+-    if (!this.automaticActiveTab) {
++    if (!this.automaticActiveTab_) {
+       return null;
+     }
+     const carousel =
+@@ -674,11 +730,11 @@
+       return null;
+     }
+ 
+-    return carousel.getThumbnailElementByUuid(this.automaticActiveTab.uuid);
++    return carousel.getThumbnailElementByUuid(this.automaticActiveTab_.uuid);
+   }
+ 
+   getHasAutomaticActiveTabChipToken(): boolean {
+-    return this.automaticActiveTab !== null;
++    return this.automaticActiveTab_ !== null;
+   }
+ 
+   injectInput(
+diff --git a/chrome/browser/resources/omnibox_popup/full/omnibox_popup_searchbox.ts b/chrome/browser/resources/omnibox_popup/full/omnibox_popup_searchbox.ts
+index 828a7cf..778c4272 100644
+--- a/chrome/browser/resources/omnibox_popup/full/omnibox_popup_searchbox.ts
++++ b/chrome/browser/resources/omnibox_popup/full/omnibox_popup_searchbox.ts
+@@ -81,6 +81,12 @@
+ const BLOCKED_URL = 'about:blank#blocked';
+ 
+ /**
++ * Matches characters that RTL text may lay out left-to-right: digits, and
++ * letters of scripts other than Arabic and Hebrew (e.g. an English word).
++ */
++const LTR_RUN_CHARACTER = /\p{Nd}|[^\P{L}\p{Script=Arabic}\p{Script=Hebrew}]/u;
++
++/**
+  * Sequences of whitespace as `base::IsUnicodeWhitespace()` defines it. Unlike
+  * `\s`, that includes U+0085 and excludes U+FEFF.
+  */
+@@ -1582,15 +1588,14 @@
+         input.setSelectionRange(caret, caret);
+         // Blink doesn't scroll a text field for `setSelectionRange()`, so
+         // scroll the caret into view.
+-        if (this.multiLineEnabled) {
+-          input.scrollTop = toStart ? 0 : input.scrollHeight;
+-        } else if (toStart) {
+-          input.scrollLeft = 0;
++        if (toStart) {
++          if (this.multiLineEnabled) {
++            input.scrollTop = 0;
++          } else {
++            input.scrollLeft = 0;
++          }
+         } else {
+-          // An RTL input (e.g. for an Arabic query) scrolls towards its end
+-          // with negative offsets, which are clamped like positive ones.
+-          const isRtl = getComputedStyle(input).direction === 'rtl';
+-          input.scrollLeft = isRtl ? -input.scrollWidth : input.scrollWidth;
++          this.getInputElement().scrollToEnd();
+         }
+       }
+     }
+@@ -1672,10 +1677,10 @@
+     // Programmatic selection changes do not automatically scroll the input
+     // element. Explicitly adjust scroll position so the trailing caret/pasted
+     // text is visible.
+-    if (this.multiLineEnabled) {
+-      input.scrollTop = input.scrollHeight;
+-    } else if (cursorPos === newValue.length) {
+-      input.scrollLeft = input.scrollWidth;
++    if (this.multiLineEnabled || cursorPos === newValue.length) {
++      this.getInputElement().scrollToEnd();
++    } else {
++      this.scrollOffsetIntoView_(cursorPos, input.scrollLeft);
+     }
+ 
+     const selectionRange = {start: cursorPos, end: cursorPos};
+@@ -2346,7 +2351,7 @@
+       } else if (
+           selStart === inputEl.value.length &&
+           selEnd === inputEl.value.length) {
+-        inputEl.scrollLeft = inputEl.scrollWidth;
++        this.getInputElement().scrollToEnd();
+       } else if (!isFullSelection) {
+         this.scrollSelectionStartIntoView_(selStart);
+         // Then scroll only as far past the start as the caret (`end`) needs. A
+@@ -2385,26 +2390,32 @@
+     if (visibleWidth <= 0) {
+       return;
+     }
+-    const offsetLeft =
++    const isRtl = window.getComputedStyle(inputEl).direction === 'rtl';
++    // The width of the text before `offset` is only the caret's distance from
++    // the start edge if all of the text is laid out in one direction. RTL text
++    // lays out runs like an English word or a number LTR, so leave its scroll
++    // offset as is.
++    if (isRtl && LTR_RUN_CHARACTER.test(inputEl.value)) {
++      return;
++    }
++    const offsetFromStart =
+         this.getTextWidth_(inputEl.value.substring(0, offset), inputEl);
++    const fromScrolled = isRtl ? -fromScrollLeft : fromScrollLeft;
+     // Leave room for the 1px caret at `offset`.
+-    inputEl.scrollLeft = Math.min(
+-        offsetLeft, Math.max(fromScrollLeft, offsetLeft + 1 - visibleWidth));
++    const scrolled = Math.min(
++        offsetFromStart,
++        Math.max(0, fromScrolled, offsetFromStart + 1 - visibleWidth));
++    inputEl.scrollLeft = isRtl ? -scrolled : scrolled;
+   }
+ 
+   /**
+-   * Returns the width of the single-line input's text area (its content box),
+-   * or 0 if the text isn't LTR, since the width of the text before an offset
+-   * is only its position in LTR text. Doesn't use `clientWidth`: for text
+-   * fields, it already excludes the inline padding while the
+-   * InputClientRectWithoutInlinePadding Blink feature is enabled (the
+-   * default), but includes it otherwise.
++   * Returns the width of the single-line input's text area (its content box).
++   * Doesn't use `clientWidth`: for text fields, it already excludes the inline
++   * padding while the InputClientRectWithoutInlinePadding Blink feature is
++   * enabled (the default), but includes it otherwise.
+    */
+   private getVisibleTextWidth_(inputEl: HTMLElement): number {
+     const style = window.getComputedStyle(inputEl);
+-    if (style.direction !== 'ltr') {
+-      return 0;
+-    }
+     return inputEl.offsetWidth - parseFloat(style.paddingLeft) -
+         parseFloat(style.paddingRight) - parseFloat(style.borderLeftWidth) -
+         parseFloat(style.borderRightWidth);
+@@ -2814,6 +2825,14 @@
+       const inputEl = this.getInputElement();
+       inputEl.setInput({text: result.text, inline: '', isDeletingInput: false});
+       inputEl.setSelectionRange(result.selection.start, result.selection.end);
++      if (this.multiLineEnabled ||
++          (result.selection.start === result.text.length &&
++           result.selection.end === result.text.length)) {
++        inputEl.scrollToEnd();
++      } else if (result.selection.start === result.selection.end) {
++        this.scrollOffsetIntoView_(
++            result.selection.end, inputEl.inputElement.scrollLeft);
++      }
+ 
+       if (this.isInputCleared_(result.text)) {
+         this.clearAutocompleteMatches();
+@@ -3009,6 +3028,9 @@
+       const restoredText = this.permanentDisplayText_;
+       this.fullUrlShown_ = false;
+       this.keywordModeManager.exit();
++      // Return accessibility focus from any offscreen selection label back to
++      // the input so screen readers narrate the restored URL.
++      inputEl.setSelectionA11yLabel('');
+       inputEl.setInput({
+         text: restoredText,
+         inline: '',
+diff --git a/chrome/browser/resources/webui_toolbar/app.ts b/chrome/browser/resources/webui_toolbar/app.ts
+index 5c7af56..4fe9402 100644
+--- a/chrome/browser/resources/webui_toolbar/app.ts
++++ b/chrome/browser/resources/webui_toolbar/app.ts
+@@ -1034,7 +1034,8 @@
+    *
+    * Called on window resize, toolbar-app resize, or when something happens that
+    * may result in resizing the toolbar-app. Also used by
+-   * scheduleLayoutResponsiveControls_().
++   * scheduleLayoutResponsiveControls_(), and by layoutIfNeeded_() itself while
++   * any ResponsiveControl has a running width animation.
+    */
+   private scheduleLayoutIfNeeded_() {
+     if (!this.webUIToolbarFullyEnabled_ || this.layoutIfNeededRafId_ !== null) {
+@@ -1069,6 +1070,17 @@
+     this.scheduleLayoutIfNeeded_();
+   }
+ 
++  /**
++   * Lays out the ResponsiveControls if `pendingLayout_` is true or the toolbar
++   * doesn't match the window's width. If any control has a running width
++   * animation, schedules another call on the next animation frame.
++   *
++   * Generally shouldn't be called directly, since layouts can be expensive. Use
++   * scheduleLayoutIfNeeded_() or scheduleLayoutResponsiveControls_() instead,
++   * which consolidate multiple requests into one layout. Only call this (or
++   * layoutResponsiveControls(), to force a layout) when a layout is needed
++   * immediately.
++   */
+   private layoutIfNeeded_() {
+     if (!this.isConnected || !this.webUIToolbarFullyEnabled_) {
+       this.pendingLayout_ = false;
+@@ -1078,10 +1090,36 @@
+       return;
+     }
+ 
++    // layoutResponsiveControls() clears `pendingLayout_`, but doesn't cancel a
++    // pending animation frame callback. The width animation logic below
++    // depends on that: direct calls to layoutResponsiveControls() (e.g., on
++    // `layout-now`) don't reschedule the per-frame layout themselves.
+     if (this.pendingLayout_ || !this.toolbarWidthMatchesWindowWidth()) {
+-      // Note that this will set `pendingLayout_` to false.
+       this.layoutResponsiveControls();
+     }
++
++    // Width animations change controls' widths on every animation frame without
++    // requesting a layout. The ResizeObserver catches that, but only schedules
++    // a layout for the next frame, so layoutResponsiveControls() would only be
++    // called after the render, and so would effectively lag one frame behind
++    // the animations.
++    //
++    // Instead, check for a new layout on every animation frame until all
++    // animations have completed. Animation frame callbacks run after
++    // animations are updated for the frame, but before the frame is rendered,
++    // so this keeps the layout in sync with the animations.
++    if (this.hasRunningWidthAnimation_()) {
++      this.scheduleLayoutIfNeeded_();
++    }
++  }
++
++  /**
++   * Returns true if any ResponsiveControl has a running animation that affects
++   * its width.
++   */
++  private hasRunningWidthAnimation_(): boolean {
++    return this.getResponsiveControls().some(
++        control => control.hasRunningWidthAnimation?.() ?? false);
+   }
+ 
+   /**
+diff --git a/chrome/browser/resources/webui_toolbar/avatar_button.ts b/chrome/browser/resources/webui_toolbar/avatar_button.ts
+index 4ad4353..966e74d 100644
+--- a/chrome/browser/resources/webui_toolbar/avatar_button.ts
++++ b/chrome/browser/resources/webui_toolbar/avatar_button.ts
+@@ -21,6 +21,7 @@
+ import {BrowserProxyImpl} from './browser_proxy.js';
+ import type {OverflowableButtonState} from './overflowable_button.js';
+ import {OverflowableButtonMixin} from './overflowable_button.js';
++import {elementHasRunningWidthTransition} from './responsive_control.js';
+ import type {ToolbarChipButtonElement} from './toolbar_chip_button.js';
+ 
+ export interface AvatarButtonElement {
+@@ -231,6 +232,15 @@
+     super.setToPreferredWidth();
+   }
+ 
++  /**
++   * ResponsiveControl override. The label's width transitions when label text
++   * is added or removed. updated() requests a layout when the text changes,
++   * which covers the transition's first frame.
++   */
++  override hasRunningWidthAnimation(): boolean {
++    return elementHasRunningWidthTransition(this.$.text);
++  }
++
+   private getToolbarApp_(): ToolbarAppElement {
+     const shadowRoot = this.getRootNode() as ShadowRoot;
+     return shadowRoot.host as ToolbarAppElement;
+diff --git a/chrome/browser/resources/webui_toolbar/overflowable_toolbar_action_container_mixin.ts b/chrome/browser/resources/webui_toolbar/overflowable_toolbar_action_container_mixin.ts
+index 77b2851..f449aee0 100644
+--- a/chrome/browser/resources/webui_toolbar/overflowable_toolbar_action_container_mixin.ts
++++ b/chrome/browser/resources/webui_toolbar/overflowable_toolbar_action_container_mixin.ts
+@@ -8,6 +8,7 @@
+ 
+ import type {ToolbarAppElement} from './app.js';
+ import type {OverflowableToolbarActionElement} from './overflowable_toolbar_action_mixin.js';
++import {elementHasRunningWidthTransition} from './responsive_control.js';
+ import type {ResponsiveControl} from './responsive_control.js';
+ 
+ type Constructor<T> = new (...args: any[]) => T;
+@@ -57,6 +58,12 @@
+    * be tracked on the overflow button while hidden due to overflow.
+    */
+   getOverflowedElementIds(): string[];
++
++  /**
++   * Returns true if any action returned by getActions() has a running
++   * animation that affects its width.
++   */
++  hasRunningWidthAnimation(): boolean;
+ }
+ 
+ /**
+@@ -212,6 +219,11 @@
+           return elementIds;
+         }
+ 
++        hasRunningWidthAnimation(): boolean {
++          return this.getActions().some(
++              action => elementHasRunningWidthTransition(action));
++        }
++
+         private isOverflowed_(action: OverflowableToolbarActionElement):
+             boolean {
+           return action.classList.contains('overflow-display-none');
+diff --git a/chrome/browser/resources/webui_toolbar/responsive_control.ts b/chrome/browser/resources/webui_toolbar/responsive_control.ts
+index 98c293a..694bd7f 100644
+--- a/chrome/browser/resources/webui_toolbar/responsive_control.ts
++++ b/chrome/browser/resources/webui_toolbar/responsive_control.ts
+@@ -48,4 +48,37 @@
+    * pinned toolbar actions so bubbles can anchor to the overflow button).
+    */
+   getOverflowedElementIds?(): string[];
++
++  /**
++   * Returns true if an animation that affects the control's width (e.g., a CSS
++   * transition of its width or margins) is running. Such animations change the
++   * control's width on every animation frame without requesting a layout, so
++   * while any control returns true, the toolbar lays itself out on every
++   * animation frame, before the frame is rendered. Controls with such
++   * animations must implement this method, checking every element whose width
++   * is animated. They should also request a layout when an animation may
++   * start. Otherwise, the per-frame layouts would only start once the toolbar's
++   * ResizeObserver notices the width change, a frame late.
++   */
++  hasRunningWidthAnimation?(): boolean;
++}
++
++// Matches the names of the width-affecting CSS properties that toolbar controls
++// transition. Blink reports logical properties by their physical names (e.g.,
++// margin-inline-end as margin-right in LTR), so the margin and padding patterns
++// match any longhand.
++const WIDTH_PROPERTY_REGEX =
++    /^(?:(?:min-|max-)?width|(?:margin|padding)(?:-[a-z-]+)?|(?:column-)?gap)$/;
++
++/**
++ * Returns true if `element` has a running CSS transition on a property that
++ * affects its width. Transitions on other properties (e.g., opacity) are
++ * ignored, so they don't cause unnecessary layouts. Only checks transitions
++ * targeting `element` itself, not its descendants or pseudo-elements.
++ */
++export function elementHasRunningWidthTransition(element: Element): boolean {
++  return element.getAnimations().some(
++      animation => animation instanceof CSSTransition &&
++          WIDTH_PROPERTY_REGEX.test(animation.transitionProperty) &&
++          animation.playState === 'running');
+ }
+diff --git a/chrome/browser/resources/webui_toolbar/toolbar_action_container_mixin.ts b/chrome/browser/resources/webui_toolbar/toolbar_action_container_mixin.ts
+index 7144b4a..5491e5ad 100644
+--- a/chrome/browser/resources/webui_toolbar/toolbar_action_container_mixin.ts
++++ b/chrome/browser/resources/webui_toolbar/toolbar_action_container_mixin.ts
+@@ -433,6 +433,19 @@
+                   Math.min(originalIndex, newKeyedStates.length);
+               newKeyedStates.splice(insertIndex, 0, exitingState);
+             }
++
++            // Items that start exiting start transitioning to 0 width without
++            // changing the set of children, so request a layout to make the
++            // toolbar also lay out on the transitions' first frames. See
++            // ResponsiveControl.hasRunningWidthAnimation(). Some of these items
++            // may already have been exiting, but then the toolbar is already
++            // laying out on every frame, so this costs little. Other changes
++            // that start width transitions add children, which requests a
++            // layout in OverflowableToolbarActionContainerMixin, and items that
++            // stop exiting only reverse already running transitions.
++            if (missingOldStates.length > 0) {
++              this.fire('request-layout');
++            }
+           }
+ 
+           this.keyedStates = newKeyedStates;
+diff --git a/components/omnibox/browser/omnibox_pref_names.h b/components/omnibox/browser/omnibox_pref_names.h
+index fed6856..0172d0b8 100644
+--- a/components/omnibox/browser/omnibox_pref_names.h
++++ b/components/omnibox/browser/omnibox_pref_names.h
+@@ -51,12 +51,6 @@
+ 
+ inline constexpr char kFocusedSrpWebCount[] = "omnibox.focused_srp_web_count";
+ 
+-// Boolean that specifies whether the user has ever submitted an AI Mode query
+-// after opening the Fusebox popup menu. Used to suppress the fusebox promo card
+-// for users that have already discovered and used the fusebox.
+-inline constexpr char kFuseboxAimQuerySubmitted[] =
+-    "omnibox.fusebox_aim_query_submitted";
+-
+ // Boolean that specifies whether the omnibox should be positioned at the bottom
+ // of the screen.
+ inline constexpr char kIsOmniboxInBottomPosition[] =
+diff --git a/components/omnibox/browser/omnibox_prefs.cc b/components/omnibox/browser/omnibox_prefs.cc
+index d5ef647..4f601dc 100644
+--- a/components/omnibox/browser/omnibox_prefs.cc
++++ b/components/omnibox/browser/omnibox_prefs.cc
+@@ -39,7 +39,6 @@
+       kDismissedFeaturedEnterpriseSiteSearchIphPrefName, false);
+   registry->RegisterBooleanPref(kDismissedHistoryScopePromo, false);
+   registry->RegisterBooleanPref(kBottomOmniboxEverUsed, false);
+-  registry->RegisterBooleanPref(kFuseboxAimQuerySubmitted, false);
+ 
+   registry->RegisterIntegerPref(kShownCountGeminiIph, 0);
+   registry->RegisterIntegerPref(kShownCountEnterpriseSearchAggregatorIph, 0);
+diff --git a/components/segmentation_platform/embedder/home_modules/BUILD.gn b/components/segmentation_platform/embedder/home_modules/BUILD.gn
+index a8abd81..12f8e906 100644
+--- a/components/segmentation_platform/embedder/home_modules/BUILD.gn
++++ b/components/segmentation_platform/embedder/home_modules/BUILD.gn
+@@ -82,7 +82,6 @@
+     ":constants",
+     "//base",
+     "//components/commerce/core:feature_list",
+-    "//components/omnibox/browser:pref_names",
+     "//components/omnibox/common",
+     "//components/prefs",
+     "//components/segmentation_platform/embedder/home_modules/tips_manager:constants",
+@@ -158,7 +157,6 @@
+     "//base",
+     "//base/test:test_support",
+     "//components/commerce/core:feature_list",
+-    "//components/omnibox/browser:pref_names",
+     "//components/omnibox/common",
+     "//components/prefs",
+     "//components/prefs:test_support",
+diff --git a/components/segmentation_platform/embedder/home_modules/DEPS b/components/segmentation_platform/embedder/home_modules/DEPS
+index 032ef09..afbda4b 100644
+--- a/components/segmentation_platform/embedder/home_modules/DEPS
++++ b/components/segmentation_platform/embedder/home_modules/DEPS
+@@ -1,5 +1,4 @@
+ include_rules = [
+-  "+components/omnibox/browser/omnibox_pref_names.h",
+   "+components/omnibox/common/omnibox_features.h",
+   "+components/send_tab_to_self",
+   "+components/signin/public/base/signin_switches.h",
+diff --git a/components/segmentation_platform/embedder/home_modules/constants.h b/components/segmentation_platform/embedder/home_modules/constants.h
+index d532ba5b..e864654 100644
+--- a/components/segmentation_platform/embedder/home_modules/constants.h
++++ b/components/segmentation_platform/embedder/home_modules/constants.h
+@@ -88,6 +88,10 @@
+ const char kIsEligibleToTipsOptIn[] = "is_eligible_to_tips_opt_in";
+ const char kTipsNotificationsPromoShownCount[] =
+     "tips_notifications_promo_shown_count";
++inline constexpr char kFuseboxAttachmentSubmissionCount[] =
++    "fusebox_attachment_submission_count";
++inline constexpr char kFuseboxNonConventionalQueryCount[] =
++    "fusebox_non_conventional_query_count";
+ inline constexpr char kFuseboxPromoShownCount[] = "fusebox_promo_shown_count";
+ inline constexpr char kIsFuseboxEligible[] = "is_fusebox_eligible";
+ 
+diff --git a/components/segmentation_platform/embedder/home_modules/fusebox_promo.cc b/components/segmentation_platform/embedder/home_modules/fusebox_promo.cc
+index 48bf789..5dddbed 100644
+--- a/components/segmentation_platform/embedder/home_modules/fusebox_promo.cc
++++ b/components/segmentation_platform/embedder/home_modules/fusebox_promo.cc
+@@ -10,7 +10,6 @@
+ 
+ #include "base/feature_list.h"
+ #include "base/memory/stack_allocated.h"
+-#include "components/omnibox/browser/omnibox_pref_names.h"
+ #include "components/omnibox/common/omnibox_features.h"
+ #include "components/prefs/pref_registry_simple.h"
+ #include "components/prefs/pref_service.h"
+@@ -34,6 +33,15 @@
+ // Corresponds to ModuleDelegate.java ModuleType.FUSEBOX_PROMO = 21.
+ constexpr int32_t kFuseboxPromoId = 21;
+ 
++constexpr char kFuseboxToolAtNavigationHistogramName[] =
++    "Omnibox.MobileFusebox.ToolAtNavigation";
++
++constexpr char kFuseboxAttachmentTypeAtSubmissionHistogramName[] =
++    "Omnibox.MobileFusebox.AttachmentTypeAtSubmission";
++
++// Number of days to look back for Fusebox tool or attachment queries.
++constexpr int kFuseboxUsageLookbackDays = 28;
++
+ }  // namespace
+ 
+ namespace segmentation_platform::home_modules {
+@@ -71,6 +79,25 @@
+   map.emplace(kFuseboxPromoShownCount,
+               std::move(countOfFuseboxPromoShownTimes));
+ 
++  // Define signal for number of AI Mode / tool queries submitted from AI
++  // Omnibox in the past 28 days. ToolAtNavigation is only recorded for AI Mode
++  // requests, so counting all enum buckets covers plain AI Mode and all tools.
++  DEFINE_UMA_FEATURE_ENUM_COUNT(countOfFuseboxNonConventionalQueries,
++                                kFuseboxToolAtNavigationHistogramName,
++                                /* enum_ids= */ nullptr, /* enum_ids_size= */ 0,
++                                /* bucket_count= */ kFuseboxUsageLookbackDays);
++  map.emplace(kFuseboxNonConventionalQueryCount,
++              std::move(countOfFuseboxNonConventionalQueries));
++
++  // Define signal for number of attachments submitted from AI Omnibox in the
++  // past 28 days.
++  DEFINE_UMA_FEATURE_ENUM_COUNT(countOfFuseboxAttachmentSubmissions,
++                                kFuseboxAttachmentTypeAtSubmissionHistogramName,
++                                /* enum_ids= */ nullptr, /* enum_ids_size= */ 0,
++                                /* bucket_count= */ kFuseboxUsageLookbackDays);
++  map.emplace(kFuseboxAttachmentSubmissionCount,
++              std::move(countOfFuseboxAttachmentSubmissions));
++
+   // Define signal for whether Fusebox is currently eligible for the user.
+   map.emplace(kIsFuseboxEligible,
+               FeatureQuery::FromCustomInput(MetadataWriter::CustomInput{
+@@ -96,12 +123,20 @@
+   CardSelectionInfo::ShowResult result;
+   result.result_label = kFuseboxPromo;
+ 
+-  if (profile_prefs_->GetBoolean(kFuseboxPromoInteractedPref) ||
+-      profile_prefs_->GetBoolean(omnibox::kFuseboxAimQuerySubmitted)) {
++  if (!base::FeatureList::IsEnabled(omnibox::kOmniboxFuseboxUserEdGuidedTour)) {
+     result.position = EphemeralHomeModuleRank::kNotShown;
+     return result;
+   }
+ 
++  if (profile_prefs_->GetBoolean(kFuseboxPromoInteractedPref)) {
++    result.position = EphemeralHomeModuleRank::kNotShown;
++    return result;
++  }
++
++  std::optional<float> result_for_fusebox_non_conventional_query_count =
++      signals.GetSignal(kFuseboxNonConventionalQueryCount);
++  std::optional<float> result_for_fusebox_attachment_submission_count =
++      signals.GetSignal(kFuseboxAttachmentSubmissionCount);
+   std::optional<float> result_for_fusebox_promo_shown_count =
+       signals.GetSignal(kFuseboxPromoShownCount);
+   std::optional<float> result_for_educational_tip_shown_count =
+@@ -109,16 +144,21 @@
+   std::optional<float> result_for_is_fusebox_eligible =
+       signals.GetSignal(kIsFuseboxEligible);
+ 
+-  if (!result_for_fusebox_promo_shown_count.has_value() ||
++  if (!result_for_fusebox_non_conventional_query_count.has_value() ||
++      !result_for_fusebox_attachment_submission_count.has_value() ||
++      !result_for_fusebox_promo_shown_count.has_value() ||
+       !result_for_educational_tip_shown_count.has_value() ||
+       !result_for_is_fusebox_eligible.has_value()) {
+     result.position = EphemeralHomeModuleRank::kNotShown;
+     return result;
+   }
+ 
+-  // Show the promo card if Fusebox is eligible, the user has never submitted an
+-  // AI Mode query, and the card has not been shown within the frequency limits.
++  // Show the promo card if Fusebox is eligible, the user has not submitted a
++  // query with a tool or attachment from AI Omnibox in the past 28 days, and
++  // the card has not been shown within the frequency limits.
+   if (result_for_is_fusebox_eligible.value() > 0 &&
++      result_for_fusebox_non_conventional_query_count.value() < 1 &&
++      result_for_fusebox_attachment_submission_count.value() < 1 &&
+       result_for_fusebox_promo_shown_count.value() < 1 &&
+       result_for_educational_tip_shown_count.value() < 1) {
+     result.position = EphemeralHomeModuleRank::kLast;
+@@ -139,12 +179,12 @@
+     return forced_result.value().position != EphemeralHomeModuleRank::kNotShown;
+   }
+ 
+-  if (!base::FeatureList::IsEnabled(omnibox::kOmniboxFuseboxUserEdGuidedTour)) {
+-    return false;
+-  }
+-
+-  if (profile_prefs->GetBoolean(kFuseboxPromoInteractedPref) ||
+-      profile_prefs->GetBoolean(omnibox::kFuseboxAimQuerySubmitted)) {
++  // Intentionally does not gate on `omnibox::kOmniboxFuseboxUserEdGuidedTour`
++  // so `HomeModulesCardRegistryAndroid` registers `FuseboxPromo`'s
++  // `GetInputs()` UMA signals ahead of Finch rollout and Segmentation collects
++  // 28 days of local history before the study starts. `ComputeCardResult()`
++  // gates display on the feature flag instead.
++  if (profile_prefs->GetBoolean(kFuseboxPromoInteractedPref)) {
+     return false;
+   }
+ 
+diff --git a/components/segmentation_platform/tools/histograms.txt b/components/segmentation_platform/tools/histograms.txt
+index 5d1b3b6..48d7df56 100644
+--- a/components/segmentation_platform/tools/histograms.txt
++++ b/components/segmentation_platform/tools/histograms.txt
+@@ -36,6 +36,8 @@
+ NewTabPage.Customization.BottomSheet.Shown
+ NewTabPage.TimeSpent
+ Notifications.Scheduler.NotificationLifeCycleEvent.Tips
++Omnibox.MobileFusebox.AttachmentTypeAtSubmission
++Omnibox.MobileFusebox.ToolAtNavigation
+ Omnibox.SuggestionUsed.ClientSummarizedResultType
+ Omnibox.SuggestionUsed.SearchVsUrl
+ PasswordManager.AccountStore.TotalAccountsHiRes3.ByType.Overall
+diff --git a/content/browser/renderer_host/render_view_host_impl.cc b/content/browser/renderer_host/render_view_host_impl.cc
+index a8b40d8..9875134a 100644
+--- a/content/browser/renderer_host/render_view_host_impl.cc
++++ b/content/browser/renderer_host/render_view_host_impl.cc
+@@ -820,6 +820,7 @@
+ void RenderViewHostImpl::RenderViewCreated(
+     RenderFrameHostImpl* local_main_frame) {
+   renderer_view_created_ = true;
++  reported_renderer_exit_ = false;
+   if (local_main_frame) {
+     // If there is a main frame in this RenderViewHost, then the renderer-side
+     // main frame will be created along with the `blink::WebView`. The
+@@ -850,6 +851,32 @@
+     const ChildProcessTerminationInfo& info) {
+   renderer_view_created_ = false;
+   GetWidget()->RendererExited();
++
++  // If this RenderViewHost has already reported an exit and hasn't had a
++  // `blink::WebView` created since, it has no view in this process. This can
++  // happen when navigating away from a crashed main frame: the crashed
++  // RenderViewHost stays current until the navigation commits, while a
++  // speculative RenderFrameHost and RenderViewHost relaunch the same process.
++  //
++  // Don't report the exit if the browser ended the process because nothing
++  // live was left in it, e.g., after that navigation was canceled and only
++  // the crashed frame remained. Nothing has changed for this RenderViewHost,
++  // which already reported the crash, and reporting it again would reset the
++  // crashed status and notify observers that the primary main frame's
++  // renderer went away a second time. RenderProcessHostImpl ends such
++  // processes via FastShutdown(), so check for that here, since by the time
++  // observers run, frames in the process can no longer be checked for
++  // liveness.
++  //
++  // Report any other exit (e.g., the process crashed or was killed by the
++  // OS). In that case the process may still have been hosting the navigation
++  // away from the crashed frame, and since only the current RenderViewHost's
++  // exit is reported to WebContents observers, this is how they find out
++  // (e.g., to show a sad tab or to reload later).
++  if (reported_renderer_exit_ && host->FastShutdownStarted()) {
++    return;
++  }
++  reported_renderer_exit_ = true;
+   delegate_->RenderViewTerminated(this, info.status, info.exit_code);
+   // |this| might have been deleted. Do not add code here.
+ }
+diff --git a/content/browser/renderer_host/render_view_host_impl.h b/content/browser/renderer_host/render_view_host_impl.h
+index a488072..fa5a166 100644
+--- a/content/browser/renderer_host/render_view_host_impl.h
++++ b/content/browser/renderer_host/render_view_host_impl.h
+@@ -407,6 +407,12 @@
+   // the renderer crashes.
+   bool renderer_view_created_ = false;
+ 
++  // Whether a renderer process exit has been reported to `delegate_` since the
++  // renderer-side `blink::WebView` was last created. Used to avoid reporting
++  // the exit again when the browser later ends the process because nothing
++  // live is left in it.
++  bool reported_renderer_exit_ = false;
++
+   // Routing ID for the main frame's RenderFrameHost.
+   int main_frame_routing_id_;
+ 
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_data_channel.cc b/third_party/blink/renderer/modules/peerconnection/rtc_data_channel.cc
+index b5f7067..148983a 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_data_channel.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_data_channel.cc
+@@ -657,7 +657,6 @@
+   stopped_ = true;
+   state_ = webrtc::DataChannelInterface::kClosed;
+   feature_handle_for_scheduler_.reset();
+-  CancelPendingMessages();
+ }
+ 
+ // ActiveScriptWrappable
+@@ -825,6 +824,12 @@
+ }
+ 
+ void RTCDataChannel::Dispose() {
++  // A channel created in an already-destroyed ExecutionContext never receives
++  // ContextDestroyed() and is not kept alive by HasPendingActivity(), so it can
++  // be collected with reads still in flight. Cancel them here so that no
++  // watcher notification can run on the dead (but not yet finalized) loaders.
++  CancelPendingMessages();
++
+   if (stopped_)
+     return;
+ 
+diff --git a/ui/webui/resources/cr_components/composebox/composebox_mixin.ts b/ui/webui/resources/cr_components/composebox/composebox_mixin.ts
+index ba16c42..f7c7f00c 100644
+--- a/ui/webui/resources/cr_components/composebox/composebox_mixin.ts
++++ b/ui/webui/resources/cr_components/composebox/composebox_mixin.ts
+@@ -257,9 +257,6 @@
+         accessor willFulfillInAim: boolean = !this.dynamicAimFulfillmentEnabled;
+ 
+         browserTabContextAdded: boolean = false;
+-        pendingAutomaticActiveTabUrl: string = '';
+-        pendingAutomaticActiveTabTitle: string = '';
+-        automaticActiveTab: ComposeboxFile|null = null;
+         earlyTerminalUploads: Map<UnguessableToken, ContextUploadStatus> =
+             new Map();
+         dragAndDropEnabled: boolean =
+@@ -462,15 +459,7 @@
+                     this.smartTabSharingUpdateGeneration_++;
+                     this.smartTabSharingActive = active;
+                     if (this.smartTabSharingVisible && !active) {
+-                      this.addedTabsIds = this.automaticActiveTab?.tabId ?
+-                          new Map([[
+-                            this.automaticActiveTab.tabId,
+-                            this.automaticActiveTab.uuid,
+-                          ]]) :
+-                          new Map();
+-                      if (this.shouldResetRestoredTabs()) {
+-                        this.resetRestoredTabs();
+-                      }
++                      this.onSmartTabSharingDeactivated();
+                     }
+                   });
+           this.searchboxListenerIds.push(listenerId);
+@@ -1513,23 +1502,22 @@
+           // </if>
+         }
+ 
+-        clearContextForSmartTabSharingActive() {
+-          this.clearManualTabs();
+-          if (this.automaticActiveTab) {
+-            const uuid = this.automaticActiveTab.uuid;
+-            this.automaticActiveTab = null;
+-            this.pendingAutomaticActiveTabUrl = '';
+-            this.pendingAutomaticActiveTabTitle = '';
+-            this.deleteFile(uuid, /*fromUserAction=*/ false);
++        onSmartTabSharingDeactivated() {
++          this.addedTabsIds = new Map();
++          if (this.shouldResetRestoredTabs()) {
++            this.resetRestoredTabs();
+           }
+         }
+ 
+-        clearManualTabs() {
++        clearContextForSmartTabSharingActive() {
++          this.clearManualTabs();
++        }
++
++        clearManualTabs(excludedUuid?: UnguessableToken) {
+           const fileMap = new Map(this.files);
+           for (const [uuid, file] of fileMap.entries()) {
+             if ((file.type === 'tab' || !!file.tabId) &&
+-                (!this.automaticActiveTab ||
+-                 file.uuid !== this.automaticActiveTab.uuid)) {
++                uuid !== excludedUuid) {
+               this.deleteFile(uuid, /*fromUserAction=*/ false);
+             }
+           }
+@@ -1632,7 +1620,7 @@
+         }
+ 
+         async addTabContextHandleCallback(
+-            tabUpload: TabUpload, _replaceAutoActiveTabToken: boolean = false,
++            tabUpload: TabUpload,
+             onBeforeUpdateFiles?: (attachment: ComposeboxFile) =>
+                 void): Promise<ComposeboxFile|null> {
+           if (tabUpload.origin !== TabAttachmentSource.kAutoActive) {
+@@ -1892,15 +1880,13 @@
+                 if (file.origin === TabAttachmentSource.kContextMenu) {
+                   this.keepMenuOpenForMultiSelection();
+                 }
+-                this.addTabContextHandleCallback(
+-                    {
+-                      tabId: file.tabId,
+-                      title: file.title,
+-                      url: file.url,
+-                      delayUpload: file.delayUpload,
+-                      origin: file.origin,
+-                    },
+-                    /*replaceAutoActiveTabToken=*/ false);
++                this.addTabContextHandleCallback({
++                  tabId: file.tabId,
++                  title: file.title,
++                  url: file.url,
++                  delayUpload: file.delayUpload,
++                  origin: file.origin,
++                });
+               } else if ('mimeType' in file) {
+                 driveUploads.push(file);
+               } else if (isBrowserFileUpload(file)) {
+@@ -2185,18 +2171,16 @@
+         }
+ 
+         deleteFileContext(
+-            uuidToDelete: UnguessableToken,
+-            fromAutoSuggestedChip: boolean = false) {
++            uuidToDelete: UnguessableToken, _fromUserAction?: boolean) {
+           this.attachedContext =
+               new Map([...this.attachedContext.entries()].filter(
+                   ([uuid, _]) => uuid !== uuidToDelete));
+           this.getSearchboxHandler().deleteContext(
+-              uuidToDelete, fromAutoSuggestedChip);
++              uuidToDelete, /*fromAutoSuggestedChip=*/ false);
+         }
+ 
+-        deleteFile(
+-            uuidToDelete: UnguessableToken, fromUserAction?: boolean,
+-            fromAutoSuggestedChip: boolean = false): ComposeboxFile|null {
++        deleteFile(uuidToDelete: UnguessableToken, fromUserAction?: boolean):
++            ComposeboxFile|null {
+           const file =
+               uuidToDelete ? this.attachedContext.get(uuidToDelete) : null;
+ 
+@@ -2228,7 +2212,7 @@
+             recordUserAction(userActionName);
+           }
+ 
+-          this.deleteFileContext(uuidToDelete, fromAutoSuggestedChip);
++          this.deleteFileContext(uuidToDelete, fromUserAction);
+           this.focusInput();
+           return file;
+         }
+@@ -2248,35 +2232,6 @@
+           this.getDropdownElement().unselect();
+         }
+ 
+-        clearInputsForNewThread() {
+-          this.clearInput();
+-          this.getInputElement().resetHeight();
+-          this.resetModes();
+-          this.resetSmartComposeStats();
+-
+-          // Delete all manually added files/tabs, keeping the auto-suggested
+-          // tab.
+-          const fileMap = new Map(this.files);
+-          for (const [uuid, file] of fileMap.entries()) {
+-            if (!this.automaticActiveTab ||
+-                file.uuid !== this.automaticActiveTab.uuid) {
+-              this.deleteFile(uuid, /*fromUserAction=*/ false);
+-            }
+-          }
+-
+-          // Restored tabs are the tabs submitted in the previous thread. A new
+-          // thread starts with no submitted context, so drop them regardless of
+-          // `shouldResetRestoredTabs()`.
+-          const hadRestoredTabs = this.aimThreadRestoredTabs.length > 0;
+-          this.resetRestoredTabs();
+-          if (hadRestoredTabs &&
+-              this.tabSuggestionsState === TabSuggestionsState.LOADED) {
+-            // Restored tabs are merged into (and deduped against) the tab
+-            // suggestions, so recompute them without the stale entries.
+-            this.refreshTabSuggestions(/*forceRefresh=*/ true);
+-          }
+-        }
+-
+         clearAllInputs(
+             querySubmitted: boolean, shouldBlockAutoSuggestedTabs: boolean) {
+           this.resetDelayedTabContextRequests_();
+@@ -3642,20 +3597,16 @@
+   dynamicAimFulfillmentEnabled: boolean;
+   willFulfillInAim: boolean;
+   updateComplete: Promise<boolean>;
+-  pendingAutomaticActiveTabUrl: string;
+-  pendingAutomaticActiveTabTitle: string;
+-  automaticActiveTab: ComposeboxFile|null;
++  onSmartTabSharingDeactivated(): void;
+   clearContextForSmartTabSharingActive(): void;
+-  clearManualTabs(): void;
++  clearManualTabs(excludedUuid?: UnguessableToken): void;
+ 
+   // Embedder-provided methods for DOM and Mojo access
+   updateInputPlaceholder(): void;
+-  // TODO(crbug.com/486705728): Remove fromAutoSuggestedChip usages.
+-  deleteFile(
+-      uuidToDelete: UnguessableToken, fromUserAction?: boolean,
+-      fromAutoSuggestedChip?: boolean): ComposeboxFile|null;
+-  deleteFileContext(
+-      uuidToDelete: UnguessableToken, fromAutoSuggestedChip?: boolean): void;
++  deleteFile(uuidToDelete: UnguessableToken, fromUserAction?: boolean):
++      ComposeboxFile|null;
++  deleteFileContext(uuidToDelete: UnguessableToken, fromUserAction?: boolean):
++      void;
+   closeMenu(): void;
+   closeComposebox(afterSubmit?: boolean): void;
+   submitQuery(e?: KeyboardEvent|MouseEvent): void;
+@@ -3674,7 +3625,7 @@
+   shouldHandleSuggestionFuseboxActions(): boolean;
+   shouldWaitForDelayedTabContext(): boolean;
+   addTabContextHandleCallback(
+-      tabUpload: TabUpload, replaceAutoActiveTabToken?: boolean,
++      tabUpload: TabUpload,
+       onBeforeUpdateFiles?: (attachment: ComposeboxFile) => void):
+       Promise<ComposeboxFile|null>;
+   getFilteredCarouselFiles(): ComposeboxFile[];
+@@ -3762,7 +3713,6 @@
+   focusInput(): void;
+   hasContent(ignoreAutoTab?: boolean): boolean;
+   clearInput(): void;
+-  clearInputsForNewThread(): void;
+   clearAllInputs(
+       querySubmitted: boolean, shouldBlockAutoSuggestedTabs: boolean): void;
+   handleProcessFilesError(error: ProcessFilesError): void;
+diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_input.css b/ui/webui/resources/cr_components/searchbox/searchbox_input.css
+index 1d6ef93..35ed9eaf 100644
+--- a/ui/webui/resources/cr_components/searchbox/searchbox_input.css
++++ b/ui/webui/resources/cr_components/searchbox/searchbox_input.css
+@@ -132,6 +132,18 @@
+   color: transparent;
+ }
+ 
++/* Blink paints the default IME composition underline in the input's text color
++ * (-webkit-text-fill-color), so the transparent text hides it. While
++ * composing, the input paints its own text, in the color of the #mirror's
++ * undimmed text, instead of the #mirror. */
++:host([url-emphasis-enabled][composing]) :is(input, textarea) {
++  color: var(--color-omnibox-text);
++}
++
++:host([url-emphasis-enabled][composing]) #mirror {
++  visibility: hidden;
++}
++
+ /* Explicitly set selection colors so that selected text does not inherit the
+  * input's transparent text color. Embedders may override these via
+  * ::part(searchbox-input)::selection. */
+@@ -321,8 +333,8 @@
+   text-overflow: ellipsis;
+ }
+ 
+-/* The distraction's listbox is offscreen while a selection is active, and
+-   hidden otherwise (see the template). */
++/* The selection listbox is offscreen while a selection is active, and hidden
++   otherwise (see the template). */
+ #selectionListbox {
+   left: -10000px;
+   position: absolute;
+diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_input.html.ts b/ui/webui/resources/cr_components/searchbox/searchbox_input.html.ts
+index 7421886..6e3ccfd1 100644
+--- a/ui/webui/resources/cr_components/searchbox/searchbox_input.html.ts
++++ b/ui/webui/resources/cr_components/searchbox/searchbox_input.html.ts
+@@ -21,20 +21,18 @@
+       ${this.inputKeywordModel!.displayText}
+     </span>
+   ` : ''}
+-  <!-- Target of the input's aria-activedescendant while a selection is
+-       active. It distracts screen readers from the input's value, which
+-       previews the selection, so the notification of the selection's label
+-       wins over the value change. Must share the input's shadow root for
+-       element reflection to work. It is an option of a listbox the combobox
+-       controls because that is the one kind of active descendant VoiceOver
+-       accepts as keyboard focus after a key press: told that focus is on a
+-       plain group, it re-anchors keyboard focus on the web area, which blurs
+-       the input and closes the popup, whatever the group's position or
+-       focusability. Hidden, hence out of the accessibility tree, while there
+-       is no selection (see setSelectionA11yLabel()). -->
+-  <div id="selectionListbox" role="listbox" hidden>
+-    <div id="selectionAnnouncement" role="option" aria-selected="true"></div>
+-  </div>
++  <!-- Holds the target of the input's aria-activedescendant while a selection
++       is active: an option labeled with the selection, created for each one
++       (see setSelectionA11yLabel()). It distracts screen readers from the
++       input's value, which previews the selection, so they narrate the label
++       instead. Must share the input's shadow root for element reflection to
++       work. It is an option of a listbox the combobox controls because that is
++       the one kind of active descendant VoiceOver accepts as keyboard focus
++       after a key press: told that focus is on a plain group, it re-anchors
++       keyboard focus on the web area, which blurs the input and closes the
++       popup, whatever the group's position or focusability. Hidden, hence out
++       of the accessibility tree, while there is no selection. -->
++  <div id="selectionListbox" role="listbox" hidden></div>
+   <div id="mirrorContainer">
+     <div id="mirror" part="mirror" aria-hidden="true"
+         ?hidden="${!this.urlEmphasisEnabled}"><!--
+@@ -49,6 +47,7 @@
+           aria-placeholder="${this.searchboxAriaPlaceholder || nothing}"
+           placeholder="${this.computePlaceholderText_()}"
+           @blur="${this.onInputBlur_}" @focus="${this.onInputFocus_}"
++          @compositionstart="${this.onInputCompositionstart_}"
+           @compositionend="${this.onInputCompositionend_}"
+           @copy="${this.onInputCopy_}" @cut="${this.onInputCut_}"
+           @input="${this.onInputInput_}" @keydown="${this.onInputKeydown_}"
+@@ -67,6 +66,7 @@
+           aria-placeholder="${this.searchboxAriaPlaceholder || nothing}"
+           placeholder="${this.computePlaceholderText_()}"
+           @blur="${this.onInputBlur_}" @focus="${this.onInputFocus_}"
++          @compositionstart="${this.onInputCompositionstart_}"
+           @compositionend="${this.onInputCompositionend_}"
+           @copy="${this.onInputCopy_}" @cut="${this.onInputCut_}"
+           @input="${this.onInputInput_}" @keydown="${this.onInputKeydown_}"
+diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_input.ts b/ui/webui/resources/cr_components/searchbox/searchbox_input.ts
+index c276ab2..be0fa3d 100644
+--- a/ui/webui/resources/cr_components/searchbox/searchbox_input.ts
++++ b/ui/webui/resources/cr_components/searchbox/searchbox_input.ts
+@@ -19,7 +19,7 @@
+ import type {SearchboxIconElement} from './searchbox_icon.js';
+ import {getCss} from './searchbox_input.css.js';
+ import {getHtml} from './searchbox_input.html.js';
+-import {afterNextPaint, announce, markOnce} from './utils.js';
++import {afterNextPaint, markOnce} from './utils.js';
+ 
+ // Register --placeholder-opacity as type <number> so that we can animate it.
+ CSS.registerProperty({
+@@ -159,7 +159,6 @@
+   $: {
+     icon: SearchboxIconElement,
+     mirrorContainer: HTMLElement,
+-    selectionAnnouncement: HTMLElement,
+     selectionListbox: HTMLElement,
+   };
+ }
+@@ -189,6 +188,7 @@
+       showEllipsis_: {type: Boolean, reflect: true, attribute: 'show-ellipsis'},
+       hasInlineSelection_:
+           {type: Boolean, reflect: true, attribute: 'has-inline-selection'},
++      isComposing_: {type: Boolean, reflect: true, attribute: 'composing'},
+       placeholderText: {type: String},
+       searchboxAriaDescription: {type: String},
+       searchboxAriaLabel: {type: String},
+@@ -224,6 +224,8 @@
+   accessor forceSingleLine_: boolean = false;
+   accessor showEllipsis_: boolean = false;
+   accessor hasInlineSelection_: boolean = false;
++  // Whether an IME composition is active in `#input`.
++  accessor isComposing_: boolean = false;
+   accessor placeholderText: string|undefined = undefined;
+   accessor searchboxAriaDescription: string = '';
+   accessor searchboxAriaLabel: string = '';
+@@ -239,6 +241,9 @@
+   accessor textInputType: ''|'url'|'search' = '';
+ 
+   private lastInput_: Input = {text: '', inline: ''};
++  // Computed CSS `direction` of `#input` after the last `updateMirror_()`, or
++  // empty while `#input` has no text (so it re-reads inherited UI direction).
++  private lastInputDirection_: string = '';
+   // See `InputUpdate.additionalText`. Rendered by the #mirror.
+   private additionalText_: string = '';
+   private lastUserInput_: string = '';
+@@ -249,9 +254,6 @@
+   private inputBlurred_: boolean = false;
+   private resizeObserver_: ResizeObserver|null = null;
+   private onDocumentSelectionChangeBound_ = () => this.updateEllipsisState_();
+-  // Bumped by each `setSelectionA11yLabel()` call, so that a deferred
+-  // notification can tell whether it has been superseded.
+-  private selectionA11yLabelGeneration_: number = 0;
+ 
+   override connectedCallback() {
+     super.connectedCallback();
+@@ -351,6 +353,26 @@
+     input.setSelectionRange(start, end, direction);
+   }
+ 
++  /**
++   * Scrolls `#input` (and `#mirror`, if enabled) to the end of its text.
++   * Single-line RTL inputs scroll towards their end with negative offsets.
++   */
++  scrollToEnd() {
++    const input = this.inputElement;
++    if (this.multiLineEnabled) {
++      input.scrollTop = input.scrollHeight;
++      return;
++    }
++    const isRtl = getComputedStyle(input).direction === 'rtl';
++    input.scrollLeft = isRtl ? -input.scrollWidth : input.scrollWidth;
++    if (this.urlEmphasisEnabled) {
++      const mirror = this.shadowRoot?.getElementById('mirror');
++      if (mirror) {
++        mirror.scrollLeft = input.scrollLeft;
++      }
++    }
++  }
++
+   getInputValue(): string {
+     const input =
+         this.shadowRoot.querySelector<HTMLInputElement|HTMLTextAreaElement>(
+@@ -399,49 +421,72 @@
+ 
+   /**
+    * While a selection is active, the input's value previews it. Screen readers
+-   * narrate that value change, drowning out the selection's own announcement.
+-   * Like the WebUI toolbar's readonly omnibox, this distracts them from the
+-   * input by pointing aria-activedescendant at an offscreen element, then
+-   * notifies the label, so that is all they narrate. This is the only
+-   * narration of selection changes, so callers must not announce the label by
+-   * other means too. Pass an empty string to narrate the input itself again,
+-   * e.g. when the user edits.
++   * narrate that value change, drowning out the selection's own label. Like the
++   * WebUI toolbar's readonly omnibox, this distracts them from the input by
++   * pointing aria-activedescendant at an offscreen element, here an option
++   * holding the label, so the label is what they narrate, and what braille
++   * displays and VoiceOver's "read current item" present while the selection
++   * lasts. This is the only narration of selection changes, so callers must
++   * not announce the label by other means too. Pass an empty string to narrate
++   * the input itself again, e.g. when the user edits.
+    *
+-   * Pointing aria-activedescendant at the distraction is reported to screen
+-   * readers as a focus change. The distraction is an option of a listbox the
+-   * combobox controls (see the template) because, after a key press, VoiceOver
+-   * re-anchors keyboard focus on whatever it deems appropriate for the element
+-   * it is told has focus: for an option of the combobox's listbox that is the
+-   * combobox itself, a no-op; for a plain group it is the web area, which
+-   * blurs the input and closes the popup.
++   * Pointing aria-activedescendant at the option is reported to screen readers
++   * as a focus change. It is an option of a listbox the combobox controls (see
++   * the template) because, after a key press, VoiceOver re-anchors keyboard
++   * focus on whatever it deems appropriate for the element it is told has
++   * focus: for an option of the combobox's listbox that is the combobox itself,
++   * a no-op; for a plain group it is the web area, which blurs the input and
++   * closes the popup.
+    *
+-   * Every label is notified the same way, with the accessibility tree update
+-   * that follows the next paint, whether or not screen readers were already
+-   * on the distraction. Deferring the notification past the update that
+-   * reports the focus change makes the label the last thing they are told,
+-   * and doing so always means each selection change is narrated identically
+-   * rather than depending on what the user did last. Labels set before the
+-   * notification goes out supersede it, so rapid key presses narrate only
+-   * where they end up.
++   * Each label gets a new option, so every selection change reaches screen
++   * readers the same way, whatever the user did last: as a focus change onto
++   * an option that already holds its label, which they all narrate once.
++   * Relabeling the focused option instead would be a name change, which
++   * VoiceOver ignores but Orca narrates. Since a new option is never one screen
++   * readers were told about, however accessibility tree updates are batched,
++   * labels set before an update supersede each other, so rapid key presses
++   * narrate only where they end up. Each replaced option is removed after the
++   * paint that follows its replacement, so screen readers normally learn of
++   * the removal in a later update than the focus change and don't see the
++   * option they are on disappear; meanwhile, explicit positions keep each
++   * option "1 of 1". Replaced options are unselected right away, though, so
++   * the new option is the only one screen readers find selected when they
++   * follow the listbox's selection, as Orca does, rather than its focus.
+    */
+   setSelectionA11yLabel(label: string) {
+     const input = this.inputElement;
+-    const distraction = this.$.selectionAnnouncement;
+-    distraction.textContent = label;
+-    // Out of the accessibility tree altogether while there is no selection;
+-    // it may enter it in the same update that makes it the active descendant.
+-    this.$.selectionListbox.hidden = !label;
+-    input.ariaActiveDescendantElement = label ? distraction : null;
+-    const generation = ++this.selectionA11yLabelGeneration_;
++    const listbox = this.$.selectionListbox;
+     if (!label) {
++      input.ariaActiveDescendantElement = null;
++      // Out of the accessibility tree altogether while there is no selection.
++      listbox.hidden = true;
++      listbox.replaceChildren();
+       return;
+     }
+-    afterNextPaint(() => {
+-      if (generation !== this.selectionA11yLabelGeneration_) {
+-        return;  // Superseded by a newer label, or cancelled by an edit.
+-      }
+-      announce(this, label);
+-    });
++    const option = document.createElement('div');
++    option.setAttribute('role', 'option');
++    option.setAttribute('aria-selected', 'true');
++    option.setAttribute('aria-posinset', '1');
++    option.setAttribute('aria-setsize', '1');
++    option.textContent = label;
++    const replaced = Array.from(listbox.children);
++    for (const old of replaced) {
++      old.setAttribute('aria-selected', 'false');
++    }
++    listbox.append(option);
++    // The listbox may enter the accessibility tree in the same update that
++    // makes the option the active descendant.
++    listbox.hidden = false;
++    input.ariaActiveDescendantElement = option;
++    if (replaced.length) {
++      // Only the options replaced now: any replaced later stay until the paint
++      // that follows their own replacement.
++      afterNextPaint(() => {
++        for (const old of replaced) {
++          old.remove();
++        }
++      });
++    }
+   }
+ 
+   isMultiline(): boolean {
+@@ -508,7 +553,12 @@
+     this.updateEllipsisState_();
+   }
+ 
++  protected onInputCompositionstart_() {
++    this.isComposing_ = true;
++  }
++
+   protected onInputCompositionend_(e: CompositionEvent) {
++    this.isComposing_ = false;
+     // A composition that ends because the input loses focus isn't committed by
+     // the user.
+     if (this.inputBlurred_) {
+@@ -743,8 +793,11 @@
+     if (input && newInputValue !== input.value) {
+       input.value = newInputValue;
+       needsSelectionUpdate = true;  // Setting .value blows away selection.
++      // It also drops any composition, without a 'compositionend' event.
++      this.isComposing_ = false;
+     }
+ 
++    let shouldScrollToEnd = false;
+     if (input && newInputValue.trim() && needsSelectionUpdate) {
+       // If the cursor is to be moved to the end (implies selection should not
+       // be preserved), set the selection start to same as the selection end.
+@@ -755,15 +808,16 @@
+           preserveSelection ? oldSelectionEnd : newInputValue.length;
+ 
+       // Programmatic value and selection updates do not automatically scroll
+-      // the input element. Explicitly scroll to the end when the caret is
+-      // placed at the end of the input.
+-      if (this.multiLineEnabled) {
+-        input.scrollTop = input.scrollHeight;
+-      } else if (
+-          input.selectionStart === newInputValue.length &&
+-          input.selectionEnd === newInputValue.length) {
+-        input.scrollLeft = input.scrollWidth;
+-      }
++      // the input element. Defer scrolling to the end until after
++      // `updateMirror_()` updates `input.dir` so RTL inputs scroll to their
++      // negative end offset. Like `updateMirror_()`, leave an unfocused input
++      // with url emphasis at its start, where the #mirror elides its text (see
++      // searchbox_input.css).
++      shouldScrollToEnd = this.multiLineEnabled ||
++          (input.selectionStart === newInputValue.length &&
++           input.selectionEnd === newInputValue.length &&
++           (!this.urlEmphasisEnabled ||
++            this.shadowRoot?.activeElement === input));
+     }
+ 
+     this.isDeletingInput_ = update.isDeletingInput ??
+@@ -784,6 +838,9 @@
+     this.additionalText_ = update.additionalText ?? '';
+     this.updateEllipsisState_();
+     this.updateMirror_();
++    if (shouldScrollToEnd) {
++      this.scrollToEnd();
++    }
+   }
+ 
+   private setLastInput_(newInput: Input) {
+@@ -817,6 +874,7 @@
+     if (!fullText) {
+       mirror.dir = '';
+       this.inputElement.dir = '';
++      this.lastInputDirection_ = '';
+       return;
+     }
+ 
+@@ -835,9 +893,12 @@
+     // `OmniboxViewViews::EmphasizeURLComponents()`
+     // (`DIRECTIONALITY_AS_URL` for URLs, `DIRECTIONALITY_FROM_TEXT` for
+     // queries).
++    const input = this.inputElement;
++    const prevDirection =
++        this.lastInputDirection_ || getComputedStyle(input).direction;
+     const dir = textIsUrl ? 'ltr' : 'auto';
+     mirror.dir = dir;
+-    this.inputElement.dir = dir;
++    input.dir = dir;
+ 
+     // While showing additional text (e.g. the URL of a page whose title is
+     // inline autocompleted) after the text, as the native omnibox does with a
+@@ -932,9 +993,22 @@
+       mirror.appendChild(additionalTextSpan);
+     }
+ 
+-    // Synchronize horizontal scroll position between <input> and #mirror for
+-    // long text.
+-    mirror.scrollLeft = this.inputElement.scrollLeft;
++    // When an edit or `dir` change flips the focused input's computed
++    // direction, Blink can leave `scrollLeft` at 0 (the start of the text),
++    // leaving a caret at the end off-screen. Re-scroll while focused; leave
++    // unfocused inputs at 0 for text-overflow ellipsis.
++    const direction = getComputedStyle(input).direction;
++    this.lastInputDirection_ = direction;
++    if (direction !== prevDirection && !this.multiLineEnabled &&
++        this.shadowRoot?.activeElement === input &&
++        input.selectionStart === input.value.length &&
++        input.selectionEnd === input.value.length) {
++      this.scrollToEnd();
++    } else {
++      // Synchronize horizontal scroll position between <input> and #mirror for
++      // long text.
++      mirror.scrollLeft = input.scrollLeft;
++    }
+   }
+ 
+   /**
+diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_mixin.ts b/ui/webui/resources/cr_components/searchbox/searchbox_mixin.ts
+index e8667334..34198582 100644
+--- a/ui/webui/resources/cr_components/searchbox/searchbox_mixin.ts
++++ b/ui/webui/resources/cr_components/searchbox/searchbox_mixin.ts
+@@ -1076,10 +1076,11 @@
+     /**
+      * Narrates `selection` to screen readers with the label from
+      * `getSelectionA11yLabel()`. This is the only narration of selection
+-     * changes, so nothing else may announce them. Call it after the input
+-     * reflects the selection (see `fillInputForSelection()`), so the label is
+-     * the last thing screen readers are told about and the value change does
+-     * not talk over it.
++     * changes, so nothing else may announce them. Call it in the same task as
++     * the input is filled for the selection (see `fillInputForSelection()`),
++     * so screen readers learn of the value change and of the focus change onto
++     * the label in the same update, and narrate the label rather than the
++     * value.
+      */
+     narrateSelection(selection: OmniboxPopupSelection) {
+       this.getInputElement().setSelectionA11yLabel(
+diff --git a/ui/webui/resources/cr_components/searchbox/utils.ts b/ui/webui/resources/cr_components/searchbox/utils.ts
+index 20dda64..dbf8205 100644
+--- a/ui/webui/resources/cr_components/searchbox/utils.ts
++++ b/ui/webui/resources/cr_components/searchbox/utils.ts
+@@ -2,7 +2,6 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-import {getInstance as getA11yAnnouncer} from '//resources/cr_elements/cr_a11y_announcer/cr_a11y_announcer.js';
+ import {assertNotReachedCase} from '//resources/js/assert.js';
+ import {RenderType, SideType} from '//resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
+ import type {TimeTicks} from '//resources/mojo/mojo/public/mojom/base/time.mojom-webui.js';
+@@ -204,30 +203,3 @@
+     ariaNotify?(message: string, options: AriaNotificationOptions): void;
+   }
+ }
+-
+-/**
+- * Announces a message to screen readers in `element`'s document, using
+- * ariaNotify if available, or falling back to cr-a11y-announcer.
+- *
+- * The notification is posted on the document rather than on `element`.
+- * ariaNotify() is silently dropped while its target has no accessibility
+- * object, and Blink discards the accessibility objects of every descendant of
+- * an element whose pseudo-element gets restyled, recreating them only with the
+- * next accessibility tree update. Elements with pseudo-elements, such as the
+- * omnibox popup's shadow layer, routinely get restyled in the same task as the
+- * announcement, so a notification posted on a descendant would be lost. The
+- * document's accessibility object is never discarded.
+- */
+-export function announce(element: HTMLElement, message: string): void {
+-  if (!message) {
+-    return;
+-  }
+-  const doc = element.ownerDocument;
+-  if (doc.ariaNotify) {
+-    doc.ariaNotify(message, {priority: 'high'});
+-  } else {
+-    // The live region is hosted by the body rather than by `element`, which
+-    // may not render children, e.g. an <input>.
+-    getA11yAnnouncer(doc.body).announce(message);
+-  }
+-}
