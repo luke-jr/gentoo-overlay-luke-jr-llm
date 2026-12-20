@@ -21,11 +21,15 @@ EAPI=8
 # and the other open reports of the same reporter (reader reuse with XSD/RelaxNG validation,
 # Schematron, XSD streaming, xmlCtxtReset, xmlwriter, xmlsave; GNOME/libxml2 issues 1163, 1164,
 # 1175, 1176, 1208 to 1213 and 1215 to 1222); each says what it fixes. They don't change what
-# Chromium does: it uses no reader, schema, Schematron or writer; the xmlCtxtReset (llm-16,
-# llm-18), error-path (llm-22) and XHTML-save (llm-27) changes run in code it uses, but on
-# fresh parser contexts with SAX handlers and a new save context per node, where they change
-# nothing. They protect the system's other libxml2 users. Drop each once upstream releases a
-# fix.
+# Chromium does. It uses no schema, RelaxNG or Schematron validation. Its reader and writer
+# (third_party/libxml/chromium's XmlReader and XmlWriter) make a new reader or writer per
+# document, without validation, and never read from a file descriptor or ask the reader for its
+# encoding, document or remainder, so the reader-reuse, walker, validation, fd, encoding and
+# writer-reuse fixes don't apply. Nothing in Chromium or libxslt calls xmlBufferAddHead
+# (llm-06) or sets record_info (llm-17). The xmlCtxtReset (llm-16, llm-18), error-path (llm-22)
+# and XHTML-save (llm-27) changes run in code it uses, but on fresh parser contexts with SAX
+# handlers and a new save context per node, where they change nothing. They protect the
+# system's other libxml2 users. Drop each once upstream releases a fix.
 
 PYTHON_COMPAT=( python3_{12..14} )
 PYTHON_REQ_USE="xml(+)"
