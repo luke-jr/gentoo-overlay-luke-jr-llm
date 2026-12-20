@@ -46,9 +46,9 @@ CRUBIT_DATE="20261126"
 CHROMIUM_RUST_API_FROM_CPP=1
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 161.0.8219.11, the 161 branch's newest tag (8219@{#386}), has no tarball: built from Google's
+# 161.0.8219.12, the 161 branch's newest tag (8219@{#484}), has no tarball: built from Google's
 # lite tarball of 161.0.8219.8 (8219@{#30}), the newest of 161, plus
-# files/chromium-161.0.8219.8-to-161.0.8219.11.patch (see its header).
+# files/chromium-161.0.8219.8-to-161.0.8219.12.patch (see its header).
 CHROMIUM_TARBALL_PV="161.0.8219.8"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
@@ -202,10 +202,8 @@ LICENSE+=" rar? ( unRAR )"
 SLOT="beta/fixes"
 KEYWORDS=""
 
-# The 161 branch's changes after the 161.0.8219.11 tag, up to #407 (see its header).
-CHROMIUM_FIXES=(
-	chromium-161.0.8219.11-branch-fixes.patch
-)
+# No branch fixes: the 161 branch's changes after the 161.0.8219.12 tag, up to #506, are only
+# PGO/orderfile rolls, a VERSION increment, translations, a test and an Android fix.
 
 # The overlay's patches, after the Gentoo patchset's common ones.
 CHROMIUM_PATCHES=(
