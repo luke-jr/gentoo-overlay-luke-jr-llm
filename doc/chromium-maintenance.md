@@ -192,7 +192,10 @@ This is how 156 went from .47 to .78_pre (on the .73 tarball).
      fixes not on the branch yet, without the tag's tarball;
    - `<tag>_p<N>`: the same on the tag's tarball, when it comes out.
    A newer branch position is a new `_p<N>`; a change to the carried fixes alone is a `-r`
-   bump. The bleeding edge always sorts above the official release of its tag. Check that every patched file is
+   bump. The bleeding edge always sorts above the official release of its tag: when it keeps
+   nothing of the branch after the tag but carries fixes, N is the tag's own position (a
+   `<tag>_pre` would have the version of the official release, which lacks those fixes); only
+   with neither (a Beta just rebased to a new tag) is it `<tag>_pre`. Check that every patched file is
    byte-identical to its version at the tag; a blobless git fetch is more reliable for that than
    Gitiles, which often times out.
 3. **Other fixes** carried for this major (e.g. `chromium-156-cve-2026-110914.patch`): look for
