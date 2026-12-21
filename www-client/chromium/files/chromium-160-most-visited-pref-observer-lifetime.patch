@@ -1,0 +1,361 @@
+Security fix for "[most_visited] Fix MostVisitedPrefObserver lifetime and init"
+(b/597559185, an internal bug, so its restriction can't be checked): NewTabPageMojoHandlers
+and OmniboxEverywhereUI kept MostVisitedHandler and MostVisitedPrefObserver as sibling
+unique_ptrs, so when a reused host called CreatePageHandler() again, replacing the handler
+destroyed it while the old observer still held a raw_ptr to it (a use-after-free in the
+browser process on the next pref notification). The handler now owns the observer
+(SetPrefObserver()) and destroys it first. MostVisitedPrefObserver also stops calling the
+virtual IsShortcutsVisible() from its constructor: OmniboxEverywhereUI's subclass becomes an
+optional extra visibility pref plus callback, and the enterprise shortcuts default is set
+before the prefs are observed.
+
+From main 912709bcc55c12380d0b5772884429e78ea8ba73 (refs/heads/main@{#1776671}),
+merged to 161 as 61c8fade5a12 (8219@{#682}); 160 has no merge of it (no M160 CL as
+of 2026-12-21). Without its test. Adapted to 160: omnibox_everywhere_ui.cc has no
+base/containers/flat_map.h include and has kScreenshotMenuWidth before the removed
+subclass (context only). Drop this patch once 160's branch has the fix.
+
+diff --git a/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.cc b/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.cc
+index 34d201b..7ab341b 100644
+--- a/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.cc
++++ b/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.h"
+ 
+ #include <map>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/feature_list.h"
+@@ -26,6 +27,7 @@
+ #include "chrome/browser/preloading/new_tab_page_preload/new_tab_page_preload_pipeline_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/search_engines/template_url_service_factory.h"
++#include "chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/history/core/browser/features.h"
+@@ -104,7 +106,16 @@ MostVisitedHandler::MostVisitedHandler(
+ #endif
+ }
+ 
+-MostVisitedHandler::~MostVisitedHandler() = default;
++MostVisitedHandler::~MostVisitedHandler() {
++  // Destroy the pref observer before handler teardown so its raw_ptr to this
++  // handler cannot dangle and no pref notifications fire during destruction.
++  pref_observer_.reset();
++}
++
++void MostVisitedHandler::SetPrefObserver(
++    std::unique_ptr<MostVisitedPrefObserver> pref_observer) {
++  pref_observer_ = std::move(pref_observer);
++}
+ 
+ // static
+ base::DictValue MostVisitedHandler::GetWebUIDataSourceDict() {
+diff --git a/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.h b/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.h
+index 24b4d49..19a5272 100644
+--- a/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.h
++++ b/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.h
+@@ -26,6 +26,7 @@
+ #endif
+ 
+ class GURL;
++class MostVisitedPrefObserver;
+ class Profile;
+ class NewTabPagePreloadPipelineManager;
+ 
+@@ -69,6 +70,11 @@ class MostVisitedHandler : public most_visited::mojom::MostVisitedPageHandler,
+ 
+   static base::DictValue GetWebUIDataSourceDict();
+ 
++  // Attaches an optional pref observer owned by this handler. Destroyed first
++  // during handler teardown so rebinding the handler cannot leave the observer
++  // with a dangling pointer to this handler.
++  void SetPrefObserver(std::unique_ptr<MostVisitedPrefObserver> pref_observer);
++
+   // See MostVisitedSites::EnableTileTypes.
+   virtual void EnableTileTypes(
+       const ntp_tiles::MostVisitedSites::EnableTileTypesOptions& options);
+@@ -139,6 +145,7 @@ class MostVisitedHandler : public most_visited::mojom::MostVisitedPageHandler,
+ 
+   mojo::Receiver<most_visited::mojom::MostVisitedPageHandler> page_handler_;
+   mojo::Remote<most_visited::mojom::MostVisitedPage> page_;
++  std::unique_ptr<MostVisitedPrefObserver> pref_observer_;
+ 
+ // TODO(b/502297163): Implement for Android.
+ #if !BUILDFLAG(IS_ANDROID)
+diff --git a/chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.cc b/chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.cc
+index e02ca9e..9ca4436 100644
+--- a/chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.cc
++++ b/chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.cc
+@@ -4,7 +4,12 @@
+ 
+ #include "chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.h"
+ 
++#include <string_view>
++#include <utility>
++
++#include "base/check.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "chrome/browser/new_tab_page/new_tab_page_util.h"
+ #include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -17,10 +22,26 @@
+ 
+ MostVisitedPrefObserver::MostVisitedPrefObserver(Profile* profile,
+                                                  MostVisitedHandler* handler)
+-    : profile_(profile), handler_(handler) {
++    : MostVisitedPrefObserver(profile,
++                              handler,
++                              /*extra_visibility_pref=*/{},
++                              base::NullCallback()) {}
++
++MostVisitedPrefObserver::MostVisitedPrefObserver(
++    Profile* profile,
++    MostVisitedHandler* handler,
++    std::string_view extra_visibility_pref,
++    IsShortcutsVisibleCallback is_shortcuts_visible)
++    : profile_(profile),
++      handler_(handler),
++      is_shortcuts_visible_(std::move(is_shortcuts_visible)) {
+   CHECK(profile_);
+   CHECK(handler_);
+ 
++  // Enable enterprise shortcuts visibility before observing prefs so initial
++  // setup does not fire redundant notifications.
++  MaybeEnableEnterpriseShortcutsVisibility();
++
+   pref_change_registrar_.Init(profile_->GetPrefs());
+   pref_change_registrar_.Add(
+       ntp_prefs::kNtpCustomLinksVisible,
+@@ -44,10 +65,18 @@ MostVisitedPrefObserver::MostVisitedPrefObserver(Profile* profile,
+       base::BindRepeating(
+           &MostVisitedPrefObserver::OnEnterpriseShortcutsPolicyChanged,
+           base::Unretained(this)));
+-  MaybeEnableEnterpriseShortcutsVisibility();
++  if (!extra_visibility_pref.empty()) {
++    CHECK(is_shortcuts_visible_);
++    CHECK(!pref_change_registrar_.IsObserved(extra_visibility_pref));
++    pref_change_registrar_.Add(
++        extra_visibility_pref,
++        base::BindRepeating(
++            &MostVisitedPrefObserver::OnTilesVisibilityPrefChanged,
++            base::Unretained(this)));
++  }
+ 
+   UpdateMostVisitedTileTypes();
+-  handler_->SetShortcutsVisible(IsShortcutsVisible());
++  OnTilesVisibilityPrefChanged();
+ }
+ 
+ MostVisitedPrefObserver::~MostVisitedPrefObserver() = default;
+@@ -138,6 +167,9 @@ void MostVisitedPrefObserver::MigrateDeprecatedShortcutsTypePref(
+ }
+ 
+ bool MostVisitedPrefObserver::IsShortcutsVisible() const {
++  if (is_shortcuts_visible_) {
++    return is_shortcuts_visible_.Run(profile_);
++  }
+   return profile_->GetPrefs()->GetBoolean(ntp_prefs::kNtpShortcutsVisible);
+ }
+ 
+@@ -155,6 +187,9 @@ void MostVisitedPrefObserver::UpdateMostVisitedTileTypes() {
+ 
+ void MostVisitedPrefObserver::OnTileTypesChanged() {
+   UpdateMostVisitedTileTypes();
++  if (is_shortcuts_visible_) {
++    OnTilesVisibilityPrefChanged();
++  }
+ }
+ 
+ void MostVisitedPrefObserver::OnTilesVisibilityPrefChanged() {
+diff --git a/chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.h b/chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.h
+index 49e9297..342ad69 100644
+--- a/chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.h
++++ b/chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.h
+@@ -5,6 +5,9 @@
+ #ifndef CHROME_BROWSER_UI_WEBUI_CR_COMPONENTS_MOST_VISITED_MOST_VISITED_PREF_OBSERVER_H_
+ #define CHROME_BROWSER_UI_WEBUI_CR_COMPONENTS_MOST_VISITED_MOST_VISITED_PREF_OBSERVER_H_
+ 
++#include <string_view>
++
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "components/prefs/pref_change_registrar.h"
+ 
+@@ -16,31 +19,43 @@ class Profile;
+ // Manages and observes 1P preferences (custom links, enterprise shortcuts,
+ // visibility) for MostVisitedHandler. Used by 1P surfaces (NewTabPageUI,
+ // OmniboxEverywhereUI) so 3P surfaces (NewTabPageThirdPartyUI) remain isolated.
+-class MostVisitedPrefObserver {
++class MostVisitedPrefObserver final {
+  public:
++  using IsShortcutsVisibleCallback = base::RepeatingCallback<bool(Profile*)>;
++
++  // `profile` and `handler` must be non-null and outlive this observer.
+   MostVisitedPrefObserver(Profile* profile, MostVisitedHandler* handler);
++  // Additionally observes `extra_visibility_pref` (if non-empty) and computes
++  // shortcuts visibility with `is_shortcuts_visible` (re-evaluated on both
++  // visibility and tile-type pref changes). `profile` and `handler` must be
++  // non-null and outlive this observer. A null `is_shortcuts_visible` falls
++  // back to `ntp_prefs::kNtpShortcutsVisible` and requires
++  // `extra_visibility_pref` to be empty.
++  MostVisitedPrefObserver(Profile* profile,
++                          MostVisitedHandler* handler,
++                          std::string_view extra_visibility_pref,
++                          IsShortcutsVisibleCallback is_shortcuts_visible);
+   MostVisitedPrefObserver(const MostVisitedPrefObserver&) = delete;
+   MostVisitedPrefObserver& operator=(const MostVisitedPrefObserver&) = delete;
+-  virtual ~MostVisitedPrefObserver();
++  ~MostVisitedPrefObserver();
+ 
+   static void RegisterProfilePrefs(PrefRegistrySimple* registry);
+   static void ResetProfilePrefs(PrefService* prefs);
+   static void MigrateDeprecatedUseMostVisitedTilesPref(PrefService* prefs);
+   static void MigrateDeprecatedShortcutsTypePref(PrefService* prefs);
+ 
+- protected:
+-  virtual bool IsShortcutsVisible() const;
+-  virtual void OnTileTypesChanged();
+-  void OnTilesVisibilityPrefChanged();
+-
+-  raw_ptr<Profile> profile_;
+-  raw_ptr<MostVisitedHandler> handler_;
+-  PrefChangeRegistrar pref_change_registrar_;
+-
+  private:
++  bool IsShortcutsVisible() const;
+   void UpdateMostVisitedTileTypes();
++  void OnTileTypesChanged();
++  void OnTilesVisibilityPrefChanged();
+   void OnEnterpriseShortcutsPolicyChanged();
+   void MaybeEnableEnterpriseShortcutsVisibility();
++
++  const raw_ptr<Profile> profile_;
++  const raw_ptr<MostVisitedHandler> handler_;
++  const IsShortcutsVisibleCallback is_shortcuts_visible_;
++  PrefChangeRegistrar pref_change_registrar_;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_WEBUI_CR_COMPONENTS_MOST_VISITED_MOST_VISITED_PREF_OBSERVER_H_
+diff --git a/chrome/browser/ui/webui/new_tab_page/core/new_tab_page_mojo_handlers.cc b/chrome/browser/ui/webui/new_tab_page/core/new_tab_page_mojo_handlers.cc
+index 0d1876e..ed4d11e 100644
+--- a/chrome/browser/ui/webui/new_tab_page/core/new_tab_page_mojo_handlers.cc
++++ b/chrome/browser/ui/webui/new_tab_page/core/new_tab_page_mojo_handlers.cc
+@@ -379,8 +379,9 @@ void NewTabPageMojoHandlers::CreatePageHandler(
+       web_contents_,
+       std::make_unique<NTPUserDataLogger>(
+           profile_, chrome::ChromeUINewTabPageURLAsGURL()));
+-  most_visited_pref_observer_ = std::make_unique<MostVisitedPrefObserver>(
+-      profile_, most_visited_page_handler_.get());
++  most_visited_page_handler_->SetPrefObserver(
++      std::make_unique<MostVisitedPrefObserver>(
++          profile_, most_visited_page_handler_.get()));
+ }
+ 
+ void NewTabPageMojoHandlers::CreateCustomizeButtonsHandler(
+diff --git a/chrome/browser/ui/webui/new_tab_page/core/new_tab_page_mojo_handlers.h b/chrome/browser/ui/webui/new_tab_page/core/new_tab_page_mojo_handlers.h
+index fe23bc3..9737426 100644
+--- a/chrome/browser/ui/webui/new_tab_page/core/new_tab_page_mojo_handlers.h
++++ b/chrome/browser/ui/webui/new_tab_page/core/new_tab_page_mojo_handlers.h
+@@ -51,7 +51,6 @@ class DriveSuggestionHandler;
+ class GoogleCalendarPageHandler;
+ class MostRelevantTabResumptionPageHandler;
+ class MostVisitedHandler;
+-class MostVisitedPrefObserver;
+ class NewTabPageHandler;
+ class Profile;
+ class RealboxHandler;
+@@ -288,7 +287,6 @@ class NewTabPageMojoHandlers
+   mojo::Receiver<customize_buttons::mojom::CustomizeButtonsHandlerFactory>
+       customize_buttons_factory_receiver_{this};
+   std::unique_ptr<MostVisitedHandler> most_visited_page_handler_;
+-  std::unique_ptr<MostVisitedPrefObserver> most_visited_pref_observer_;
+   mojo::Receiver<most_visited::mojom::MostVisitedPageHandlerFactory>
+       most_visited_page_factory_receiver_{this};
+   mojo::Receiver<composebox::mojom::PageHandlerFactory>
+diff --git a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
+index ef65374..39ae4a4 100644
+--- a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
++++ b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.cc
+@@ -7,6 +7,7 @@
+ #include <utility>
+ 
+ #include "base/feature_list.h"
++#include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/i18n/rtl.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -115,34 +116,6 @@ bool IsScreenshotCommand(int command_id) {
+ // and the previous dropdown implementation (320px).
+ constexpr int kScreenshotMenuWidth = 320;
+ 
+-class OmniboxEverywhereMostVisitedPrefObserver
+-    : public MostVisitedPrefObserver {
+- public:
+-  OmniboxEverywhereMostVisitedPrefObserver(Profile* profile,
+-                                           MostVisitedHandler* handler)
+-      : MostVisitedPrefObserver(profile, handler) {
+-    if (profile_ && profile_->GetPrefs()) {
+-      pref_change_registrar_.Add(
+-          omnibox_everywhere::prefs::kOmniboxEverywhereShowShortcuts,
+-          base::BindRepeating(&OmniboxEverywhereMostVisitedPrefObserver::
+-                                  OnTilesVisibilityPrefChanged,
+-                              base::Unretained(this)));
+-    }
+-    OnTilesVisibilityPrefChanged();
+-  }
+-
+- protected:
+-  bool IsShortcutsVisible() const override {
+-    return omnibox_everywhere::prefs::IsOmniboxEverywhereShortcutsVisible(
+-        profile_);
+-  }
+-
+-  void OnTileTypesChanged() override {
+-    MostVisitedPrefObserver::OnTileTypesChanged();
+-    OnTilesVisibilityPrefChanged();
+-  }
+-};
+-
+ void AddMostVisitedSourceStrings(content::WebUIDataSource* source) {
+   source->AddLocalizedStrings(MostVisitedHandler::GetWebUIDataSourceDict());
+ 
+@@ -665,9 +638,12 @@ void OmniboxEverywhereUI::CreatePageHandler(
+       std::move(pending_page_handler), std::move(pending_page), profile_,
+       web_ui()->GetWebContents(),
+       std::make_unique<MostVisitedMetricsLogger>("Omnibox"));
+-  most_visited_pref_observer_ =
+-      std::make_unique<OmniboxEverywhereMostVisitedPrefObserver>(
+-          profile_, most_visited_handler_.get());
++  auto pref_observer = std::make_unique<MostVisitedPrefObserver>(
++      profile_, most_visited_handler_.get(),
++      omnibox_everywhere::prefs::kOmniboxEverywhereShowShortcuts,
++      base::BindRepeating(
++          &omnibox_everywhere::prefs::IsOmniboxEverywhereShortcutsVisible));
++  most_visited_handler_->SetPrefObserver(std::move(pref_observer));
+ }
+ 
+ void OmniboxEverywhereUI::BindInterface(
+diff --git a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h
+index 9421254..bc5a215 100644
+--- a/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h
++++ b/chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h
+@@ -30,7 +30,6 @@
+ class ComposeboxEverywhereHandler;
+ class ContextualSearchboxHandler;
+ class MostVisitedHandler;
+-class MostVisitedPrefObserver;
+ class OmniboxContextMenu;
+ class OmniboxEverywhereFileSelector;
+ class OmniboxEverywhereHandler;
+@@ -315,7 +314,6 @@ class OmniboxEverywhereUI
+   std::unique_ptr<OmniboxEverywhereHandler> omnibox_handler_;
+   std::unique_ptr<OmniboxEverywherePageHandler> page_handler_;
+   std::unique_ptr<MostVisitedHandler> most_visited_handler_;
+-  std::unique_ptr<MostVisitedPrefObserver> most_visited_pref_observer_;
+ 
+   std::unique_ptr<omnibox_everywhere_debug::OmniboxEverywhereDebugPageHandler>
+       debug_page_handler_;
