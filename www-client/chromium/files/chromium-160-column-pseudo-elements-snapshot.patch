@@ -1,0 +1,97 @@
+Security fix for restricted crbug 585375912 "Snapshot ColumnPseudoElementsVector
+before re-entrant iteration": Element::UpdateColumnPseudoElements() and
+InspectorDOMAgent's ForEachSupportedPseudo() iterated the live
+ColumnPseudoElementsVector; if re-entrant work during the iteration (such as a
+DevTools DOM breakpoint pausing on a ::column::scroll-marker during Unbind or
+style recalc) detached the originating element and cleared the vector, its
+freed backing store was used when the loop resumed. Both now iterate a
+snapshot (UpdateColumnPseudoElements() skipping columns no longer attached to
+the element), and ViewTransitionUtils::ForEachTransitionPseudo() iterates a
+copy of the view transition names, which a re-entrant skipTransition() can
+clear.
+
+From main 8a674edb961c6494cd78a32bb70c802811fff037 (refs/heads/main@{#1763508}),
+which 161 has (branched after it) and 159 merged as 27a5a22823d4 (8154@{#3732});
+160's merge (CL 9011884, the same changes, conflicts resolved) is not merged
+yet. Without its tests. Made against 160's files (a line offset). Drop this
+patch once 160's branch has the fix.
+
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index db9119c..06ebbb6 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -11441,15 +11441,19 @@ void Element::UpdateColumnPseudoElements(const StyleRecalcChange change,
+     return;
+   }
+   const ColumnPseudoElementsVector* columns = data->GetColumnPseudoElements();
+-  if (!columns) {
++  if (!columns || columns->empty()) {
+     return;
+   }
+   if (!CanGeneratePseudoElement(kPseudoIdColumn)) {
+     return ClearColumnPseudoElements();
+   }
+-  HeapVector<Member<ColumnPseudoElement>> columns_copy(*columns);
+-  for (ColumnPseudoElement* column : columns_copy) {
+-    if (change.ShouldUpdatePseudoElement(*column)) {
++  // Iterate over a snapshot as defense-in-depth in case unexpected DOM
++  // modifications or DetachLayoutTree() calls happen during iteration (which
++  // are not supposed to happen) and clear column_pseudo_elements_.
++  HeapVector<Member<ColumnPseudoElement>> columns_snapshot(*columns);
++  for (ColumnPseudoElement* column : columns_snapshot) {
++    if (column->parentNode() == this &&
++        change.ShouldUpdatePseudoElement(*column)) {
+       column->RecalcStyle(change, context);
+     }
+   }
+diff --git a/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc b/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc
+index c2463f2..c3d13da 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc
+@@ -150,9 +150,15 @@ void ForEachSupportedPseudo(const Element* element, Functor& func) {
+   ViewTransitionUtils::ForEachTransitionPseudo(
+       *element, func, ViewTransitionUtils::Filter::kDirectChildren);
+   if (const ColumnPseudoElementsVector* column_pseudo_elements =
+-      element->GetColumnPseudoElements()) {
+-    for (const auto& column_pseudo_element : *column_pseudo_elements) {
+-      func(column_pseudo_element.Get());
++          element->GetColumnPseudoElements();
++      column_pseudo_elements && !column_pseudo_elements->empty()) {
++    // Snapshot the vector before iterating in case `func` (e.g., Unbind with a
++    // DOM breakpoint) mutates the DOM and clears or modifies the column
++    // pseudo-elements vector.
++    HeapVector<Member<ColumnPseudoElement>> columns_snapshot(
++        *column_pseudo_elements);
++    for (ColumnPseudoElement* column_pseudo_element : columns_snapshot) {
++      func(column_pseudo_element);
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/view_transition/view_transition_utils.cc b/third_party/blink/renderer/core/view_transition/view_transition_utils.cc
+index c44599a..3dc6d71 100644
+--- a/third_party/blink/renderer/core/view_transition/view_transition_utils.cc
++++ b/third_party/blink/renderer/core/view_transition/view_transition_utils.cc
+@@ -44,9 +44,12 @@ void ViewTransitionUtils::ForEachTransitionPseudo(const Element& element,
+ 
+   switch (transition_pseudo.GetPseudoId()) {
+     case kPseudoIdViewTransition:
+-    case kPseudoIdViewTransitionGroupChildren:
+-      for (const AtomicString& name :
+-           transition_pseudo.GetViewTransitionNames()) {
++    case kPseudoIdViewTransitionGroupChildren: {
++      // Snapshot the names before iterating, in case `func` (e.g.,
++      // InspectorDOMAgent::Unbind with a DOM breakpoint) triggers a re-entrant
++      // mutation such as skipTransition() that clears `view_transition_names_`.
++      Vector<AtomicString> names(transition_pseudo.GetViewTransitionNames());
++      for (const AtomicString& name : names) {
+         if (PseudoElement* group = transition_pseudo.GetPseudoElement(
+                 kPseudoIdViewTransitionGroup, name)) {
+           func(group);
+@@ -56,6 +59,7 @@ void ViewTransitionUtils::ForEachTransitionPseudo(const Element& element,
+         }
+       }
+       break;
++    }
+ 
+     case kPseudoIdViewTransitionGroup:
+       if (PseudoElement* image_pair = transition_pseudo.GetPseudoElement(

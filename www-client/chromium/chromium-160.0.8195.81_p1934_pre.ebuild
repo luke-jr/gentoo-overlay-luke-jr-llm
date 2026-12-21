@@ -209,8 +209,9 @@ KEYWORDS="~amd64 ~arm64"
 # behind a feature flag (crbug 597903311; on 161), V8's bounds checks when growing a WebAssembly
 # memory (crbug 593738673; on 161's V8), Blink wrapper creation running JavaScript (crbugs
 # 594274469/594074947; on 161), Dawn's guards against PowerVR's Vulkan shader compiler (crbugs
-# 594316115/520781435; on 161's Dawn) and response body state changes in a frozen context (crbug
-# 595881170; on 161).
+# 594316115/520781435; on 161's Dawn), response body state changes in a frozen context (crbug
+# 595881170; on 161) and snapshots of column pseudo-elements and view transition names before
+# re-entrant iteration (crbug 585375912; on 161 and 159).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.81-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -222,6 +223,7 @@ CHROMIUM_FIXES=(
 	chromium-160-blink-wrapper-creation-disallow-js.patch
 	chromium-160-dawn-powervr-guard-control-flow.patch
 	chromium-160-body-stream-buffer-frozen-context.patch
+	chromium-160-column-pseudo-elements-snapshot.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
