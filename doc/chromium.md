@@ -388,11 +388,10 @@ Google's Linux Canary (160.0.8191.0, 2026-11-29, `SLOT="canary"`), which had rep
 
 ## 161
 
-`161.0.8219.12_pre` is 161's Beta build: the 161.0.8219.12 tag (the newest of 161's release
-branch, `refs/branch-heads/8219`: 8219@{#484}; the branch's later changes, up to 8219@{#506}, are
-only PGO/orderfile rolls, a VERSION increment, translations, a test and an Android fix), from
-Google's lite tarball of 161.0.8219.8 (the newest of 161) plus
-`files/chromium-161.0.8219.8-to-161.0.8219.12.patch`: `SLOT="beta/fixes"`
+`161.0.8219.13_p592_pre` is 161's Beta build: the 161.0.8219.13 tag (the newest of 161's release
+branch, `refs/branch-heads/8219`: 8219@{#573}) plus the branch up to 8219@{#592}
+(`files/chromium-161.0.8219.13-branch-fixes.patch`), from Google's lite tarball of 161.0.8219.8
+(the newest of 161) plus `files/chromium-161.0.8219.8-to-161.0.8219.13.patch`: `SLOT="beta/fixes"`
 since 161.0.8219.4 became the Linux Beta (2026-12-16), no keywords. No fixes are carried beyond the
 branch (the Beta is ported early to shorten the bleeding edge's time on the Early Stable, not for
 its own fixes). Differences from 160:
