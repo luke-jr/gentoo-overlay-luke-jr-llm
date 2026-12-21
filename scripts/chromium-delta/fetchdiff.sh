@@ -20,8 +20,9 @@ for try in 1 2 3 4 5; do
 	sleep $((try * 10))
 done
 
-# Every changed path must be in the diff, with content (Gitiles leaves binary files' out).
-# --raw needs only the trees.
+# Every changed path must be in the diff, with content. Gitiles leaves binary files' out: those
+# sections are replaced by git's own (git diff --binary), which fetches just those files' two
+# blobs from the promisor remote. --raw needs only the trees.
 python3 -I - "${out}/${name}.diff" <<'EOF'
 import re, subprocess, sys
 diff = open(sys.argv[1], encoding="utf-8", errors="surrogateescape").read()
@@ -45,8 +46,10 @@ def unquote(s):
     q = s[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
     return q.encode("latin-1").decode("utf-8", "surrogateescape")
 
-paths, bad = set(), []
-for s in re.split(r"^(?=diff --git )", diff, flags=re.M)[1:]:
+paths, bad, secs = set(), [], re.split(r"^(?=diff --git )", diff, flags=re.M)
+for i, s in enumerate(secs):
+    if i == 0:
+        continue
     # A rename's (copy's) "diff --git" line has two different paths: take them from its
     # "rename from/to" lines. Without --no-renames the raw diff lists both as changed.
     frm = re.search(r"^(?:rename|copy) from (.*)$", s, re.M)
@@ -62,7 +65,15 @@ for s in re.split(r"^(?=diff --git )", diff, flags=re.M)[1:]:
     # A section without hunks is fine for an empty file added or deleted, or a mode change.
     empty = re.search(r"^index (0+\.\.e69de29|e69de29\w*\.\.0+)\b", s, re.M)
     if "\n@@ " not in s and "GIT binary patch" not in s and not empty and "\nold mode " not in s:
-        bad.append(p)
+        binary = "" if frm else subprocess.run(
+            ["git", "diff", "--binary", "--no-renames", "refs/x/old", "refs/x/new", "--", p],
+            check=True, capture_output=True).stdout.decode("utf-8", "surrogateescape")
+        if "\nGIT binary patch\n" in binary and binary.count("\ndiff --git ") == 0:
+            secs[i] = binary
+            print(f"binary, from git: {p}", file=sys.stderr)
+        else:
+            bad.append(p)
+open(sys.argv[1], "w", encoding="utf-8", errors="surrogateescape").write("".join(secs))
 missing = [p for p in changed if p not in paths]
 for p in missing:
     print(f"missing from Gitiles' diff: {p}", file=sys.stderr)
