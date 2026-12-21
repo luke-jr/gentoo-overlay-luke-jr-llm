@@ -209,8 +209,10 @@ KEYWORDS="~amd64 ~arm64"
 # Skia), Isolated Mode's extension settings behind a feature flag (crbug 597903311; on 161),
 # V8's bounds checks when growing a WebAssembly memory (crbug 593738673; on 161's V8), Blink
 # wrapper creation running JavaScript (crbugs 594274469/594074947; on 161), Dawn's guards
-# against PowerVR's Vulkan shader compiler (crbugs 594316115/520781435; on 161's Dawn) and
-# response body state changes in a frozen context (crbug 595881170; on 161).
+# against PowerVR's Vulkan shader compiler (crbugs 594316115/520781435; on 161's Dawn), response
+# body state changes in a frozen context (crbug 595881170; on 161) and the HTML parser's
+# attributes on customized built-in elements whose constructor failed (crbugs
+# 591960023/598437781; on 161).
 CHROMIUM_FIXES=(
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-v8-wasm-try-table-catch-depth.patch
@@ -221,6 +223,7 @@ CHROMIUM_FIXES=(
 	chromium-160-blink-wrapper-creation-disallow-js.patch
 	chromium-160-dawn-powervr-guard-control-flow.patch
 	chromium-160-body-stream-buffer-frozen-context.patch
+	chromium-160-parser-precustomized-set-attributes.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
