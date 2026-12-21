@@ -61,7 +61,7 @@ was added with (and 156 updated from .12 to .47).
     Early Stable 160.0.8195.44 (`160.0.8195.44`, official, `~amd64`, Windows and Mac with
     .45, since 2026-12-16), which replaced 160.0.8195.19 (2026-12-09; masked since 2026-12-15 for
     lacking 65 of 159.0.8154.107's security fixes; it had replaced 159.0.8154.59);
-    the bleeding edge 160.0.8195.81_pre (`stable/fixes`; `beta/fixes` from 2026-12-02, before
+    the bleeding edge 160.0.8195.81_p1931_pre (`stable/fixes`; `beta/fixes` from 2026-12-02, before
     that `unstable/fixes`, and 160.0.8191.0, `canary`, until the branch point); the Beta
     161.0.8219.13_p592_pre (`beta/fixes`: the bleeding edge of 161's branch; the Linux Beta is
     161.0.8219.4, since 2026-12-16).
@@ -192,7 +192,10 @@ This is how 156 went from .47 to .78_pre (on the .73 tarball).
      fixes not on the branch yet, without the tag's tarball;
    - `<tag>_p<N>`: the same on the tag's tarball, when it comes out.
    A newer branch position is a new `_p<N>`; a change to the carried fixes alone is a `-r`
-   bump. The bleeding edge always sorts above the official release of its tag. Check that every patched file is
+   bump. The bleeding edge always sorts above the official release of its tag: when it keeps
+   nothing of the branch after the tag but carries fixes, N is the tag's own position (a
+   `<tag>_pre` would have the version of the official release, which lacks those fixes); only
+   with neither (a Beta just rebased to a new tag) is it `<tag>_pre`. Check that every patched file is
    byte-identical to its version at the tag; a blobless git fetch is more reliable for that than
    Gitiles, which often times out.
 3. **Other fixes** carried for this major (e.g. `chromium-156-cve-2026-110914.patch`): look for
