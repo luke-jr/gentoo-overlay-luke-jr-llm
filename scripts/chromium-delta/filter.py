@@ -21,7 +21,8 @@ The rules, in order (the first that matches decides):
     en-US, en-XL and en-GB): dropped
   - Chrome's and V8's PGO profile pointers, AFDO and orderfile pointers: dropped (the
     ebuild doesn't use upstream's profiles: chrome_pgo_phase=0, or its own with USE=pgo)
-  - binary files: dropped, except BINARY_KEEP (which must come as git binary patches)
+  - binary files: dropped, except build inputs and BINARY_KEEP (which must come as git binary
+    patches)
   - infra/ (Chromium's CI configuration): dropped
   - files a build reads: kept
   - GN files (*.gn, *.gni) of any directory: kept (gn gen loads test targets' BUILD.gn too, and
@@ -65,7 +66,7 @@ def decide(f, p, tree, inputs, branch_fixes, old=None, prefix=""):
     if PROFILES.search(f):
         return None, "upstream profile pointer (unused)"
     if binary:
-        if f in BINARY_KEEP:
+        if f in BINARY_KEEP or f in inputs:
             if "GIT binary patch" not in p:
                 sys.exit(f"{f}: needs a git binary patch (git diff --binary)")
             return True, "binary (kept)"

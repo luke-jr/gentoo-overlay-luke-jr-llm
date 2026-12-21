@@ -23,8 +23,8 @@ Work in a directory outside the overlay, e.g. `upstream/diff<NEW>`.
 2. **The diffs:** `fetchdiff.sh NAME URL OLD NEW` for chromium/src (`refs/tags/OLD`,
    `refs/tags/NEW`) and each changed dependency. It takes Gitiles' diff (one request) and
    fetches only the two trees (blobless, depth 1), to check that the diff has every changed
-   file. Gitiles leaves out binary files' contents: the script fails on one, which then
-   needs another source.
+   file. Gitiles leaves out binary files' contents: for those the script takes git's own
+   diff (`git diff --binary`), which fetches just their two blobs from the promisor remote.
 3. **The base tree's file list:** the files of the tree the patch applies to. For a
    tarball, its listing. After earlier patches, a git index with them applied
    (`git read-tree`, `git apply --cached`, `git ls-tree -r`). The stamp files listed
@@ -80,6 +80,19 @@ GCS dependency nor covered by generated.conf. In 156.0.8078.12's tarball, 37201 
 
 Each entry says what was found, and whether it was wrong or intentional. For the wrong ones
 it also says what fixes it.
+
+### 160.0.8195.81_p1948 (branch fixes up to 8195@{#1948}): a binary build input
+
+**Wrong:** #1945 replaced `extensions/browser/resources/default_100_percent/extension_action_plain_background.png`
+(a 19x19 asset instead of a copy of the 200% one), which the build packs into a resource pak.
+Gitiles' diff has no content for it, so `fetchdiff.sh` stopped; and `filter.py` would have
+dropped it as "binary (unused)" anyway, since its binary rule came before the build-input one
+and kept only `BINARY_KEEP`.
+- Fix: `fetchdiff.sh` replaces such a section with `git diff --binary` of that path (the
+  blobless fetch's promisor remote fetches the two blobs on demand); `filter.py` keeps binary
+  build inputs, as git binary patches, like `BINARY_KEEP`. Binary files that aren't build
+  inputs (test images and the like) are still dropped. A rename with binary changes still
+  stops the script.
 
 ### 159.0.8154.12_p749 (patch 159.0.8154.6 → .12): GN files of tests
 
