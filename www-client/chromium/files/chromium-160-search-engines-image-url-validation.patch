@@ -1,0 +1,218 @@
+Security fix for restricted crbug 568967353 "[search_engines] Validate
+image_url for Google search engines": a search engine classified as Google
+by its search URL could be paired with an arbitrary image_url (e.g. through
+Sync), so image search (the context menu's image search, Lens region search)
+and the omnibox's clipboard image suggestions sent image data to an untrusted
+host under Google branding. TemplateURL::IsTrustedGoogleEngine() now also
+requires a set image URL to resolve to Google or lens.google.com, requires
+HTTPS (or HTTP on localhost) instead of any cryptographic scheme, and trusts
+only the prepopulated Google outright instead of every prepopulated engine;
+the new TemplateURL::IsImageURLValid() gates image search on it for
+Google-classified engines, and ClipboardProvider re-checks it before building
+an image match.
+
+From main c96111be93f2f2a85ca358ed42f2e25b51520e3b (refs/heads/main@{#1774435}),
+merged to 161 as 1d8c8a5d68f8 (8219@{#617}); 160 has no merge of it (no M160
+CL as of 2026-12-21). Without its tests and its Android and iOS changes.
+Adapted to 160: in lens_region_search_helper.cc, 160's return statement still
+checks lens::features::kLensStandalone (context only). Drop this patch once
+160's branch has the fix.
+
+diff --git a/chrome/browser/lens/region_search/lens_region_search_helper.cc b/chrome/browser/lens/region_search/lens_region_search_helper.cc
+index eafcabd..7fbae46d 100644
+--- a/chrome/browser/lens/region_search/lens_region_search_helper.cc
++++ b/chrome/browser/lens/region_search/lens_region_search_helper.cc
+@@ -55,8 +55,7 @@
+ 
+   const TemplateURL* provider = service->GetDefaultSearchProvider();
+   const bool provider_supports_image_search =
+-      provider && !provider->image_url().empty() &&
+-      provider->image_url_ref().IsValid(service->search_terms_data());
++      provider && provider->IsImageURLValid(service->search_terms_data());
+   return base::FeatureList::IsEnabled(lens::features::kLensStandalone) &&
+          provider_supports_image_search &&
+          !url.SchemeIs(content::kChromeUIScheme) &&
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index 2676ac6..c414f44e 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -1726,8 +1726,7 @@
+     return nullptr;
+   }
+ 
+-  if (provider->image_url().empty() ||
+-      !provider->image_url_ref().IsValid(service->search_terms_data())) {
++  if (!provider->IsImageURLValid(service->search_terms_data())) {
+     return nullptr;
+   }
+ 
+diff --git a/components/omnibox/browser/clipboard_provider.cc b/components/omnibox/browser/clipboard_provider.cc
+index 6b57108..cf94127 100644
+--- a/components/omnibox/browser/clipboard_provider.cc
++++ b/components/omnibox/browser/clipboard_provider.cc
+@@ -34,6 +34,7 @@
+ #include "components/omnibox/browser/verbatim_match.h"
+ #include "components/omnibox/common/omnibox_features.h"
+ #include "components/open_from_clipboard/clipboard_recent_content.h"
++#include "components/search_engines/template_url.h"
+ #include "components/search_engines/template_url_service.h"
+ #include "components/strings/grit/components_strings.h"
+ #include "components/url_formatter/url_formatter.h"
+@@ -244,8 +245,8 @@
+   TemplateURLService* url_service = client_->GetTemplateURLService();
+   const TemplateURL* default_url = url_service->GetDefaultSearchProvider();
+ 
+-  return default_url && !default_url->image_url().empty() &&
+-         default_url->image_url_ref().IsValid(url_service->search_terms_data());
++  return default_url &&
++         default_url->IsImageURLValid(url_service->search_terms_data());
+ }
+ 
+ void ClipboardProvider::CheckClipboardContent(const AutocompleteInput& input) {
+@@ -441,9 +442,13 @@
+ void ClipboardProvider::ConstructImageMatchCallback(
+     ClipboardImageMatchCallback callback,
+     scoped_refptr<base::RefCountedMemory> image_bytes) {
++  if (!TemplateURLSupportsImageSearch()) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++
+   TemplateURLService* url_service = client_->GetTemplateURLService();
+   const TemplateURL* default_url = url_service->GetDefaultSearchProvider();
+-  DCHECK(default_url);
+ 
+   AutocompleteMatch match = NewBlankImageMatch();
+ 
+diff --git a/components/search_engines/template_url.cc b/components/search_engines/template_url.cc
+index c2543bb..f0ca6b6 100644
+--- a/components/search_engines/template_url.cc
++++ b/components/search_engines/template_url.cc
+@@ -331,9 +331,37 @@
+   return truncated;
+ }
+ 
+-bool IsCryptographicOrLocalhost(const GURL& url) {
++bool IsHttpsOrLocalhost(const GURL& url) {
+   return url.is_valid() &&
+-         (url.SchemeIsCryptographic() || net::IsLocalhost(url));
++         (url.SchemeIs(url::kHttpsScheme) ||
++          (url.SchemeIs(url::kHttpScheme) && net::IsLocalhost(url)));
++}
++
++GURL GenerateImageURL(const TemplateURL& template_url,
++                      const SearchTermsData& search_terms_data) {
++  if (!template_url.image_url_ref().IsValid(search_terms_data)) {
++    return GURL();
++  }
++  // Populate non-empty placeholders so an attacker cannot hide a host-prefix
++  // placeholder (e.g. `{google:imageURL}https://lens.google.com/upload`).
++  TemplateURLRef::SearchTermsArgs args(u"placeholder");
++  args.image_url = GURL("https://placeholder.invalid/?");
++  args.image_thumbnail_content = "x";
++  args.image_original_size = gfx::Size(1, 1);
++  args.processed_image_dimensions = "1,1";
++  return GURL(template_url.image_url_ref().ReplaceSearchTerms(
++      args, search_terms_data, nullptr));
++}
++
++bool IsTrustedGoogleEndpoint(const GURL& url) {
++  return IsHttpsOrLocalhost(url) &&
++         search_engine_utils::GetEngineType(url) == SEARCH_ENGINE_GOOGLE;
++}
++
++bool IsTrustedGoogleImageEndpoint(const GURL& url) {
++  return IsHttpsOrLocalhost(url) &&
++         (search_engine_utils::GetEngineType(url) == SEARCH_ENGINE_GOOGLE ||
++          url.GetHost() == "lens.google.com");
+ }
+ 
+ // Computes the result for TemplateURL::IsTrustedGoogleEngine().
+@@ -343,26 +371,29 @@
+     return false;
+   }
+ 
+-  // Prepopulated engines are built into Chromium and cannot be hijacked or
+-  // spoofed by OpenSearch auto-discovery.
+-  if (template_url.prepopulate_id() != 0) {
++  // Prepopulated Google is built into Chromium and cannot be hijacked or
++  // spoofed by OpenSearch auto-discovery or Sync.
++  if (template_url.prepopulate_id() == TemplateURLPrepopulateData::google.id) {
+     return true;
+   }
+ 
+-  if (!IsCryptographicOrLocalhost(
+-          template_url.GenerateSearchURL(search_terms_data))) {
++  if (!IsHttpsOrLocalhost(template_url.GenerateSearchURL(search_terms_data))) {
+     return false;
+   }
+ 
+-  if (template_url.suggestions_url().empty()) {
+-    return true;
++  if (!template_url.suggestions_url().empty() &&
++      !IsTrustedGoogleEndpoint(
++          template_url.GenerateSuggestionURL(search_terms_data))) {
++    return false;
+   }
+ 
+-  const GURL suggest_url =
+-      template_url.GenerateSuggestionURL(search_terms_data);
+-  return IsCryptographicOrLocalhost(suggest_url) &&
+-         search_engine_utils::GetEngineType(suggest_url) ==
+-             SEARCH_ENGINE_GOOGLE;
++  if (!template_url.image_url().empty() &&
++      !IsTrustedGoogleImageEndpoint(
++          GenerateImageURL(template_url, search_terms_data))) {
++    return false;
++  }
++
++  return true;
+ }
+ 
+ std::string GetBuiltinImageResourceIdForBaseId(
+@@ -2264,6 +2295,16 @@
+   return *is_trusted_google_engine_;
+ }
+ 
++bool TemplateURL::IsImageURLValid(
++    const SearchTermsData& search_terms_data) const {
++  if (image_url().empty() || !image_url_ref().IsValid(search_terms_data)) {
++    return false;
++  }
++
++  return GetEngineType(search_terms_data) != SEARCH_ENGINE_GOOGLE ||
++         IsTrustedGoogleEngine(search_terms_data);
++}
++
+ BuiltinEngineType TemplateURL::GetBuiltinEngineType() const {
+   if (data().prepopulate_id != 0) {
+     return KEYWORD_MODE_PREPOPULATED_ENGINE;
+diff --git a/components/search_engines/template_url.h b/components/search_engines/template_url.h
+index 4db05b9..e02d323 100644
+--- a/components/search_engines/template_url.h
++++ b/components/search_engines/template_url.h
+@@ -986,14 +986,18 @@
+       const SearchTermsData& search_terms_data) const;
+ 
+   // Returns true if this engine can be trusted to be Google, i.e. its search
+-  // URL resolves to Google and, if set, its suggestions URL does too. Both URLs
+-  // must use a cryptographic scheme (or point to localhost, for tests). This
+-  // prevents engines that pair a Google search URL with a third-party
+-  // suggestions URL (e.g. registered via OpenSearch) from being trusted with
+-  // Google-only suggest features. The result is cached until
+-  // InvalidateCachedValues() is called.
++  // URL resolves to Google and, if set, its suggestions URL resolves to Google
++  // and its image URL resolves to Google or `lens.google.com`. All configured
++  // URLs must use HTTPS (or HTTP on localhost, for tests). This prevents
++  // engines that pair a Google search URL with a third-party endpoint (e.g. via
++  // OpenSearch or Sync) from being trusted with Google-only features or image
++  // uploads. The result is cached until InvalidateCachedValues() is called.
+   bool IsTrustedGoogleEngine(const SearchTermsData& search_terms_data) const;
+ 
++  // Returns true if `image_url()` is non-empty, valid, and trusted for image
++  // search. Google-classified engines must pass IsTrustedGoogleEngine().
++  bool IsImageURLValid(const SearchTermsData& search_terms_data) const;
++
+   // Returns the type of this search engine, i.e. whether the engine is a
+   // prepopulated engine, starter pack engine, or not built-in.
+   BuiltinEngineType GetBuiltinEngineType() const;

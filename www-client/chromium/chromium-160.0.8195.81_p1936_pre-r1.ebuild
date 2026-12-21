@@ -210,8 +210,9 @@ KEYWORDS="~amd64 ~arm64"
 # memory (crbug 593738673; on 161's V8), Blink wrapper creation running JavaScript (crbugs
 # 594274469/594074947; on 161), Dawn's guards against PowerVR's Vulkan shader compiler (crbugs
 # 594316115/520781435; on 161's Dawn), response body state changes in a frozen context (crbug
-# 595881170; on 161) and the PDF plugin's messages to the page deferred and serialized without
-# JavaScript (crbug 595452690; on 161).
+# 595881170; on 161), the PDF plugin's messages to the page deferred and serialized without
+# JavaScript (crbug 595452690; on 161) and image search only with a Google engine's trusted image
+# URL (crbug 568967353; on 161).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.81-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -224,6 +225,7 @@ CHROMIUM_FIXES=(
 	chromium-160-dawn-powervr-guard-control-flow.patch
 	chromium-160-body-stream-buffer-frozen-context.patch
 	chromium-160-pdf-post-message-deferred.patch
+	chromium-160-search-engines-image-url-validation.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
