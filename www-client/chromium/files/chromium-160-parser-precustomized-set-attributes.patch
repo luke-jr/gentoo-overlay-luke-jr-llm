@@ -1,0 +1,69 @@
+Security fix for restricted crbugs 591960023 and 598437781 "Avoid
+ParserSetAttributes on kPreCustomized elements": when the constructor of a
+customized built-in <html is> or <script is> element throws or returns a
+different object, the element stays in kPreCustomized, and
+HTMLConstructionSite::SetAttributes(), which only checked for kCustom and
+kFailed, still called ParserSetAttributes(): it silently dropped the
+attributes the constructor had set and left derived state such as slot
+assignment stale. Now only elements still in kUncustomized or kUndefined use
+ParserSetAttributes(), and all others get setAttribute(). Also,
+InsertHTMLHtmlStartTagBeforeHTML() returns early if setAttribute() ran script
+(a blur handler, for example) that detached the parser.
+
+From main a373a84484d6a8f2690b596f844a67c2cc7c48da (refs/heads/main@{#1776131}),
+merged to 161 as 56f7f2ccd180 (8219@{#590}); 160's merge (CL 9019548,
+identical) is not merged yet. Without its tests. Applies to 160 with a line
+offset (made again against 160's file). Drop this patch once 160's branch has
+the fix.
+
+diff --git a/third_party/blink/renderer/core/html/parser/html_construction_site.cc b/third_party/blink/renderer/core/html/parser/html_construction_site.cc
+index d7c26c0..afbfd8e 100644
+--- a/third_party/blink/renderer/core/html/parser/html_construction_site.cc
++++ b/third_party/blink/renderer/core/html/parser/html_construction_site.cc
+@@ -102,17 +102,23 @@ void HTMLConstructionSite::SetAttributes(Element* element,
+   }
+   // If a synchronous custom element constructor already ran on `element`, it
+   // may have manipulated attributes, children, or tree connectivity, so
+-  // ParserSetAttributes() is no longer safe. This only happens for customized
+-  // built-in elements (is="...") in InsertHTMLHtmlStartTagBeforeHTML and
+-  // InsertScriptElement, and can be removed if customized built-in elements are
+-  // removed.
+-  if (element->GetCustomElementState() == CustomElementState::kCustom ||
+-      element->GetCustomElementState() == CustomElementState::kFailed) {
+-    for (const auto& attribute : token->Attributes()) {
+-      element->setAttribute(attribute.GetName(), attribute.Value());
+-    }
+-  } else {
+-    element->ParserSetAttributes(token->Attributes());
++  // ParserSetAttributes() is no longer safe. Only elements still in a
++  // pre-construction state (`kUncustomized` or `kUndefined`) can use
++  // ParserSetAttributes(). This only happens for customized built-in elements
++  // (is="...") in InsertHTMLHtmlStartTagBeforeHTML and InsertScriptElement,
++  // and can be removed if customized built-in elements are removed.
++  switch (element->GetCustomElementState()) {
++    case CustomElementState::kUncustomized:
++    case CustomElementState::kUndefined:
++      element->ParserSetAttributes(token->Attributes());
++      break;
++    case CustomElementState::kPreCustomized:
++    case CustomElementState::kCustom:
++    case CustomElementState::kFailed:
++      for (const auto& attribute : token->Attributes()) {
++        element->setAttribute(attribute.GetName(), attribute.Value());
++      }
++      break;
+   }
+   if (token->HasDuplicateAttribute()) {
+     // UseCounter is not free, and only the first call matters. Only call to it
+@@ -527,6 +533,11 @@ void HTMLConstructionSite::InsertHTMLHtmlStartTagBeforeHTML(
+     element = MakeGarbageCollected<HTMLHtmlElement>(*document_);
+   }
+   SetAttributes(element, token);
++  // SetAttributes() may call setAttribute() on a connected element, which can
++  // synchronously run script (e.g., via blur events) and detach the parser.
++  if (!attachment_root_) {
++    return;
++  }
+   Attach(attachment_root_, element);
+   open_elements_.PushHTMLHtmlElement(HTMLStackItem::Create(element, token));
+   element->InsertedByParser();
