@@ -1,10 +1,10 @@
 Chromium 160.0.8195.81 + the later changes of its release branch, up to
-e3cfec907a90b91671ad255fcf34326eb24f6f22 (refs/branch-heads/8195@{#1934}), for the
+d9314ff1d35c565800d1f351409c75f42787e2be (refs/branch-heads/8195@{#1935}), for the
 160.0.8195.81 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.81.patch). The newest change it carries is
-8195@{#1934}.
+8195@{#1935}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.81..e3cfec907a90 (no
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.81..d9314ff1d35c (no
 dependency's DEPS revision changes with kept files), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.81
 tree's files): left out are files not in the release tarball,
@@ -15,12 +15,41 @@ the DEPS files and the stamp files stay at 160.0.8195.81.
 
 Commits contributing to it (oldest first):
   e3cfec907a90 [M160] [Blink] Avoid ParserSetAttributes on kPreCustomized elements (8195@{#1934})
+  d9314ff1d35c [M160] Snapshot ColumnPseudoElementsVector before re-entrant iteration (8195@{#1935})
 
 Checked: applies to the 160.0.8195.81 tree; every patched file is byte-identical to its
-version at e3cfec907a90.
+version at d9314ff1d35c.
 
 Apply with git apply.
 
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index db9119c1..06ebbb6c 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -11441,15 +11441,19 @@
+     return;
+   }
+   const ColumnPseudoElementsVector* columns = data->GetColumnPseudoElements();
+-  if (!columns) {
++  if (!columns || columns->empty()) {
+     return;
+   }
+   if (!CanGeneratePseudoElement(kPseudoIdColumn)) {
+     return ClearColumnPseudoElements();
+   }
+-  HeapVector<Member<ColumnPseudoElement>> columns_copy(*columns);
+-  for (ColumnPseudoElement* column : columns_copy) {
+-    if (change.ShouldUpdatePseudoElement(*column)) {
++  // Iterate over a snapshot as defense-in-depth in case unexpected DOM
++  // modifications or DetachLayoutTree() calls happen during iteration (which
++  // are not supposed to happen) and clear column_pseudo_elements_.
++  HeapVector<Member<ColumnPseudoElement>> columns_snapshot(*columns);
++  for (ColumnPseudoElement* column : columns_snapshot) {
++    if (column->parentNode() == this &&
++        change.ShouldUpdatePseudoElement(*column)) {
+       column->RecalcStyle(change, context);
+     }
+   }
 diff --git a/third_party/blink/renderer/core/html/parser/html_construction_site.cc b/third_party/blink/renderer/core/html/parser/html_construction_site.cc
 index d7c26c0f..afbfd8e0 100644
 --- a/third_party/blink/renderer/core/html/parser/html_construction_site.cc
@@ -72,3 +101,54 @@ index d7c26c0f..afbfd8e0 100644
    Attach(attachment_root_, element);
    open_elements_.PushHTMLHtmlElement(HTMLStackItem::Create(element, token));
    element->InsertedByParser();
+diff --git a/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc b/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc
+index c2463f2..c3d13da3 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_dom_agent.cc
+@@ -150,9 +150,15 @@
+   ViewTransitionUtils::ForEachTransitionPseudo(
+       *element, func, ViewTransitionUtils::Filter::kDirectChildren);
+   if (const ColumnPseudoElementsVector* column_pseudo_elements =
+-      element->GetColumnPseudoElements()) {
+-    for (const auto& column_pseudo_element : *column_pseudo_elements) {
+-      func(column_pseudo_element.Get());
++          element->GetColumnPseudoElements();
++      column_pseudo_elements && !column_pseudo_elements->empty()) {
++    // Snapshot the vector before iterating in case `func` (e.g., Unbind with a
++    // DOM breakpoint) mutates the DOM and clears or modifies the column
++    // pseudo-elements vector.
++    HeapVector<Member<ColumnPseudoElement>> columns_snapshot(
++        *column_pseudo_elements);
++    for (ColumnPseudoElement* column_pseudo_element : columns_snapshot) {
++      func(column_pseudo_element);
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/core/view_transition/view_transition_utils.cc b/third_party/blink/renderer/core/view_transition/view_transition_utils.cc
+index c44599a..3dc6d71 100644
+--- a/third_party/blink/renderer/core/view_transition/view_transition_utils.cc
++++ b/third_party/blink/renderer/core/view_transition/view_transition_utils.cc
+@@ -44,9 +44,12 @@
+ 
+   switch (transition_pseudo.GetPseudoId()) {
+     case kPseudoIdViewTransition:
+-    case kPseudoIdViewTransitionGroupChildren:
+-      for (const AtomicString& name :
+-           transition_pseudo.GetViewTransitionNames()) {
++    case kPseudoIdViewTransitionGroupChildren: {
++      // Snapshot the names before iterating, in case `func` (e.g.,
++      // InspectorDOMAgent::Unbind with a DOM breakpoint) triggers a re-entrant
++      // mutation such as skipTransition() that clears `view_transition_names_`.
++      Vector<AtomicString> names(transition_pseudo.GetViewTransitionNames());
++      for (const AtomicString& name : names) {
+         if (PseudoElement* group = transition_pseudo.GetPseudoElement(
+                 kPseudoIdViewTransitionGroup, name)) {
+           func(group);
+@@ -56,6 +59,7 @@
+         }
+       }
+       break;
++    }
+ 
+     case kPseudoIdViewTransitionGroup:
+       if (PseudoElement* image_pair = transition_pseudo.GetPseudoElement(
