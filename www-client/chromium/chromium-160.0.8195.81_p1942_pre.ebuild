@@ -201,7 +201,7 @@ BDEPEND+=" >=dev-util/chromium-node-modules-160.1-r1:160"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.81 tag, up to #1936 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.81 tag, up to #1942 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), V8's wasm try_table catch depth validation (crbug 595674994; on 161's V8), the context
 # menu's initiator origin from PDF processes (crbug 596489066; on 161), Skia's Fontations sbix
@@ -209,10 +209,9 @@ KEYWORDS="~amd64 ~arm64"
 # behind a feature flag (crbug 597903311; on 161), V8's bounds checks when growing a WebAssembly
 # memory (crbug 593738673; on 161's V8), Blink wrapper creation running JavaScript (crbugs
 # 594274469/594074947; on 161), Dawn's guards against PowerVR's Vulkan shader compiler (crbugs
-# 594316115/520781435; on 161's Dawn), response body state changes in a frozen context (crbug
-# 595881170; on 161), the PDF plugin's messages to the page deferred and serialized without
-# JavaScript (crbug 595452690; on 161) and image search only with a Google engine's trusted image
-# URL (crbug 568967353; on 161).
+# 594316115/520781435; on 161's Dawn), the PDF plugin's messages to the page deferred and
+# serialized without JavaScript (crbug 595452690; on 161) and image search only with a Google
+# engine's trusted image URL (crbug 568967353; on 161).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.81-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -223,7 +222,6 @@ CHROMIUM_FIXES=(
 	chromium-160-v8-wasm-memory-grow-underflow.patch
 	chromium-160-blink-wrapper-creation-disallow-js.patch
 	chromium-160-dawn-powervr-guard-control-flow.patch
-	chromium-160-body-stream-buffer-frozen-context.patch
 	chromium-160-pdf-post-message-deferred.patch
 	chromium-160-search-engines-image-url-validation.patch
 )
