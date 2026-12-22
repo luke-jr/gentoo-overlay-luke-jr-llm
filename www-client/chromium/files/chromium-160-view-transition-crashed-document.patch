@@ -1,0 +1,59 @@
+Security fix for restricted crbug 598307018 "Don't dispatch pageswap to a crashed document":
+ViewTransitionCommitDeferringCondition CHECKed that the old document's renderer was still live
+when the deferred navigation went on to commit, so a renderer that went away after the
+condition was created crashed the browser process. It now skips the snapshot and proceeds,
+and NavigationRequest::ShouldDispatchPageSwapEvent() returns false when the current
+RenderFrameHost isn't live (no old document to dispatch pageswap to; with M161's
+kSkipEarlyCommitPendingForCrashedFrame, which 160 has but leaves disabled, a crashed frame
+stays current until the navigation commits).
+
+From main 7b9c23287046811ecddcdf14eb6f39269248e507 (refs/heads/main@{#1779129}), merged to
+161 as 767e4a1cb36279866ae474c5204d0ac240a5a1e6 (8219@{#799}) but not to 160, without its
+browser test. Applies to 160 as is (offsets only). Drop this patch once 160's branch has the
+fix.
+
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index 2280e48..9b6e51d 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -7534,6 +7534,14 @@ bool NavigationRequest::ShouldDispatchPageSwapEvent() const {
+     return false;
+   }
+ 
++  // There's no old document to dispatch pageswap to if the current
++  // RenderFrameHost isn't live, e.g., when navigating away from a crashed
++  // frame, which stays current until the navigation commits (see
++  // features::kSkipEarlyCommitPendingForCrashedFrame).
++  if (!frame_tree_node_->current_frame_host()->IsRenderFrameLive()) {
++    return false;
++  }
++
+   if (IsSameDocument()) {
+     return false;
+   }
+diff --git a/content/browser/renderer_host/view_transition_commit_deferring_condition.cc b/content/browser/renderer_host/view_transition_commit_deferring_condition.cc
+index c4ab3eb..5805b4e 100644
+--- a/content/browser/renderer_host/view_transition_commit_deferring_condition.cc
++++ b/content/browser/renderer_host/view_transition_commit_deferring_condition.cc
+@@ -142,6 +142,12 @@ ViewTransitionCommitDeferringCondition::WillCommitNavigation(
+   auto* render_frame_host =
+       navigation_request->frame_tree_node()->current_frame_host();
+ 
++  // The old document's renderer may have gone away since this condition was
++  // created, in which case there's nothing to snapshot.
++  if (!render_frame_host->IsRenderFrameLive()) {
++    return Result::kProceed;
++  }
++
+   blink::mojom::PageSwapEventParamsPtr page_swap_event_params =
+       navigation_request->WillDispatchPageSwap();
+   CHECK(page_swap_event_params);
+@@ -157,8 +163,6 @@ ViewTransitionCommitDeferringCondition::WillCommitNavigation(
+   resume_navigation_ = std::move(resume);
+   old_rfh_ = render_frame_host->GetWeakPtr();
+ 
+-  CHECK(render_frame_host->IsRenderFrameLive());
+-
+   // Request a snapshot. This includes running any associaged script in the
+   // renderer process.
+   render_frame_host->GetAssociatedLocalFrame()
