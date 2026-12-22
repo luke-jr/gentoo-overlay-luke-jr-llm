@@ -1,10 +1,10 @@
 Chromium 160.0.8195.82 + the later changes of its release branch, up to
-51496ab5d30900d0b82f6a145a78259f03fff42b (refs/branch-heads/8195@{#1973}), for the
+185f78cc081391cc2092cf00fb73ca4564c7a443 (refs/branch-heads/8195@{#1983}), for the
 160.0.8195.82 tree (the chromium-160.0.8195.81-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.81-to-160.0.8195.82.patch). The newest change it carries is
-8195@{#1973}.
+8195@{#1983}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.82..51496ab5d309 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.82..185f78cc0813 and the
 dependencies whose DEPS revision changed: ANGLE f427441bf911..afee95e89839 (under
 third_party/angle/), Skia 55ad93ee3cf7..07a766fdd3cc (under third_party/skia/), as served by
 Gitiles, with scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the
@@ -29,6 +29,14 @@ Commits contributing to it (oldest first):
   635a74436d0b [M160] [context-input] Render ntp tool chip inline with "+" button (8195@{#1970})
   03800853ddb2 Roll commits from side projects in M160 (Skia 9c501095496d..07a766fdd3cc, 8195@{#1972})
   51496ab5d309 [M160] [ozone/wayland] Prefer the exact UTF-8 text MIME type on paste (8195@{#1973})
+  fa62ee2e8c1b [M160] [GlowUp] Fix dark mode bookmark selection contrast (8195@{#1974})
+  72ca44e61e62 [M160] [blink] Support Trusted Types in isolated world CSPs (8195@{#1975})
+  a4a2591214aa [M160] [ChromeDriver] Allow page shadow root polyfills in the reachability walk (8195@{#1976})
+  8988a269a5a4 [M160] [ChroMenu Glowup] Move Favicon load to bookmark menu open (8195@{#1977})
+  e5b980072439 [M160] [History] Do not short-circuit non-addable URLs in favicon reads (8195@{#1978})
+  b793d8993145 [M160] [WebAudio] Drain OfflineAudioContext resolvers before settling (8195@{#1981})
+  567db7413edd [M160] [MessageCenter] Snapshot notification IDs across callbacks (8195@{#1982})
+  185f78cc0813 [M160] Guard TabLifecycleUnit lifetime across synchronous discard callbacks (8195@{#1983})
 Dependency commits of those rolls that touch kept files:
   d139d997ddba [M160] GL: Flush before reallocating FBO attachments (ANGLE: include/platform/autogen/FeaturesGL_autogen.h, include/platform/gl_features.json, src/libANGLE/renderer/gl/BlitGL.cpp, src/libANGLE/renderer/gl/ContextGL.cpp, src/libANGLE/renderer/gl/RenderbufferGL.cpp, src/libANGLE/renderer/gl/RendererGL.cpp, src/libANGLE/renderer/gl/RendererGL.h, src/libANGLE/renderer/gl/StateManagerGL.cpp, src/libANGLE/renderer/gl/StateManagerGL.h, src/libANGLE/renderer/gl/StateManagerGL_unittest.cpp, src/libANGLE/renderer/gl/TextureGL.cpp, src/libANGLE/renderer/gl/egl/SurfaceEGL.cpp, src/libANGLE/renderer/gl/renderergl_utils.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   d605df4d2681 [M160] End active transform feedback on object destruction (ANGLE: src/libANGLE/TransformFeedback.cpp, src/libANGLE/renderer/gl/TransformFeedbackGL.cpp, src/libANGLE/renderer/vulkan/ContextVk.cpp, src/libANGLE/renderer/vulkan/ContextVk.h, src/libANGLE/renderer/vulkan/TransformFeedbackVk.cpp, src/libANGLE/renderer/vulkan/vk_helpers.h)
@@ -37,7 +45,7 @@ Dependency commits of those rolls that touch kept files:
   07a766fdd3cc [M160] [skif] Check domain drift and coerce nearly-integer translations (Skia: src/core/SkImageFilterTypes.cpp)
 
 Checked: applies to the 160.0.8195.82 tree; every patched file is byte-identical to its
-version at 51496ab5d309 (or ANGLE's afee95e89839) (or Skia's 07a766fdd3cc).
+version at 185f78cc0813 (or ANGLE's afee95e89839) (or Skia's 07a766fdd3cc).
 
 Apply with git apply.
 
@@ -332,6 +340,388 @@ index a2b8508b..3cd761bd 100644
  
    if (requesting_origin != embedding_origin && setting == CONTENT_SETTING_ASK)
      return CONTENT_SETTING_BLOCK;
+diff --git a/chrome/browser/resource_coordinator/lifecycle_unit.h b/chrome/browser/resource_coordinator/lifecycle_unit.h
+index 50fbd15..1a813841d 100644
+--- a/chrome/browser/resource_coordinator/lifecycle_unit.h
++++ b/chrome/browser/resource_coordinator/lifecycle_unit.h
+@@ -88,7 +88,11 @@
+   // successful.
+   virtual bool Load() = 0;
+ 
+-  // Discards this LifecycleUnit.
++  // Discards this LifecycleUnit. Returns true if the unit was successfully
++  // discarded and remains alive, or false if the discard could not complete
++  // (including if the unit was detached before the discard committed, or
++  // destroyed or replaced during the operation, in which case `this` may no
++  // longer be valid).
+   //
+   // TODO(fdoray): Consider handling urgent discard with groups of
+   // LifecycleUnits. On urgent discard, we want to minimize memory accesses. It
+diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+index c0f5f4c5..133e8caa 100644
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+@@ -13,6 +13,7 @@
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
+ #include "base/process/process_metrics.h"
+@@ -127,6 +128,7 @@
+ }
+ 
+ TabLifecycleUnitSource::TabLifecycleUnit::~TabLifecycleUnit() {
++  weak_ptr_factory_.InvalidateWeakPtrs();
+   OnLifecycleUnitDestroyed();
+ }
+ 
+@@ -267,10 +269,35 @@
+       web_contents(), auto_discardable_);
+ }
+ 
+-void TabLifecycleUnitSource::TabLifecycleUnit::FinishDiscard(
++bool TabLifecycleUnitSource::TabLifecycleUnit::FinishDiscard(
+     LifecycleUnitDiscardReason discard_reason,
+-    uint64_t tab_memory_footprint_estimate) {
+-  content::WebContents* const old_contents = web_contents();
++    uint64_t tab_memory_footprint_estimate,
++    const base::TimeTicks discard_start_time) {
++  CHECK(web_contents());
++  TabStripModel* const initial_tab_strip_model = tab_strip_model_;
++  CHECK(initial_tab_strip_model);
++  base::WeakPtr<TabLifecycleUnit> weak_this = weak_ptr_factory_.GetWeakPtr();
++  base::WeakPtr<content::WebContents> old_contents =
++      web_contents()->GetWeakPtr();
++  // Returns false once this tab was closed, detached from its tab strip (even
++  // if re-attached to another tab strip), or had its WebContents replaced, in
++  // which case the discard must be abandoned.
++  auto is_discard_target_valid = [&]() {
++    return weak_this && tab_strip_model_ == initial_tab_strip_model &&
++           old_contents && web_contents() == old_contents.get();
++  };
++
++  // Attempt fast-kill before creating `null_contents` or notifying
++  // `AboutToBeDiscarded()`. Fast-killing synchronously notifies process-exit
++  // observers, which may close, detach, or replace this tab; running it first
++  // avoids leaving `TabPageDecorator` or tab-helper state partially transferred
++  // if the discard aborts.
++  AttemptFastKillForDiscard(old_contents.get(), discard_reason,
++                            is_discard_target_valid);
++  if (!is_discard_target_valid()) {
++    return false;
++  }
++
+   content::WebContents::CreateParams create_params(tab_strip_model_->profile());
+   // TODO(fdoray): Consider setting |initially_hidden| to true when the tab is
+   // OCCLUDED. Will require checking that the tab reload correctly when it
+@@ -284,6 +311,8 @@
+   std::unique_ptr<content::WebContents> null_contents =
+       content::WebContents::Create(create_params);
+   content::WebContents* raw_null_contents = null_contents.get();
++  base::WeakPtr<content::WebContents> weak_null_contents =
++      raw_null_contents->GetWeakPtr();
+ 
+   UpdatePreDiscardResourceUsage(raw_null_contents, discard_reason,
+                                 tab_memory_footprint_estimate);
+@@ -296,7 +325,19 @@
+ 
+   // Send the notification to WebContentsObservers that the old content is about
+   // to be discarded and replaced with `null_contents`.
+-  old_contents->AboutToBeDiscarded(null_contents.get());
++  old_contents->AboutToBeDiscarded(raw_null_contents);
++  // No `AboutToBeDiscarded()` observer is expected to close, detach, or replace
++  // this tab. This check only avoids dereferencing a null `tab_strip_model_`
++  // below; it does not undo what observers already did for the notification
++  // above (e.g. `TabPageDecorator` has moved the tab handle to
++  // `null_contents`, which is destroyed on return).
++  if (!is_discard_target_valid() || !weak_null_contents) {
++    return false;
++  }
++
++  last_discard_time_ = discard_start_time;
++  last_discard_memory_estimate_ = base::KiB(tab_memory_footprint_estimate);
++  discard_reason_ = discard_reason;
+ 
+   // Copy over the state from the navigation controller to preserve the
+   // back/forward history and to continue to display the correct title/favicon.
+@@ -308,53 +349,115 @@
+   null_contents->GetController().CopyStateFrom(&old_contents->GetController(),
+                                                /* needs_reload */ false);
+ 
+-  AttemptFastKillForDiscard(old_contents, discard_reason);
+-
+   // This ensures that on reload after discard, the document has
+   // "WasDiscarded" set to true.
+   // The "WasDiscarded" state is also sent to tab_strip_model.
+   null_contents->SetWasDiscarded(true);
+ 
+   std::unique_ptr<content::WebContents> old_contents_deleter =
+-      tab_strip_model_->DiscardWebContents(old_contents,
++      tab_strip_model_->DiscardWebContents(old_contents.get(),
+                                            std::move(null_contents));
+-  CHECK_EQ(web_contents(), raw_null_contents, base::NotFatalUntil::M163);
++  if (!weak_this || !weak_null_contents ||
++      web_contents() != weak_null_contents.get()) {
++    return false;
++  }
+ 
+   // Discard the old tab's renderer.
+   // TODO(jamescook): This breaks script connections with other tabs. Find a
+   // different approach that doesn't do that, perhaps based on
+   // RenderFrameProxyHosts.
+   old_contents_deleter.reset();
++  if (!weak_this || !weak_null_contents ||
++      web_contents() != weak_null_contents.get()) {
++    return false;
++  }
+ 
+   is_discarded_ = true;
+   RecomputeLifecycleUnitState();
++  if (!weak_this || !weak_null_contents ||
++      web_contents() != weak_null_contents.get()) {
++    return false;
++  }
+   CHECK_EQ(GetLoadingState(), LifecycleUnitLoadingState::UNLOADED,
+            base::NotFatalUntil::M163);
+ 
+   web_contents()->NotifyWasDiscarded();
+-  tab_strip_model_->UpdateWebContentsState(web_contents(), TabChangeType::kAll);
++  if (!weak_this || !weak_null_contents ||
++      web_contents() != weak_null_contents.get()) {
++    return false;
++  }
++  if (tab_strip_model_) {
++    tab_strip_model_->UpdateWebContentsState(web_contents(),
++                                             TabChangeType::kAll);
++  }
++  return weak_this && weak_null_contents &&
++         web_contents() == weak_null_contents.get();
+ }
+ 
+-void TabLifecycleUnitSource::TabLifecycleUnit::
++bool TabLifecycleUnitSource::TabLifecycleUnit::
+     FinishDiscardAndPreserveWebContents(
+         LifecycleUnitDiscardReason discard_reason,
+         uint64_t tab_memory_footprint_estimate,
+         const base::TimeTicks discard_start_time) {
+-  UpdatePreDiscardResourceUsage(web_contents(), discard_reason,
++  CHECK(web_contents());
++  TabStripModel* const initial_tab_strip_model = tab_strip_model_;
++  CHECK(initial_tab_strip_model);
++  base::WeakPtr<TabLifecycleUnit> weak_this = weak_ptr_factory_.GetWeakPtr();
++  base::WeakPtr<content::WebContents> target_contents =
++      web_contents()->GetWeakPtr();
++
++  // Returns false once this tab was closed, detached from its tab strip (even
++  // if re-attached to another tab strip), or had its WebContents replaced, in
++  // which case the discard must be abandoned.
++  auto is_discard_target_valid = [&]() {
++    return weak_this && tab_strip_model_ == initial_tab_strip_model &&
++           target_contents && web_contents() == target_contents.get();
++  };
++
++  // Fast-killing the renderer process synchronously notifies process-exit
++  // observers, which may close, detach, or replace this tab.
++  AttemptFastKillForDiscard(target_contents.get(), discard_reason,
++                            is_discard_target_valid);
++  if (!is_discard_target_valid()) {
++    return false;
++  }
++
++  last_discard_time_ = discard_start_time;
++  last_discard_memory_estimate_ = base::KiB(tab_memory_footprint_estimate);
++  discard_reason_ = discard_reason;
++
++  UpdatePreDiscardResourceUsage(target_contents.get(), discard_reason,
+                                 tab_memory_footprint_estimate);
+ 
+-  AttemptFastKillForDiscard(web_contents(), discard_reason);
++  // If a process-exit observer during fast-kill already discarded
++  // `target_contents` (e.g. DiscardPageWithCrashedSubframePolicy), skip calling
++  // Discard() again and finish syncing TabLifecycleUnit state below.
++  if (!target_contents->WasDiscarded()) {
++    web_contents()->Discard(base::BindOnce(
++        [](const base::TimeTicks start_time) {
++          base::UmaHistogramTimes("Discarding.TabLifecycleUnit.DiscardLatency",
++                                  NowTicks() - start_time);
++        },
++        discard_start_time));
++    if (!weak_this || !target_contents ||
++        web_contents() != target_contents.get()) {
++      return false;
++    }
++  }
+ 
+-  web_contents()->Discard(base::BindOnce(
+-      [](const base::TimeTicks start_time) {
+-        base::UmaHistogramTimes("Discarding.TabLifecycleUnit.DiscardLatency",
+-                                NowTicks() - start_time);
+-      },
+-      discard_start_time));
+-  tab_strip_model_->UpdateWebContentsState(web_contents(), TabChangeType::kAll);
++  if (tab_strip_model_) {
++    tab_strip_model_->UpdateWebContentsState(web_contents(),
++                                             TabChangeType::kAll);
++    if (!weak_this || !target_contents ||
++        web_contents() != target_contents.get()) {
++      return false;
++    }
++  }
+ 
+   is_discarded_ = true;
+   RecomputeLifecycleUnitState();
++  return weak_this && target_contents &&
++         web_contents() == target_contents.get();
+ }
+ 
+ bool TabLifecycleUnitSource::TabLifecycleUnit::Discard(
+@@ -364,11 +467,6 @@
+     return false;
+   }
+ 
+-  const base::TimeTicks discard_start_time = NowTicks();
+-
+-  last_discard_time_ = discard_start_time;
+-  last_discard_memory_estimate_ = base::KiB(tab_memory_footprint_estimate);
+-
+   // These values are persisted to logs. Entries should not be renumbered and
+   // numeric values should never be reused.
+   // LINT.IfChange(DiscardTabOutcome)
+@@ -376,7 +474,8 @@
+     kSuccess = 0,
+     kNotInTabStripModel = 1,
+     kAlreadyDiscarded = 2,
+-    kMaxValue = kAlreadyDiscarded
++    kDestroyedOrDetached = 3,
++    kMaxValue = kDestroyedOrDetached
+   };
+   // LINT.ThenChange(/tools/metrics/histograms/metadata/tab/enums.xml:DiscardTabOutcome)
+ 
+@@ -396,21 +495,39 @@
+     return false;
+   }
+ 
+-  if (is_discarded_) {
++  if (is_discarded_ || is_discard_in_progress_) {
+     // Logs are used to diagnose user feedback reports.
+     MEMORY_LOG(ERROR) << "Skipped discarding unit " << GetID()
+-                      << " because it's already discarded.";
++                      << " because it's already discarded or being discarded.";
+     outcome = DiscardTabOutcome::kAlreadyDiscarded;
+     return false;
+   }
+ 
+-  discard_reason_ = reason;
++  const base::TimeTicks discard_start_time = NowTicks();
+ 
++  base::WeakPtr<TabLifecycleUnit> weak_this = weak_ptr_factory_.GetWeakPtr();
++  is_discard_in_progress_ = true;
++  absl::Cleanup reset_in_progress = [&]() {
++    if (weak_this) {
++      is_discard_in_progress_ = false;
++    }
++  };
++
++  // Note: FinishDiscard*() also returns false (recording kDestroyedOrDetached)
++  // if an observer destroys or replaces the tab after the discard committed, so
++  // callers will not dereference a dead or replaced WebContents.
+   if (base::FeatureList::IsEnabled(features::kWebContentsDiscard)) {
+-    FinishDiscardAndPreserveWebContents(reason, tab_memory_footprint_estimate,
+-                                        discard_start_time);
++    if (!FinishDiscardAndPreserveWebContents(
++            reason, tab_memory_footprint_estimate, discard_start_time)) {
++      outcome = DiscardTabOutcome::kDestroyedOrDetached;
++      return false;
++    }
+   } else {
+-    FinishDiscard(reason, tab_memory_footprint_estimate);
++    if (!FinishDiscard(reason, tab_memory_footprint_estimate,
++                       discard_start_time)) {
++      outcome = DiscardTabOutcome::kDestroyedOrDetached;
++      return false;
++    }
+     base::UmaHistogramTimes("Discarding.TabLifecycleUnit.DiscardLatency",
+                             NowTicks() - discard_start_time);
+   }
+diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit.h b/chrome/browser/resource_coordinator/tab_lifecycle_unit.h
+index 7e1c12d..f3a06453 100644
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.h
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.h
+@@ -8,6 +8,7 @@
+ #include "base/byte_size.h"
+ #include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/resource_coordinator/lifecycle_unit_base.h"
+ #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+@@ -26,7 +27,7 @@
+ namespace resource_coordinator {
+ 
+ // Represents a tab.
+-class TabLifecycleUnitSource::TabLifecycleUnit
++class TabLifecycleUnitSource::TabLifecycleUnit final
+     : public LifecycleUnitBase,
+       public TabLifecycleUnitExternal,
+       public content::WebContentsObserver {
+@@ -124,15 +125,18 @@
+                                      LifecycleUnitDiscardReason discard_reason,
+                                      uint64_t tab_resident_set_size_estimate);
+ 
+-  // Finishes a tab discard, invoked by Discard().
+-  // `tab_resident_set_size_estimate` is in KiB.
+-  void FinishDiscard(LifecycleUnitDiscardReason discard_reason,
+-                     uint64_t tab_resident_set_size_estimate);
++  // Finishes a tab discard, invoked by `Discard()`. Returns false if the tab is
++  // detached before the discard commits, or destroyed or replaced during the
++  // discard. `tab_resident_set_size_estimate` is in KiB.
++  bool FinishDiscard(LifecycleUnitDiscardReason discard_reason,
++                     uint64_t tab_resident_set_size_estimate,
++                     base::TimeTicks discard_start_time);
+ 
+   // Finishes a tab discard and preserves the associated web contents. Used only
+-  // when kWebContentsDiscard is enabled. `tab_resident_set_size_estimate` is in
+-  // KiB.
+-  void FinishDiscardAndPreserveWebContents(
++  // when `kWebContentsDiscard` is enabled. Returns false if the tab is detached
++  // before the discard commits, or destroyed or replaced during the discard.
++  // `tab_resident_set_size_estimate` is in KiB.
++  bool FinishDiscardAndPreserveWebContents(
+       LifecycleUnitDiscardReason discard_reason,
+       uint64_t tab_resident_set_size_estimate,
+       base::TimeTicks discard_start_time);
+@@ -202,7 +206,12 @@
+   // This ensures we don't log metrics for normal navigations.
+   bool is_reloading_from_discard_ = false;
+ 
++  // Prevents re-entrant Discard() calls while a discard is already in progress.
++  bool is_discard_in_progress_ = false;
++
+   base::CallbackListSubscription recently_audible_subscription_;
++
++  base::WeakPtrFactory<TabLifecycleUnit> weak_ptr_factory_{this};
+ };
+ 
+ }  // namespace resource_coordinator
+diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h b/chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h
+index c818b8b08..b0af890 100644
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h
+@@ -37,7 +37,11 @@
+   // Allows/disallows this tab to be automatically discarded.
+   virtual void SetAutoDiscardable(bool auto_discardable) = 0;
+ 
+-  // Discards the tab.
++  // Discards the tab. Returns true if the tab was successfully discarded and
++  // this TabLifecycleUnitExternal remains alive, or false if the discard could
++  // not complete (including if the tab was detached before the discard
++  // committed, or destroyed or replaced during the operation, in which case
++  // `this` may no longer be valid).
+   virtual bool DiscardTab(mojom::LifecycleUnitDiscardReason reason,
+                           uint64_t memory_footprint_estimate = 0) = 0;
+ 
 diff --git a/chrome/browser/resource_coordinator/utils.cc b/chrome/browser/resource_coordinator/utils.cc
 index f29e194..114614ee 100644
 --- a/chrome/browser/resource_coordinator/utils.cc
@@ -748,6 +1138,65 @@ index caed870..fcb8ff8 100644
 +  ` : ''}
  </div>`;
  }
+diff --git a/chrome/browser/ui/color/material_chrome_color_mixer.cc b/chrome/browser/ui/color/material_chrome_color_mixer.cc
+index 3008891..bda1b03 100644
+--- a/chrome/browser/ui/color/material_chrome_color_mixer.cc
++++ b/chrome/browser/ui/color/material_chrome_color_mixer.cc
+@@ -91,7 +91,7 @@
+ 
+   // Bookmark Manager page colors.
+   mixer[kColorBookmarkManagerItemBackgroundSelected] = {
+-      ui::kColorSysBaseContainer};
++      ui::kColorSysStateHoverOnSubtle};
+   mixer[kColorBookmarkManagerItemOutline] = {ui::kColorSysPrimary};
+   mixer[kColorBookmarkManagerItemText] = {ui::kColorSysOnSurfaceSubtle};
+   mixer[kColorBookmarkManagerItemTitle] = {ui::kColorSysOnSurface};
+diff --git a/chrome/browser/ui/sad_tab_helper.cc b/chrome/browser/ui/sad_tab_helper.cc
+index c0157e89..bb8d98d 100644
+--- a/chrome/browser/ui/sad_tab_helper.cc
++++ b/chrome/browser/ui/sad_tab_helper.cc
+@@ -113,8 +113,10 @@
+         return;
+       }
+       CHECK(tab_lifecycle_unit_external);
++      base::WeakPtr<SadTabHelper> weak_this = weak_ptr_factory_.GetWeakPtr();
+       if (tab_lifecycle_unit_external->DiscardTab(
+-              ::mojom::LifecycleUnitDiscardReason::URGENT)) {
++              ::mojom::LifecycleUnitDiscardReason::URGENT) ||
++          !weak_this || !web_contents()) {
+         return;
+       }
+     }
+diff --git a/chrome/browser/ui/sad_tab_helper.h b/chrome/browser/ui/sad_tab_helper.h
+index f936d3d8..511d2bc 100644
+--- a/chrome/browser/ui/sad_tab_helper.h
++++ b/chrome/browser/ui/sad_tab_helper.h
+@@ -7,6 +7,7 @@
+ 
+ #include <memory>
+ 
++#include "base/memory/weak_ptr.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ 
+@@ -32,7 +33,7 @@
+ // WebContents displaying. If the new frame commits, it becomes visible. If the
+ // commit is aborted, we reinstate the sad tab.
+ //
+-class SadTabHelper : public content::WebContentsObserver {
++class SadTabHelper final : public content::WebContentsObserver {
+  public:
+   DECLARE_USER_DATA(SadTabHelper);
+ 
+@@ -69,6 +70,8 @@
+   std::unique_ptr<SadTab> sad_tab_;
+ 
+   ui::ScopedUnownedUserData<SadTabHelper> scoped_unowned_user_data_;
++
++  base::WeakPtrFactory<SadTabHelper> weak_ptr_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_SAD_TAB_HELPER_H_
 diff --git a/chrome/browser/ui/views/accessibility/BUILD.gn b/chrome/browser/ui/views/accessibility/BUILD.gn
 index 9068df5..1fbfc9e 100644
 --- a/chrome/browser/ui/views/accessibility/BUILD.gn
@@ -867,6 +1316,107 @@ index 015e823..8c97fbe 100644
  
    std::unique_ptr<CaptionBubbleSessionObserver> web_contents_observer_;
  };
+diff --git a/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc b/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
+index c5e3d38e..4e3a1fc 100644
+--- a/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
++++ b/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
+@@ -479,6 +479,7 @@
+           std::make_unique<ProfileDynamicMenu>(browser_window_interface)) {}
+ 
+ ActionAppMenuManager::~ActionAppMenuManager() {
++  bookmarks_menu_->OnMenuClosed();
+   if (actions::ActionItem* root = GetAppMenuRoot()) {
+     root->ResetActionList();
+   }
+@@ -520,6 +521,7 @@
+         browser_window_interface_->GetProfile(), app_menu_timer_.Elapsed());
+     is_showing_safety_hub_notification_ = false;
+   }
++  bookmarks_menu_->OnMenuClosed();
+   GetAppMenuRoot()->ResetActionList();
+ }
+ 
+diff --git a/chrome/browser/ui/views/app_menu/bookmarks_dynamic_menu.cc b/chrome/browser/ui/views/app_menu/bookmarks_dynamic_menu.cc
+index 1494063..7fdc102 100644
+--- a/chrome/browser/ui/views/app_menu/bookmarks_dynamic_menu.cc
++++ b/chrome/browser/ui/views/app_menu/bookmarks_dynamic_menu.cc
+@@ -52,8 +52,12 @@
+ #include "ui/base/models/image_model.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+ #include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
+ #include "ui/compositor/layer_tree_owner.h"
++#include "ui/gfx/favicon_size.h"
+ #include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/image/image_skia.h"
+ #include "ui/views/widget/widget.h"
+ #include "url/gurl.h"
+ 
+@@ -264,6 +268,11 @@
+   return node ? &node->url() : nullptr;
+ }
+ 
++void BookmarksDynamicMenu::OnMenuClosed() {
++  bookmark_service_observation_.Reset();
++  dynamic_section_.reset();
++}
++
+ void BookmarksDynamicMenu::BuildBookmarksActions(
+     actions::BaseAction* parent_item) {
+   CHECK(parent_item);
+@@ -766,15 +775,35 @@
+                              : node->GetTitle();
+   builder.SetText(ui::EscapeMenuLabelAmpersands(title));
+ 
+-  const gfx::Image& image = service->bookmark_model()->GetFavicon(node);
+-  builder.SetImage(!image.IsEmpty() ? ui::ImageModel::FromImage(image)
+-                                    : favicon::GetDefaultFaviconModel());
++  int64_t node_id = node->id();
++  if (node->is_favicon_loaded()) {
++    const gfx::Image& image = service->bookmark_model()->GetFavicon(node);
++    builder.SetImage(!image.IsEmpty() ? ui::ImageModel::FromImage(image)
++                                      : favicon::GetDefaultFaviconModel());
++  } else {
++    builder.SetImage(ui::ImageModel::FromImageGenerator(
++        base::BindRepeating(
++            [](base::WeakPtr<bookmarks::BookmarkModel> model, int64_t node_id,
++               const ui::ColorProvider* color_provider) {
++              const bookmarks::BookmarkNode* bookmark_node =
++                  model ? model->GetNodeById(node_id) : nullptr;
++              if (bookmark_node) {
++                if (const gfx::Image& image = model->GetFavicon(bookmark_node);
++                    !image.IsEmpty()) {
++                  return image.AsImageSkia();
++                }
++              }
++              return favicon::GetDefaultFaviconModel().Rasterize(
++                  color_provider);
++            },
++            service->bookmark_model()->AsWeakPtr(), node_id),
++        gfx::Size(gfx::kFaviconSize, gfx::kFaviconSize)));
++  }
+ 
+   builder.SetProperty(AppMenuActionItem::kContainerColorKey,
+                       ui::kColorMenuBackground);
+   builder.SetProperty(AppMenuActionItem::kSupportsMiddleClickKey, true);
+ 
+-  int64_t node_id = node->id();
+   builder.SetInvokeActionCallback(base::BindRepeating(
+       [](BrowserWindowInterface* browser, int64_t node_id,
+          actions::ActionItem* item, actions::ActionInvocationContext context) {
+diff --git a/chrome/browser/ui/views/app_menu/bookmarks_dynamic_menu.h b/chrome/browser/ui/views/app_menu/bookmarks_dynamic_menu.h
+index a477b68..22bbe423 100644
+--- a/chrome/browser/ui/views/app_menu/bookmarks_dynamic_menu.h
++++ b/chrome/browser/ui/views/app_menu/bookmarks_dynamic_menu.h
+@@ -82,6 +82,7 @@
+   }
+ 
+   void BuildBookmarksActions(actions::BaseAction* parent_item);
++  void OnMenuClosed();
+ 
+   static const GURL* GetBookmarkUrl(const actions::BaseAction* action);
+ 
 diff --git a/chrome/browser/ui/webui/history/BUILD.gn b/chrome/browser/ui/webui/history/BUILD.gn
 index 07513aff..2a473b1 100644
 --- a/chrome/browser/ui/webui/history/BUILD.gn
@@ -951,6 +1501,109 @@ index 185ea54..4f18fc5 100644
    NOTREACHED();
  #endif
  }
+diff --git a/chrome/test/chromedriver/js/call_function.js b/chrome/test/chromedriver/js/call_function.js
+index 95a99468..ec252376 100644
+--- a/chrome/test/chromedriver/js/call_function.js
++++ b/chrome/test/chromedriver/js/call_function.js
+@@ -130,15 +130,61 @@
+ }
+ 
+ /**
++ * Returns the shadow host to continue walking through while checking
++ * reachability, or null if |root| is not a shadow root. Native shadow roots
++ * always qualify. Shadow DOM polyfills (e.g. LWC synthetic shadow,
++ * crbug.com/586222946) replace window.ShadowRoot with a class whose
++ * Symbol.hasInstance accepts their own root objects; honour that here, as
++ * ChromeDriver did before M158. The saved native constructor is still used for
++ * reference type validation.
++ * @param {*} root The candidate root node.
++ * @return {?Node} The host node to continue walking from, or null.
++ */
++function getShadowHostForReachability(root) {
++  // The document has no host; returning early also keeps the common light-DOM
++  // path from calling into page code at all.
++  if (!SHADOW_DOM_ENABLED || root == null || root === document) {
++    return null;
++  }
++  // Everything below may run page-defined code (Symbol.hasInstance, getters on
++  // ShadowRoot.prototype or on polyfill objects), so fail safe on any throw.
++  try {
++    if (!(root instanceof ShadowRootConstructor)) {
++      const PageShadowRoot = window.ShadowRoot;
++      if (PageShadowRoot === ShadowRootConstructor ||
++          typeof PageShadowRoot !== 'function' ||
++          !(root instanceof PageShadowRoot)) {
++        return null;
++      }
++    }
++    return root.host ?? null;
++  } catch {
++    return null;
++  }
++}
++
++/**
++ * Upper bound on the number of shadow roots walked through while checking
++ * reachability. Native shadow trees cannot be cyclic, but a page-defined
++ * polyfill can return a cyclic or endless chain of hosts.
++ */
++const MAX_SHADOW_NESTING = 1000;
++
++/**
+  * Returns the root element of the node, jumping up through shadow roots if
+- * any are found.
++ * any are found. Returns null if the shadow host chain is too deep, which is
++ * treated as unreachable.
+  */
+ function getNodeRootThroughAnyShadows(node) {
+   let root = getNodeRoot(node);
+-  while (SHADOW_DOM_ENABLED && root instanceof ShadowRootConstructor) {
+-    root = getNodeRoot(root.host);
++  for (let i = 0; i < MAX_SHADOW_NESTING; i++) {
++    const host = getShadowHostForReachability(root);
++    if (host == null) {
++      return root;
++    }
++    root = getNodeRoot(host);
+   }
+-  return root;
++  return null;
+ }
+ 
+ /**
+diff --git a/components/history/core/browser/history_service.cc b/components/history/core/browser/history_service.cc
+index c9c9f3b..16c8106 100644
+--- a/components/history/core/browser/history_service.cc
++++ b/components/history/core/browser/history_service.cc
+@@ -971,12 +971,8 @@
+   TRACE_EVENT0("browser", "HistoryService::GetFaviconsForURL");
+   DCHECK(backend_runner_) << "History service being called after cleanup";
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-  if (!CanAddURL(page_url)) {
+-    return tracker->PostTask(
+-        base::SequencedTaskRunner::GetCurrentDefault().get(), FROM_HERE,
+-        base::BindOnce(std::move(callback),
+-                       std::vector<favicon_base::FaviconRawBitmapResult>()));
+-  }
++  // Do not gate on `CanAddURL()`: favicons can be stored for URLs that
++  // browsing history excludes (e.g. imported `javascript:` bookmarks).
+   return tracker->PostTaskAndReplyWithResult(
+       GetBackendTaskRunner(), FROM_HERE,
+       base::BindOnce(&HistoryBackend::GetFaviconsForURL, history_backend_,
+@@ -992,12 +988,7 @@
+     base::CancelableTaskTracker* tracker) {
+   DCHECK(backend_runner_) << "History service being called after cleanup";
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-  if (!CanAddURL(page_url)) {
+-    return tracker->PostTask(
+-        base::SequencedTaskRunner::GetCurrentDefault().get(), FROM_HERE,
+-        base::BindOnce(std::move(callback),
+-                       favicon_base::FaviconRawBitmapResult()));
+-  }
++  // Do not gate on `CanAddURL()`; see `GetFaviconsForURL()`.
+   return tracker->PostTaskAndReplyWithResult(
+       GetBackendTaskRunner(), FROM_HERE,
+       base::BindOnce(&HistoryBackend::GetLargestFaviconForURL, history_backend_,
 diff --git a/components/permissions/permission_context_base.cc b/components/permissions/permission_context_base.cc
 index 0f9da61..8dfc80a 100644
 --- a/components/permissions/permission_context_base.cc
@@ -1828,6 +2481,239 @@ index e6cd5bbf..18725150 100755
 +else
 +	dh_shlibdeps
 +endif
+diff --git a/third_party/blink/renderer/bindings/core/v8/isolated_world_csp.cc b/third_party/blink/renderer/bindings/core/v8/isolated_world_csp.cc
+index 281aba81..78adc8c6 100644
+--- a/third_party/blink/renderer/bindings/core/v8/isolated_world_csp.cc
++++ b/third_party/blink/renderer/bindings/core/v8/isolated_world_csp.cc
+@@ -65,14 +65,18 @@
+     return *g_empty_url;
+   }
+ 
+-  // Isolated world CSPs don't support these directives: "sandbox",
+-  // "trusted-types" and "upgrade-insecure-requests".
++  // Isolated world CSPs don't support "sandbox" or
++  // "upgrade-insecure-requests" because those directives mutate
++  // ExecutionContext-wide state shared with the main world.
+   //
+-  // These directives depend on ExecutionContext for their implementation and
+-  // since isolated worlds don't have their own ExecutionContext, these are not
+-  // supported.
++  // Trusted Types (`require-trusted-types-for` and `trusted-types`) are
++  // enforced per-world using each world's own ContentSecurityPolicy without
++  // mutating main-world ExecutionContext::require_trusted_types_; we only
++  // record a sticky fast-path hint on IsolatedWorldCSP here.
+   void SetSandboxFlags(network::mojom::blink::WebSandboxFlags) override {}
+-  void SetRequireTrustedTypes() override {}
++  void SetRequireTrustedTypes() override {
++    IsolatedWorldCSP::Get().SetRequireTrustedTypes();
++  }
+   void ApplyInsecureRequestPolicy(
+       mojom::blink::InsecureRequestPolicy) override {}
+   void NotifyBrowserOfInsecureRequestPolicy(
+@@ -88,6 +92,8 @@
+   String GetDocumentReferrer() override { return g_empty_string; }
+   void DispatchViolationEvent(const SecurityPolicyViolationEventInit&,
+                               Element*) override {
++    // Intentionally a no-op so isolated-world CSP / Trusted Types violations do
++    // not leak SecurityPolicyViolationEvents to the host page.
+     // Sanity check that an empty CSP doesn't lead to a violation.
+     DCHECK(csp_type_ == CSPType::kNonEmpty);
+   }
+@@ -96,6 +102,8 @@
+                            bool is_frame_ancestors_violation,
+                            const Vector<String>& report_endpoints,
+                            bool use_reporting_api) override {
++    // Intentionally a no-op so isolated-world CSP / Trusted Types violations do
++    // not leak report-uri / report-to beacons from the host page.
+     // Sanity check that an empty CSP doesn't lead to a violation.
+     DCHECK(csp_type_ == CSPType::kNonEmpty);
+   }
+@@ -163,6 +171,10 @@
+   }
+ 
+   DCHECK(self_origin);
++  if (policy.FindIgnoringAsciiCase(ContentSecurityPolicy::GetDirectiveName(
++          CSPDirectiveName::RequireTrustedTypesFor)) != kNotFound) {
++    may_require_trusted_types_ = true;
++  }
+   PolicyInfo policy_info;
+   policy_info.policy = policy;
+   policy_info.self_origin = std::move(self_origin);
+@@ -177,6 +189,21 @@
+   return it != csp_map_.end();
+ }
+ 
++bool IsolatedWorldCSP::MayRequireTrustedTypes() const {
++  DCHECK(IsMainThread());
++  return may_require_trusted_types_;
++}
++
++void IsolatedWorldCSP::SetRequireTrustedTypes() {
++  DCHECK(IsMainThread());
++  may_require_trusted_types_ = true;
++}
++
++void IsolatedWorldCSP::ResetMayRequireTrustedTypesForTesting() {
++  DCHECK(IsMainThread());
++  may_require_trusted_types_ = false;
++}
++
+ ContentSecurityPolicy* IsolatedWorldCSP::CreateIsolatedWorldCSP(
+     LocalDOMWindow& window,
+     int32_t world_id) {
+diff --git a/third_party/blink/renderer/bindings/core/v8/isolated_world_csp.h b/third_party/blink/renderer/bindings/core/v8/isolated_world_csp.h
+index ecffd0e..8f6b0c92 100644
+--- a/third_party/blink/renderer/bindings/core/v8/isolated_world_csp.h
++++ b/third_party/blink/renderer/bindings/core/v8/isolated_world_csp.h
+@@ -39,6 +39,21 @@
+                                 scoped_refptr<SecurityOrigin> self_origin);
+   bool HasContentSecurityPolicy(int32_t world_id) const;
+ 
++  // Returns true if any isolated-world CSP in this process may require Trusted
++  // Types. Used as a conservative O(1) fast-path check before querying the
++  // current V8 world. This hint is sticky (never cleared when a world's
++  // registration is modified or removed) because existing LocalDOMWindows keep
++  // their cached isolated-world ContentSecurityPolicy instances.
++  bool MayRequireTrustedTypes() const;
++
++  // Sets the sticky fast-path hint indicating an isolated-world CSP requires
++  // Trusted Types (including policies added dynamically via AddPolicies()).
++  void SetRequireTrustedTypes();
++
++  // Resets the sticky Trusted Types fast-path hint for tests after clearing
++  // isolated-world CSP state.
++  void ResetMayRequireTrustedTypesForTesting();
++
+   // Creates a ContentSecurityPolicy instance for the given isolated |world_id|
+   // and |window|. Returns null if no ContentSecurityPolicy is defined for the
+   // given isolated |world_id|.
+@@ -57,6 +72,11 @@
+ 
+   // Map from the isolated world |world_id| to its PolicyInfo.
+   HashMap<int, PolicyInfo> csp_map_;
++
++  // Sticky fast-path hint set when any isolated-world CSP may require Trusted
++  // Types. Never cleared in production because cached per-window CSPs can
++  // outlive entries in `csp_map_`.
++  bool may_require_trusted_types_ = false;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/execution_context/execution_context.cc b/third_party/blink/renderer/core/execution_context/execution_context.cc
+index d3a879ef..0a71b920 100644
+--- a/third_party/blink/renderer/core/execution_context/execution_context.cc
++++ b/third_party/blink/renderer/core/execution_context/execution_context.cc
+@@ -672,6 +672,11 @@
+   return require_trusted_types_;
+ }
+ 
++bool ExecutionContext::RequireTrustedTypesForWorld(
++    const DOMWrapperWorld& world) const {
++  return RequireTrustedTypes();
++}
++
+ bool ExecutionContext::CrossOriginIsolatedCapabilityOrDisabledWebSecurity()
+     const {
+   return Agent::IsWebSecurityDisabled() || CrossOriginIsolatedCapability();
+diff --git a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
+index 1ba794a..77817d2 100644
+--- a/third_party/blink/renderer/core/execution_context/execution_context.h
++++ b/third_party/blink/renderer/core/execution_context/execution_context.h
+@@ -355,7 +355,12 @@
+   }
+ 
+   virtual TrustedTypePolicyFactory* GetTrustedTypes() const { return nullptr; }
++  virtual TrustedTypePolicyFactory* GetTrustedTypesForWorld(
++      const DOMWrapperWorld& world) const {
++    return GetTrustedTypes();
++  }
+   virtual bool RequireTrustedTypes() const;
++  virtual bool RequireTrustedTypesForWorld(const DOMWrapperWorld& world) const;
+ 
+   // FeatureContext override
+   bool FeatureEnabled(mojom::blink::OriginTrialFeature) const override;
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index ae1e6f8..0ea16168 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -351,11 +351,25 @@
+   auto add_result = trusted_types_map_.insert(&world, nullptr);
+   if (add_result.is_new_entry) {
+     add_result.stored_value->value =
+-        MakeGarbageCollected<TrustedTypePolicyFactory>(GetExecutionContext());
++        MakeGarbageCollected<TrustedTypePolicyFactory>(GetExecutionContext(),
++                                                       &world);
+   }
+   return add_result.stored_value->value.Get();
+ }
+ 
++bool LocalDOMWindow::RequireTrustedTypesForWorld(
++    const DOMWrapperWorld& world) const {
++  ContentSecurityPolicy* csp =
++      const_cast<LocalDOMWindow*>(this)->GetContentSecurityPolicyForWorld(
++          &world);
++  // The main world and isolated worlds without a registered CSP share the
++  // window's CSP, whose requirement is tracked by RequireTrustedTypes().
++  if (!csp || csp == GetContentSecurityPolicy()) {
++    return RequireTrustedTypes();
++  }
++  return csp->TrustedTypesRequired();
++}
++
+ bool LocalDOMWindow::IsCrossSiteSubframe() const {
+   if (!GetFrame()) {
+     return false;
+@@ -558,20 +572,19 @@
+     return String();
+   }
+ 
+-  // TODO(crbug.com/896041): Investigate how trusted type checks can be
+-  // implemented for isolated worlds.
+-  if (ContentSecurityPolicy::ShouldBypassMainWorldDeprecated(world)) {
+-    return script_source;
+-  }
+-
+   // Sanity check: If we're here, AllowInlineJavascriptUrl would have also
+   // allowed this URL to proceed.
+   DCHECK(AllowInlineJavascriptUrl(world, url, element));
+ 
+   // https://w3c.github.io/trusted-types/dist/spec/#require-trusted-types-for-pre-navigation-check
+   // 4.9.1.1. require-trusted-types-for Pre-Navigation check
++  // Enforce Trusted Types against the initiating world's policy (so an
++  // isolated world's own `require-trusted-types-for` is respected, while an
++  // isolated world whose CSP does not require Trusted Types still bypasses the
++  // main world's Trusted Types requirement).
+   script_source = TrustedTypesCheckForJavascriptURLinNavigation(
+-      script_source, initiator_context ? initiator_context : this);
++      script_source, initiator_context ? initiator_context : this,
++      world ? *world : DOMWrapperWorld::MainWorld(GetIsolate()));
+ 
+   return script_source;
+ }
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.h b/third_party/blink/renderer/core/frame/local_dom_window.h
+index 8465bef..4768448 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.h
++++ b/third_party/blink/renderer/core/frame/local_dom_window.h
+@@ -203,6 +203,9 @@
+   TrustedTypePolicyFactory* GetTrustedTypes() const final {
+     return GetTrustedTypesForWorld(*GetCurrentWorld());
+   }
++  TrustedTypePolicyFactory* GetTrustedTypesForWorld(
++      const DOMWrapperWorld&) const final;
++  bool RequireTrustedTypesForWorld(const DOMWrapperWorld& world) const final;
+   ScriptWrappable* ToScriptWrappable() final { return this; }
+   void ReportPermissionsPolicyViolation(
+       network::mojom::PermissionsPolicyFeature,
+@@ -489,9 +492,6 @@
+   Event* CurrentEvent() const;
+   void SetCurrentEvent(Event*);
+ 
+-  TrustedTypePolicyFactory* GetTrustedTypesForWorld(
+-      const DOMWrapperWorld&) const;
+-
+   // Returns true if this window is cross-site to the outermost main frame.
+   // Defaults to false in a detached window. Note: This uses an outdated
+   // definition of "site" which only includes the registrable domain and not the
 diff --git a/third_party/blink/renderer/core/html/forms/listed_element.cc b/third_party/blink/renderer/core/html/forms/listed_element.cc
 index 615625e..6c2b9d1 100644
 --- a/third_party/blink/renderer/core/html/forms/listed_element.cc
@@ -1845,6 +2731,660 @@ index 615625e..6c2b9d1 100644
    if (reason != WillValidateReason::kForInsertionOrRemoval) {
      // Needs to force SetNeedsValidityCheck() to invalidate validity state of
      // FORM/FIELDSET. If this element updates willValidate twice and
+diff --git a/third_party/blink/renderer/core/trustedtypes/build.gni b/third_party/blink/renderer/core/trustedtypes/build.gni
+index 751ad87..2e8f335 100644
+--- a/third_party/blink/renderer/core/trustedtypes/build.gni
++++ b/third_party/blink/renderer/core/trustedtypes/build.gni
+@@ -20,4 +20,7 @@
+   "trusted_types_util.h",
+ ]
+ 
+-blink_core_tests_trustedtypes = [ "trusted_types_util_test.cc" ]
++blink_core_tests_trustedtypes = [
++  "isolated_world_trusted_types_test.cc",
++  "trusted_types_util_test.cc",
++]
+diff --git a/third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.cc b/third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.cc
+index 12d32694..a7e1ffe 100644
+--- a/third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.cc
++++ b/third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.cc
+@@ -32,6 +32,7 @@
+ #include "third_party/blink/renderer/core/trustedtypes/trusted_type_policy.h"
+ #include "third_party/blink/renderer/core/trustedtypes/trusted_types_util.h"
+ #include "third_party/blink/renderer/core/xlink_names.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/v8_dom_wrapper.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+@@ -269,12 +270,11 @@
+   // AllowTrustedTypeAssignmentFailure below.
+   base::UnguessableToken issue_id = base::UnguessableToken::Create();
+ 
+-  if (GetExecutionContext()->GetContentSecurityPolicy()) {
+-    disallowed = !GetExecutionContext()
+-                      ->GetContentSecurityPolicy()
+-                      ->AllowTrustedTypePolicy(
+-                          policy_name, policy_map_.Contains(policy_name),
+-                          violation_details, issue_id);
++  if (ContentSecurityPolicy* csp =
++          GetExecutionContext()->GetContentSecurityPolicyForWorld(world_)) {
++    disallowed = !csp->AllowTrustedTypePolicy(policy_name,
++                                              policy_map_.Contains(policy_name),
++                                              violation_details, issue_id);
+   }
+   if (!disallowed && policy_name == "default" &&
+       policy_map_.Contains("default")) {
+@@ -330,8 +330,10 @@
+   return iter != policy_map_.end() ? iter->value : nullptr;
+ }
+ 
+-TrustedTypePolicyFactory::TrustedTypePolicyFactory(ExecutionContext* context)
++TrustedTypePolicyFactory::TrustedTypePolicyFactory(ExecutionContext* context,
++                                                   const DOMWrapperWorld* world)
+     : ExecutionContextClient(context),
++      world_(world),
+       empty_html_(MakeGarbageCollected<TrustedHTML>("")),
+       empty_script_(MakeGarbageCollected<TrustedScript>("")) {}
+ 
+@@ -492,6 +494,7 @@
+ void TrustedTypePolicyFactory::Trace(Visitor* visitor) const {
+   EventTarget::Trace(visitor);
+   ExecutionContextClient::Trace(visitor);
++  visitor->Trace(world_);
+   visitor->Trace(empty_html_);
+   visitor->Trace(empty_script_);
+   visitor->Trace(policy_map_);
+diff --git a/third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.h b/third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.h
+index bbddc3f..20868e36 100644
+--- a/third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.h
++++ b/third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.h
+@@ -15,6 +15,7 @@
+ 
+ namespace blink {
+ 
++class DOMWrapperWorld;
+ class ExceptionState;
+ class ScriptObject;
+ class ScriptState;
+@@ -30,7 +31,8 @@
+   DEFINE_WRAPPERTYPEINFO();
+ 
+  public:
+-  explicit TrustedTypePolicyFactory(ExecutionContext*);
++  explicit TrustedTypePolicyFactory(ExecutionContext*,
++                                    const DOMWrapperWorld* world = nullptr);
+ 
+   // TrustedTypePolicyFactory.idl
+   TrustedTypePolicy* createPolicy(const String&, ExceptionState&);
+@@ -82,6 +84,7 @@
+ 
+   static void EagerlyInitializeOnMainThread();
+ 
++  Member<const DOMWrapperWorld> world_;
+   Member<TrustedHTML> empty_html_;
+   Member<TrustedScript> empty_script_;
+   HeapHashMap<String, Member<TrustedTypePolicy>> policy_map_;
+diff --git a/third_party/blink/renderer/core/trustedtypes/trusted_types_util.cc b/third_party/blink/renderer/core/trustedtypes/trusted_types_util.cc
+index 2aa9b525..af6bd4c 100644
+--- a/third_party/blink/renderer/core/trustedtypes/trusted_types_util.cc
++++ b/third_party/blink/renderer/core/trustedtypes/trusted_types_util.cc
+@@ -12,6 +12,7 @@
+ #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink-forward.h"
+ #include "third_party/blink/public/mojom/reporting/reporting.mojom-blink.h"
+ #include "third_party/blink/public/platform/platform.h"
++#include "third_party/blink/renderer/bindings/core/v8/isolated_world_csp.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_sanitizer_config.h"
+@@ -39,10 +40,12 @@
+ #include "third_party/blink/renderer/core/trustedtypes/trusted_script_url.h"
+ #include "third_party/blink/renderer/core/trustedtypes/trusted_type_policy.h"
+ #include "third_party/blink/renderer/core/trustedtypes/trusted_type_policy_factory.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+ 
+@@ -206,6 +209,68 @@
+   return args;
+ }
+ 
++// Result of CheckTrustedTypesRequired(). `world` is only meaningful if
++// `required` is true: for windows it is the main or isolated world whose
++// TrustedTypePolicyFactory and ContentSecurityPolicy apply; it is null only
++// for non-window contexts (workers, worklets, ShadowRealms), which have a
++// single world and ignore it.
++struct TrustedTypesCheckResult {
++  STACK_ALLOCATED();
++
++ public:
++  bool required = false;
++  const DOMWrapperWorld* world = nullptr;
++};
++
++// Returns whether Trusted Types are required for the world that is currently
++// running script in `execution_context`, together with that world, so callers
++// don't query the current world a second time.
++TrustedTypesCheckResult CheckTrustedTypesRequired(
++    const ExecutionContext* execution_context) {
++  if (!execution_context) {
++    return {};
++  }
++  if (!execution_context->IsWindow()) {
++    // Only windows have isolated worlds.
++    return {.required = execution_context->RequireTrustedTypes(),
++            .world = nullptr};
++  }
++  if (!DOMWrapperWorld::NonMainWorldsExistInMainThread()) {
++    if (!execution_context->RequireTrustedTypes()) {
++      return {};
++    }
++    // Without non-main worlds, the current world is either the main world or
++    // null (outside V8); both resolve to the main world.
++    return {
++        .required = true,
++        .world = &DOMWrapperWorld::MainWorld(execution_context->GetIsolate()),
++    };
++  }
++  // O(1) fast path: neither the main world nor any isolated-world CSP requires
++  // Trusted Types, so don't query the current world at all.
++  if (!execution_context->RequireTrustedTypes() &&
++      !IsolatedWorldCSP::Get().MayRequireTrustedTypes()) {
++    return {};
++  }
++  const DOMWrapperWorld* world = execution_context->GetCurrentWorld();
++  if (!world) {
++    // No V8 context is active (C++-initiated call); the main world applies.
++    world = &DOMWrapperWorld::MainWorld(execution_context->GetIsolate());
++  }
++  if (!execution_context->RequireTrustedTypesForWorld(*world)) {
++    return {};
++  }
++  return {.required = true, .world = world};
++}
++
++// `world` is null only for non-window contexts.
++TrustedTypePolicyFactory* GetTrustedTypes(
++    const ExecutionContext* execution_context,
++    const DOMWrapperWorld* world) {
++  return world ? execution_context->GetTrustedTypesForWorld(*world)
++               : execution_context->GetTrustedTypes();
++}
++
+ // Handle failure of a Trusted Type assignment.
+ //
+ // If trusted type assignment fails, we need to
+@@ -216,6 +281,7 @@
+ // Returns whether the failure should be enforced.
+ bool TrustedTypeFail(TrustedTypeViolationKind kind,
+                      const ExecutionContext* execution_context,
++                     const DOMWrapperWorld* world,
+                      const AtomicString& interface_name,
+                      const AtomicString& property_name,
+                      ExceptionState& exception_state,
+@@ -224,10 +290,11 @@
+     return true;
+   }
+ 
+-  // Test case docs (Document::CreateForTest()) might not have a window
+-  // and hence no TrustedTypesPolicyFactory.
+-  if (execution_context->GetTrustedTypes()) {
+-    execution_context->GetTrustedTypes()->CountTrustedTypeAssignmentError();
++  // Only windows and workers have a TrustedTypePolicyFactory; other contexts
++  // (e.g., WorkletGlobalScope and NullExecutionContext) return nullptr.
++  if (TrustedTypePolicyFactory* trusted_types =
++          GetTrustedTypes(execution_context, world)) {
++    trusted_types->CountTrustedTypeAssignmentError();
+   }
+ 
+   String prefix = GetSamplePrefix(interface_name, property_name, value);
+@@ -251,12 +318,13 @@
+   // ContentSecurityPolicy::ReportViolation via the call to
+   // AllowTrustedTypeAssignmentFailure below.
+   base::UnguessableToken issue_id = base::UnguessableToken::Create();
+-  bool allow =
+-      execution_context->GetContentSecurityPolicy()
+-          ->AllowTrustedTypeAssignmentFailure(
+-              GetMessage(kind),
+-              strip ? value.substr(static_cast<wtf_size_t>(strip)) : value,
+-              prefix, issue_id);
++  ContentSecurityPolicy* csp = const_cast<ExecutionContext*>(execution_context)
++                                   ->GetContentSecurityPolicyForWorld(world);
++  CHECK(csp);
++  bool allow = csp->AllowTrustedTypeAssignmentFailure(
++      GetMessage(kind),
++      strip ? value.substr(static_cast<wtf_size_t>(strip)) : value, prefix,
++      issue_id);
+ 
+   // TODO(1087743): Add a console message for Trusted Type-related Function
+   // constructor failures, to warn the developer of the outstanding issues
+@@ -267,11 +335,10 @@
+     DCHECK(kind == kTrustedScriptAssignment ||
+            kind == kTrustedScriptAssignmentAndDefaultPolicyFailed ||
+            kind == kTrustedScriptAssignmentAndNoDefaultPolicyExisted);
+-    execution_context->GetContentSecurityPolicy()->LogToConsole(
+-        MakeGarbageCollected<ConsoleMessage>(
+-            mojom::blink::ConsoleMessageSource::kRecommendation,
+-            mojom::blink::ConsoleMessageLevel::kInfo,
+-            kFunctionConstructorFailureConsoleMessage));
++    csp->LogToConsole(MakeGarbageCollected<ConsoleMessage>(
++        mojom::blink::ConsoleMessageSource::kRecommendation,
++        mojom::blink::ConsoleMessageLevel::kInfo,
++        kFunctionConstructorFailureConsoleMessage));
+   }
+   probe::OnContentSecurityPolicyViolation(
+       const_cast<ExecutionContext*>(execution_context),
+@@ -289,11 +356,12 @@
+   return !allow;
+ }
+ 
+-TrustedTypePolicy* GetDefaultPolicy(const ExecutionContext* execution_context) {
++TrustedTypePolicy* GetDefaultPolicy(const ExecutionContext* execution_context,
++                                    const DOMWrapperWorld* world) {
+   DCHECK(execution_context);
+-  return execution_context->GetTrustedTypes()
+-             ? execution_context->GetTrustedTypes()->defaultPolicy()
+-             : nullptr;
++  TrustedTypePolicyFactory* trusted_types =
++      GetTrustedTypes(execution_context, world);
++  return trusted_types ? trusted_types->defaultPolicy() : nullptr;
+ }
+ 
+ // Functionally identical to TrustedTypesCheckForScript(const String&, ..), but
+@@ -304,6 +372,7 @@
+ String GetStringFromScriptHelper(
+     const String& script,
+     ExecutionContext* context,
++    const DOMWrapperWorld& world,
+     // Parameters to customize error messages:
+     const AtomicString& interface_name,
+     const AtomicString& property_name,
+@@ -313,7 +382,7 @@
+   if (!context) {
+     return script;
+   }
+-  if (!RequireTrustedTypesCheck(context)) {
++  if (!context->RequireTrustedTypesForWorld(world)) {
+     return script;
+   }
+ 
+@@ -332,17 +401,22 @@
+   //   we are not executing a source String, but an already compiled callback
+   //   function.
+   v8::HandleScope handle_scope(context->GetIsolate());
+-  ScriptState* script_state = ToScriptStateForMainWorld(context);
+-  // Can happen when the initiator context has been detached before the URL has
+-  // executed. We don't know how to recover from that.
+-  CHECK(script_state);
++  ScriptState* script_state =
++      ToScriptState(context, const_cast<DOMWrapperWorld&>(world));
++  if (!script_state) {
++    // Fail closed if an isolated world's context is unavailable (e.g., the
++    // frame was detached before the javascript: URL executed).
++    CHECK(world.IsIsolatedWorld());
++    return String();
++  }
+   ScriptState::Scope script_state_scope(script_state);
++  DCHECK_EQ(context->GetCurrentWorld(), &world);
+   DummyExceptionStateForTesting exception_state;
+ 
+-  TrustedTypePolicy* default_policy = GetDefaultPolicy(context);
++  TrustedTypePolicy* default_policy = GetDefaultPolicy(context, &world);
+   if (!default_policy) {
+-    if (TrustedTypeFail(violation_kind, context, interface_name, property_name,
+-                        exception_state, script)) {
++    if (TrustedTypeFail(violation_kind, context, &world, interface_name,
++                        property_name, exception_state, script)) {
+       return String();
+     }
+     return script;
+@@ -359,7 +433,7 @@
+ 
+   if (result->toString().IsNull()) {
+     if (TrustedTypeFail(violation_kind_when_default_policy_failed, context,
+-                        interface_name, property_name, exception_state,
++                        &world, interface_name, property_name, exception_state,
+                         script)) {
+       return String();
+     }
+@@ -375,7 +449,7 @@
+       !KURL(StrCat({"javascript:", result->toString()})).IsValid()) {
+     if (TrustedTypeFail(
+             kNavigateToJavascriptURLAndDefaultPolicyCreatedInvalidURL, context,
+-            interface_name, property_name, exception_state, script)) {
++            &world, interface_name, property_name, exception_state, script)) {
+       return String();
+     }
+     return script;
+@@ -387,9 +461,7 @@
+ }  // namespace
+ 
+ bool RequireTrustedTypesCheck(const ExecutionContext* execution_context) {
+-  return execution_context && execution_context->RequireTrustedTypes() &&
+-         !ContentSecurityPolicy::ShouldBypassMainWorldDeprecated(
+-             execution_context);
++  return CheckTrustedTypesRequired(execution_context).required;
+ }
+ 
+ String TrustedTypesCheckForHTML(const String& html,
+@@ -398,14 +470,16 @@
+                                 const AtomicString& property_name,
+                                 ExceptionState& exception_state) {
+   // https://w3c.github.io/trusted-types/dist/spec/#abstract-opdef-process-value-with-a-default-policy
+-  bool require_trusted_type = RequireTrustedTypesCheck(execution_context);
++  auto [require_trusted_type, world] =
++      CheckTrustedTypesRequired(execution_context);
+   if (!require_trusted_type) {
+     return html;
+   }
+ 
+-  TrustedTypePolicy* default_policy = GetDefaultPolicy(execution_context);
++  TrustedTypePolicy* default_policy =
++      GetDefaultPolicy(execution_context, world);
+   if (!default_policy) {
+-    if (TrustedTypeFail(kTrustedHTMLAssignment, execution_context,
++    if (TrustedTypeFail(kTrustedHTMLAssignment, execution_context, world,
+                         interface_name, property_name, exception_state, html)) {
+       return g_empty_string;
+     }
+@@ -414,7 +488,7 @@
+ 
+   if (!default_policy->HasCreateHTML()) {
+     if (TrustedTypeFail(kTrustedHTMLAssignmentAndNoDefaultPolicyExisted,
+-                        execution_context, interface_name, property_name,
++                        execution_context, world, interface_name, property_name,
+                         exception_state, html)) {
+       return g_empty_string;
+     } else {
+@@ -436,7 +510,7 @@
+   // Step 4: Handle null-ish string result.
+   if (result->toString().IsNull()) {
+     if (TrustedTypeFail(kTrustedHTMLAssignmentAndDefaultPolicyFailed,
+-                        execution_context, interface_name, property_name,
++                        execution_context, world, interface_name, property_name,
+                         exception_state, html)) {
+       return g_empty_string;
+     } else {
+@@ -453,14 +527,16 @@
+                                   const AtomicString& property_name,
+                                   ExceptionState& exception_state) {
+   // https://w3c.github.io/trusted-types/dist/spec/#abstract-opdef-process-value-with-a-default-policy
+-  bool require_trusted_type = RequireTrustedTypesCheck(execution_context);
++  auto [require_trusted_type, world] =
++      CheckTrustedTypesRequired(execution_context);
+   if (!require_trusted_type) {
+     return script;
+   }
+ 
+-  TrustedTypePolicy* default_policy = GetDefaultPolicy(execution_context);
++  TrustedTypePolicy* default_policy =
++      GetDefaultPolicy(execution_context, world);
+   if (!default_policy) {
+-    if (TrustedTypeFail(kTrustedScriptAssignment, execution_context,
++    if (TrustedTypeFail(kTrustedScriptAssignment, execution_context, world,
+                         interface_name, property_name, exception_state,
+                         script)) {
+       return g_empty_string;
+@@ -470,7 +546,7 @@
+ 
+   if (!default_policy->HasCreateScript()) {
+     if (TrustedTypeFail(kTrustedScriptAssignmentAndNoDefaultPolicyExisted,
+-                        execution_context, interface_name, property_name,
++                        execution_context, world, interface_name, property_name,
+                         exception_state, script)) {
+       return g_empty_string;
+     } else {
+@@ -493,7 +569,7 @@
+   // Step 4: Handle null-ish string result.
+   if (result->toString().IsNull()) {
+     if (TrustedTypeFail(kTrustedScriptAssignmentAndDefaultPolicyFailed,
+-                        execution_context, interface_name, property_name,
++                        execution_context, world, interface_name, property_name,
+                         exception_state, script)) {
+       return g_empty_string;
+     } else {
+@@ -510,14 +586,16 @@
+                                      const AtomicString& property_name,
+                                      ExceptionState& exception_state) {
+   // https://w3c.github.io/trusted-types/dist/spec/#abstract-opdef-process-value-with-a-default-policy
+-  bool require_trusted_type = RequireTrustedTypesCheck(execution_context);
++  auto [require_trusted_type, world] =
++      CheckTrustedTypesRequired(execution_context);
+   if (!require_trusted_type) {
+     return script_url;
+   }
+ 
+-  TrustedTypePolicy* default_policy = GetDefaultPolicy(execution_context);
++  TrustedTypePolicy* default_policy =
++      GetDefaultPolicy(execution_context, world);
+   if (!default_policy) {
+-    if (TrustedTypeFail(kTrustedScriptURLAssignment, execution_context,
++    if (TrustedTypeFail(kTrustedScriptURLAssignment, execution_context, world,
+                         interface_name, property_name, exception_state,
+                         script_url)) {
+       return g_empty_string;
+@@ -527,7 +605,7 @@
+ 
+   if (!default_policy->HasCreateScriptURL()) {
+     if (TrustedTypeFail(kTrustedScriptURLAssignmentAndNoDefaultPolicyExisted,
+-                        execution_context, interface_name, property_name,
++                        execution_context, world, interface_name, property_name,
+                         exception_state, script_url)) {
+       return g_empty_string;
+     } else {
+@@ -550,7 +628,7 @@
+   // Step 4: Handle null-ish string result.
+   if (result->toString().IsNull()) {
+     if (TrustedTypeFail(kTrustedScriptURLAssignmentAndDefaultPolicyFailed,
+-                        execution_context, interface_name, property_name,
++                        execution_context, world, interface_name, property_name,
+                         exception_state, script_url)) {
+       return g_empty_string;
+     } else {
+@@ -652,18 +730,20 @@
+     return options;
+   }
+ 
+-  if (!RequireTrustedTypesCheck(execution_context)) {
++  auto [require_trusted_type, world] =
++      CheckTrustedTypesRequired(execution_context);
++  if (!require_trusted_type) {
+     return options;
+   }
+ 
+   const bool require_policy =
+       fail_if_default_policy_is_missing || options.RequiresDefaultPolicy();
+ 
+-  auto* default_policy = GetDefaultPolicy(execution_context);
++  auto* default_policy = GetDefaultPolicy(execution_context, world);
+   if (!default_policy) {
+     if (require_policy &&
+         TrustedTypeFail(kTrustedHTMLParserOptionsTransform, execution_context,
+-                        interface_name, property_name, exception_state,
++                        world, interface_name, property_name, exception_state,
+                         g_empty_string)) {
+       return std::nullopt;
+     }
+@@ -674,8 +754,8 @@
+     if (require_policy &&
+         TrustedTypeFail(
+             kTrustedHTMLParserOptionsTransformAndNoDefaultPolicyExisted,
+-            execution_context, interface_name, property_name, exception_state,
+-            g_empty_string)) {
++            execution_context, world, interface_name, property_name,
++            exception_state, g_empty_string)) {
+       return std::nullopt;
+     }
+     return options;
+@@ -716,8 +796,8 @@
+   if (!result) {
+     if (TrustedTypeFail(
+             kTrustedHTMLParserOptionsTransformAndDefaultPolicyFailed,
+-            execution_context, interface_name, property_name, exception_state,
+-            g_empty_string)) {
++            execution_context, world, interface_name, property_name,
++            exception_state, g_empty_string)) {
+       return std::nullopt;
+     }
+     return options;
+@@ -935,10 +1015,16 @@
+ GetStringForScriptExecution(const String& script,
+                             const ScriptElementBase::Type type,
+                             ExecutionContext* context) {
++  if (!context) {
++    return script;
++  }
++  CHECK(context->IsWindow());
++  const DOMWrapperWorld* world = context->GetCurrentWorld();
+   String value = GetStringFromScriptHelper(
+-      script, context, AtomicString(GetElementName(type)),
+-      trusted_types_names::kText, kScriptExecution,
+-      kScriptExecutionAndDefaultPolicyFailed, false);
++      script, context,
++      world ? *world : DOMWrapperWorld::MainWorld(context->GetIsolate()),
++      AtomicString(GetElementName(type)), trusted_types_names::kText,
++      kScriptExecution, kScriptExecutionAndDefaultPolicyFailed, false);
+   if (!script.IsNull() && value.IsNull()) {
+     context->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
+         mojom::blink::ConsoleMessageSource::kSecurity,
+@@ -950,9 +1036,10 @@
+ 
+ String TrustedTypesCheckForJavascriptURLinNavigation(
+     const String& javascript_url,
+-    ExecutionContext* context) {
++    ExecutionContext* context,
++    const DOMWrapperWorld& world) {
+   return GetStringFromScriptHelper(
+-      std::move(javascript_url), context, trusted_types_names::kLocation,
++      javascript_url, context, world, trusted_types_names::kLocation,
+       trusted_types_names::kHref, kNavigateToJavascriptURL,
+       kNavigateToJavascriptURLAndDefaultPolicyFailed, true);
+ }
+diff --git a/third_party/blink/renderer/core/trustedtypes/trusted_types_util.h b/third_party/blink/renderer/core/trustedtypes/trusted_types_util.h
+index 44f9d669..5ea4e339 100644
+--- a/third_party/blink/renderer/core/trustedtypes/trusted_types_util.h
++++ b/third_party/blink/renderer/core/trustedtypes/trusted_types_util.h
+@@ -18,6 +18,7 @@
+ 
+ namespace blink {
+ 
++class DOMWrapperWorld;
+ class ExceptionState;
+ class ExecutionContext;
+ class FragmentParserOptions;
+@@ -143,8 +144,10 @@
+ // Functionally equivalent to TrustedTypesCheckForScript(const String&, ...),
+ // but with setup & error handling suitable for the asynchronous execution
+ // cases.
+-String TrustedTypesCheckForJavascriptURLinNavigation(const String&,
+-                                                     ExecutionContext*);
++String TrustedTypesCheckForJavascriptURLinNavigation(
++    const String&,
++    ExecutionContext*,
++    const DOMWrapperWorld& world);
+ CORE_EXPORT String GetStringForScriptExecution(const String&,
+                                                ScriptElementBase::Type,
+                                                ExecutionContext*);
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index a798c39c..762f2c4 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -729,6 +729,7 @@
+ 
+ void OfflineAudioContext::ResolveSuspendOnMainThread(size_t frame) {
+   DCHECK(IsMainThread());
++  CHECK(SuspendMap::IsValidKey(frame));
+ 
+   if (IsContextCleared() ||
+       ContextState() == V8AudioContextState::Enum::kClosed) {
+@@ -744,22 +745,23 @@
+     scheduled_suspend_frames_.erase(frame);
+   }
+ 
++  ScriptPromiseResolver<IDLUndefined>* resolver = nullptr;
+   {
+     // Wait until the suspend map is available for the removal.
+     DeferredTaskHandler::GraphAutoLocker locker(GetDeferredTaskHandler());
+ 
+-    // If the context is going away, m_scheduledSuspends could have had all its
+-    // entries removed.  Check for that here.
+-    if (scheduled_suspends_.size()) {
++    // If the context is going away, `scheduled_suspends_` could have had all
++    // its entries removed. Check for that here.
++    if (!scheduled_suspends_.empty()) {
+       // `frame` must exist in the map.
+-      DCHECK(scheduled_suspends_.Contains(frame));
+-
+-      SuspendMap::iterator it = scheduled_suspends_.find(frame);
+-      it->value->Resolve();
+-
+-      scheduled_suspends_.erase(it);
++      resolver = scheduled_suspends_.Take(frame);
++      DCHECK(resolver);
+     }
+   }
++
++  if (resolver) {
++    resolver->Resolve();
++  }
+ }
+ 
+ void OfflineAudioContext::RejectPendingResolvers() {
+@@ -771,12 +773,12 @@
+ void OfflineAudioContext::RejectPendingRenderingResolvers() {
+   DCHECK(IsMainThread());
+ 
+-  for (auto& resolver : start_rendering_resolvers_) {
+-    resolver->Reject(MakeGarbageCollected<DOMException>(
+-        DOMExceptionCode::kAbortError, "Audio context is going away"));
+-  }
+-
+-  start_rendering_resolvers_.clear();
++  // Move pending resolvers to stack-local containers and release locks before
++  // rejecting, since `Reject()` can run script synchronously (e.g., via
++  // debugger pause on exception) and re-enter this method.
++  HeapDeque<Member<ScriptPromiseResolver<AudioBuffer>>>
++      start_rendering_resolvers;
++  start_rendering_resolvers.Swap(start_rendering_resolvers_);
+   pending_render_targets_.clear();
+ 
+   {
+@@ -784,19 +786,23 @@
+     scheduled_suspend_frames_.clear();
+   }
+ 
++  SuspendMap scheduled_suspends;
+   {
+     // Wait until the suspend map is available for removal.
+     DeferredTaskHandler::GraphAutoLocker locker(GetDeferredTaskHandler());
++    scheduled_suspends.swap(scheduled_suspends_);
++  }
+ 
+-    // Offline context is going away so reject any promises that are still
+-    // pending.
++  for (const auto& resolver : start_rendering_resolvers) {
++    resolver->Reject(MakeGarbageCollected<DOMException>(
++        DOMExceptionCode::kAbortError, "Audio context is going away"));
++  }
+ 
+-    for (auto& pending_suspend_resolver : scheduled_suspends_) {
+-      pending_suspend_resolver.value->Reject(MakeGarbageCollected<DOMException>(
+-          DOMExceptionCode::kInvalidStateError, "Audio context is going away"));
+-    }
+-
+-    scheduled_suspends_.clear();
++  // Offline context is going away so reject any promises that are still
++  // pending.
++  for (const auto& pending_suspend_resolver : scheduled_suspends) {
++    pending_suspend_resolver.value->Reject(MakeGarbageCollected<DOMException>(
++        DOMExceptionCode::kInvalidStateError, "Audio context is going away"));
+   }
+ }
+ 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 index 93a4fb1..e3462e8 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
@@ -1860,6 +3400,271 @@ index 93a4fb1..e3462e8 100644
      },
      {
        // Schedule a main frame when EditContext.updateControlBounds() or
+diff --git a/ui/message_center/message_center_impl.cc b/ui/message_center/message_center_impl.cc
+index dea12625..ed12d17 100644
+--- a/ui/message_center/message_center_impl.cc
++++ b/ui/message_center/message_center_impl.cc
+@@ -10,10 +10,13 @@
+ #include <set>
+ #include <string>
+ #include <utility>
++#include <vector>
+ 
+ #include "ash/constants/ash_features.h"
+ #include "base/command_line.h"
++#include "base/containers/to_vector.h"
+ #include "base/functional/bind.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/observer_list.h"
+ #include "base/strings/string_util.h"
+ #include "base/time/time.h"
+@@ -157,8 +160,12 @@
+       observer_list_.Notify(&MessageCenterObserver::OnNotificationUpdated, id);
+     }
+ 
+-    for (Notification* notification : GetPopupNotifications()) {
+-      MarkSinglePopupAsShown(notification->id(), false);
++    // Snapshot IDs before marking popups as shown because observers or removal
++    // callbacks can destroy other notifications during iteration.
++    const std::vector<std::string> popup_ids =
++        base::ToVector(GetPopupNotifications(), &Notification::id);
++    for (const std::string& id : popup_ids) {
++      MarkSinglePopupAsShown(id, false);
+     }
+   }
+ 
+@@ -434,16 +441,18 @@
+   scoped_refptr<NotificationDelegate> delegate =
+       notification_list_->GetNotificationDelegate(copied_id);
+ 
+-  // Remove notification before calling the Close method in case it calls
+-  // RemoveNotification reentrantly.
++  // Clear `visible_notifications_`, remove the notification, and refresh
++  // `visible_notifications_` before calling `Close()` in case it calls
++  // `RemoveNotification()` or inspects visible notifications reentrantly.
++  visible_notifications_.clear();
+   notification_list_->RemoveNotification(copied_id);
++  visible_notifications_ =
++      notification_list_->GetVisibleNotifications(blockers_);
+ 
+   if (delegate.get()) {
+     delegate->Close(by_user);
+   }
+ 
+-  visible_notifications_ =
+-      notification_list_->GetVisibleNotifications(blockers_);
+   for (MessageCenterObserver& observer : observer_list_) {
+     observer.OnNotificationRemoved(copied_id, by_user);
+   }
+@@ -452,12 +461,16 @@
+ void MessageCenterImpl::RemoveNotificationsForNotifierId(
+     const NotifierId& notifier_id) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+-  NotificationList::Notifications notifications =
+-      notification_list_->GetNotificationsByNotifierId(notifier_id);
+-  for (Notification* notification : notifications) {
+-    RemoveNotification(notification->id(), false);
++  // Snapshot IDs before removing any notification because `Close()` or
++  // `OnNotificationRemoved()` callbacks can synchronously remove other
++  // notifications sharing `notifier_id` (for example, grouped notifications).
++  const std::vector<std::string> ids = base::ToVector(
++      notification_list_->GetNotificationsByNotifierId(notifier_id),
++      &Notification::id);
++  for (const std::string& id : ids) {
++    RemoveNotification(id, false);
+   }
+-  if (!notifications.empty()) {
++  if (!ids.empty()) {
+     visible_notifications_ =
+         notification_list_->GetVisibleNotifications(blockers_);
+   }
+@@ -471,31 +484,38 @@
+       remove_pinned ? NotificationBlockers() /* empty blockers */
+                     : blockers_;             /* use default blockers */
+ 
+-  const NotificationList::Notifications notifications =
+-      notification_list_->GetVisibleNotifications(blockers);
+-  std::set<std::string> ids;
+-  for (Notification* notification : notifications) {
+-    if (!remove_pinned && notification->pinned()) {
++  // Snapshot IDs before closing delegates because `Close()` can reentrantly
++  // remove other notifications from `notification_list_`.
++  const std::vector<std::string> ids_to_remove = base::ToVector(
++      notification_list_->GetVisibleNotifications(blockers), &Notification::id);
++
++  std::set<std::string> removed_ids;
++  for (const std::string& id : ids_to_remove) {
++    Notification* notification = notification_list_->GetNotificationById(id);
++    if (!notification || (!remove_pinned && notification->pinned())) {
+       continue;
+     }
+ 
+-    ids.insert(notification->id());
++    removed_ids.insert(id);
+     scoped_refptr<NotificationDelegate> delegate = notification->delegate();
+ 
+-    // Remove notification before calling the Close method in case it calls
+-    // RemoveNotification reentrantly.
+-    notification_list_->RemoveNotification(notification->id());
+-
++    // Clear `visible_notifications_`, remove the notification, and refresh
++    // `visible_notifications_` before calling `Close()` in case it calls
++    // `RemoveNotification()` or inspects visible notifications reentrantly.
++    visible_notifications_.clear();
++    notification_list_->RemoveNotification(id);
++    visible_notifications_ =
++        notification_list_->GetVisibleNotifications(blockers_);
+     if (delegate.get()) {
+       delegate->Close(by_user);
+     }
+   }
+ 
+-  if (!ids.empty()) {
++  if (!removed_ids.empty()) {
+     visible_notifications_ =
+         notification_list_->GetVisibleNotifications(blockers_);
+   }
+-  for (const auto& id : ids) {
++  for (const auto& id : removed_ids) {
+     for (MessageCenterObserver& observer : observer_list_) {
+       observer.OnNotificationRemoved(id, by_user);
+     }
+@@ -584,35 +604,38 @@
+     const std::optional<int>& button_index,
+     const std::optional<std::u16string>& reply) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  // Copy `id` because observers or `delegate->Click()` can remove the
++  // notification (or destroy a view owning `id`) before this method returns.
++  const std::string copied_id(id);
+ 
+   // This method must be called under unlocked screen or if the notification is
+   // allowed on the lock screen.
+-  CHECK(lock_screen_controller_->IsNotificationAllowedOnLockScreen(id) ||
++  CHECK(lock_screen_controller_->IsNotificationAllowedOnLockScreen(copied_id) ||
+             !lock_screen_controller_->IsScreenLocked(),
+         base::NotFatalUntil::M163);
+ 
+   // Ensure the notification is still visible.
+-  if (!FindVisibleNotificationById(id)) {
++  if (!FindVisibleNotificationById(copied_id)) {
+     return;
+   }
+ 
+   if (HasMessageCenterView() && HasPopupNotifications()) {
+-    MarkSinglePopupAsShown(id, true);
++    MarkSinglePopupAsShown(copied_id, true);
+   }
+   for (MessageCenterObserver& observer : observer_list_) {
+-    observer.OnNotificationClicked(id, button_index, reply);
++    observer.OnNotificationClicked(copied_id, button_index, reply);
+   }
+ 
+   scoped_refptr<NotificationDelegate> delegate =
+-      notification_list_->GetNotificationDelegate(id);
++      notification_list_->GetNotificationDelegate(copied_id);
+   if (delegate) {
+     delegate->Click(button_index, reply);
+   }
+ 
+   if (const Notification* notification =
+-          notification_list_->GetNotificationById(id);
++          notification_list_->GetNotificationById(copied_id);
+       notification && notification->rich_notification_data().remove_on_click) {
+-    RemoveNotification(id, /*by_user=*/true);
++    RemoveNotification(copied_id, /*by_user=*/true);
+   }
+ }
+ 
+@@ -649,12 +672,14 @@
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   Notification* notification = notification_list_->GetNotificationById(id);
+ 
++  scoped_refptr<NotificationDelegate> delegate =
++      notification ? notification->delegate() : nullptr;
+   bool handled_by_delegate =
+-      notification && notification->delegate() &&
++      delegate &&
+       (notification->rich_notification_data().settings_button_handler ==
+        SettingsButtonHandler::DELEGATE);
+   if (handled_by_delegate) {
+-    notification->delegate()->SettingsClick();
++    delegate->SettingsClick();
+   }
+ 
+   for (MessageCenterObserver& observer : observer_list_) {
+@@ -664,12 +689,10 @@
+ 
+ void MessageCenterImpl::ClickOnSnoozeButton(const std::string& id) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+-  Notification* notification = notification_list_->GetNotificationById(id);
+-
+-  bool handled_by_delegate =
+-      notification && notification_list_->GetNotificationDelegate(id);
+-  if (handled_by_delegate) {
+-    notification->delegate()->SnoozeButtonClicked();
++  scoped_refptr<NotificationDelegate> delegate =
++      notification_list_->GetNotificationDelegate(id);
++  if (delegate) {
++    delegate->SnoozeButtonClicked();
+   }
+ }
+ 
+@@ -677,9 +700,12 @@
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   Notification* notification = notification_list_->GetNotificationById(id);
+ 
+-  if (notification && notification->delegate()) {
+-    notification->delegate()->DisableNotification();
+-    RemoveNotificationsForNotifierId(notification->notifier_id());
++  scoped_refptr<NotificationDelegate> delegate =
++      notification ? notification->delegate() : nullptr;
++  if (delegate) {
++    const NotifierId notifier_id = notification->notifier_id();
++    delegate->DisableNotification();
++    RemoveNotificationsForNotifierId(notifier_id);
+   }
+ }
+ 
+@@ -690,14 +716,18 @@
+     return;
+   }
+ 
++  // Copy `id` because observers or `RemoveNotification()` may destroy its
++  // owner before this method finishes notifying observers.
++  const std::string copied_id(id);
+   if (HasMessageCenterView()) {
+-    notification_list_->MarkSinglePopupAsShown(id, mark_notification_as_read);
++    notification_list_->MarkSinglePopupAsShown(copied_id,
++                                               mark_notification_as_read);
+     for (MessageCenterObserver& observer : observer_list_) {
+-      observer.OnNotificationUpdated(id);
+-      observer.OnNotificationPopupShown(id, mark_notification_as_read);
++      observer.OnNotificationUpdated(copied_id);
++      observer.OnNotificationPopupShown(copied_id, mark_notification_as_read);
+     }
+   } else {
+-    RemoveNotification(id, false);
++    RemoveNotification(copied_id, false);
+   }
+ }
+ 
+diff --git a/ui/message_center/notification_list.cc b/ui/message_center/notification_list.cc
+index 0269734..cd7df63f 100644
+--- a/ui/message_center/notification_list.cc
++++ b/ui/message_center/notification_list.cc
+@@ -172,7 +172,11 @@
+ }
+ 
+ void NotificationList::RemoveNotification(const std::string& id) {
+-  EraseNotification(GetNotification(id));
++  auto iter = GetNotification(id);
++  if (iter == notifications_.end()) {
++    return;
++  }
++  EraseNotification(iter);
+ }
+ 
+ NotificationList::Notifications NotificationList::GetNotifications() const {
 diff --git a/ui/ozone/platform/wayland/host/wayland_clipboard.cc b/ui/ozone/platform/wayland/host/wayland_clipboard.cc
 index e98ef4a..e1755761 100644
 --- a/ui/ozone/platform/wayland/host/wayland_clipboard.cc
