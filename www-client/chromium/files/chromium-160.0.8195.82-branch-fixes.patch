@@ -1,11 +1,11 @@
 Chromium 160.0.8195.82 + the later changes of its release branch, up to
-dba447c893b09ac2e29a8663791243d38835ce95 (refs/branch-heads/8195@{#1961}), for the
+74e100fa828f6c4588dfd059a47844ca6b1b94ba (refs/branch-heads/8195@{#1966}), for the
 160.0.8195.82 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.82.patch). The newest change it carries is
-8195@{#1961}.
+8195@{#1966}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.82..dba447c893b0 and the
-dependency whose DEPS revision changed: ANGLE f427441bf911..d605df4d2681 (under
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.82..74e100fa828f and the
+dependency whose DEPS revision changed: ANGLE f427441bf911..afee95e89839 (under
 third_party/angle/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
 (filter.py --branch-fixes, against the 160.0.8195.82 tree's files): left out are files not
 in the release tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN
@@ -20,12 +20,15 @@ Commits contributing to it (oldest first):
   2bf7371d1a32 Roll commits from side projects in M160 (ANGLE f427441bf911..d605df4d2681, 8195@{#1952})
   67f5846f393e [M160] Invalidate :in-range/:out-of-range when willValidate() changes (8195@{#1956})
   dba447c893b0 [M160] Make AttemptFastKillForDiscard safe across process exits (8195@{#1961})
+  fffe5f2d4679 [M160] [History] Fix crash when clicking Sync history on Android WebUI (8195@{#1963})
+  74e100fa828f Roll commits from side projects in M160 (ANGLE d605df4d2681..afee95e89839, 8195@{#1966})
 Dependency commits of those rolls that touch kept files:
   d139d997ddba [M160] GL: Flush before reallocating FBO attachments (ANGLE: include/platform/autogen/FeaturesGL_autogen.h, include/platform/gl_features.json, src/libANGLE/renderer/gl/BlitGL.cpp, src/libANGLE/renderer/gl/ContextGL.cpp, src/libANGLE/renderer/gl/RenderbufferGL.cpp, src/libANGLE/renderer/gl/RendererGL.cpp, src/libANGLE/renderer/gl/RendererGL.h, src/libANGLE/renderer/gl/StateManagerGL.cpp, src/libANGLE/renderer/gl/StateManagerGL.h, src/libANGLE/renderer/gl/StateManagerGL_unittest.cpp, src/libANGLE/renderer/gl/TextureGL.cpp, src/libANGLE/renderer/gl/egl/SurfaceEGL.cpp, src/libANGLE/renderer/gl/renderergl_utils.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   d605df4d2681 [M160] End active transform feedback on object destruction (ANGLE: src/libANGLE/TransformFeedback.cpp, src/libANGLE/renderer/gl/TransformFeedbackGL.cpp, src/libANGLE/renderer/vulkan/ContextVk.cpp, src/libANGLE/renderer/vulkan/ContextVk.h, src/libANGLE/renderer/vulkan/TransformFeedbackVk.cpp, src/libANGLE/renderer/vulkan/vk_helpers.h)
+  afee95e89839 [M160] Make multidraws with zero counts no-ops (ANGLE: src/libANGLE/Context.cpp, src/libANGLE/Context.h, src/libANGLE/Context.inl.h)
 
 Checked: applies to the 160.0.8195.82 tree; every patched file is byte-identical to its
-version at dba447c893b0 (or ANGLE's d605df4d2681).
+version at 74e100fa828f (or ANGLE's afee95e89839).
 
 Apply with git apply.
 
@@ -596,6 +599,90 @@ index 015e823..8c97fbe 100644
  
    std::unique_ptr<CaptionBubbleSessionObserver> web_contents_observer_;
  };
+diff --git a/chrome/browser/ui/webui/history/BUILD.gn b/chrome/browser/ui/webui/history/BUILD.gn
+index 07513aff..2a473b1 100644
+--- a/chrome/browser/ui/webui/history/BUILD.gn
++++ b/chrome/browser/ui/webui/history/BUILD.gn
+@@ -139,6 +139,13 @@
+     "//url",
+   ]
+ 
++  if (is_android) {
++    deps += [
++      "//chrome/browser/signin",
++      "//components/signin/public/base",
++      "//ui/android",
++    ]
++  }
+   if (!is_android) {
+     sources += [
+       "browsing_history_handler_unittest.cc",
+diff --git a/chrome/browser/ui/webui/history/browsing_history_handler.cc b/chrome/browser/ui/webui/history/browsing_history_handler.cc
+index 185ea54..4f18fc5 100644
+--- a/chrome/browser/ui/webui/history/browsing_history_handler.cc
++++ b/chrome/browser/ui/webui/history/browsing_history_handler.cc
+@@ -109,6 +109,8 @@
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/jni_android.h"
++#include "chrome/browser/signin/android/signin_bridge.h"
++#include "chrome/browser/signin/android/signin_bridge_factory.h"
+ #include "ui/android/window_android.h"
+ 
+ // Must come after all headers that specialize FromJniType() / ToJniType().
+@@ -723,25 +725,40 @@
+ 
+ void BrowsingHistoryHandler::TurnOnHistorySync(
+     history::mojom::AccessPoint access_point) {
+-#if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
++#if !BUILDFLAG(IS_CHROMEOS)
++  signin_metrics::AccessPoint signin_access_point;
++  switch (access_point) {
++    case history::mojom::AccessPoint::kRecentTabs:
++      signin_access_point = signin_metrics::AccessPoint::kRecentTabs;
++      break;
++    case history::mojom::AccessPoint::kHistoryPage:
++      signin_access_point = signin_metrics::AccessPoint::kHistoryPage;
++      break;
++  }
++#if BUILDFLAG(IS_ANDROID)
++  ui::WindowAndroid* window =
++      web_contents_ ? web_contents_->GetTopLevelNativeWindow() : nullptr;
++  if (!window) {
++    DLOG(WARNING)
++        << "Cannot turn on history sync: TopLevelNativeWindow is null";
++    return;
++  }
++  if (SigninBridge* signin_bridge =
++          SigninBridgeFactory::GetForProfile(profile_)) {
++    signin_bridge->StartSigninAndHistorySyncFlow(window, profile_,
++                                                 signin_access_point);
++  }
++#else
+   BrowserWindowInterface* browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
+   if (browser) {
+-    signin_metrics::AccessPoint signin_access_point;
+-    switch (access_point) {
+-      case history::mojom::AccessPoint::kRecentTabs:
+-        signin_access_point = signin_metrics::AccessPoint::kRecentTabs;
+-        break;
+-      case history::mojom::AccessPoint::kHistoryPage:
+-        signin_access_point = signin_metrics::AccessPoint::kHistoryPage;
+-        break;
+-    }
+     signin_ui_util::SignInAndEnableHistorySync(browser, profile_,
+                                                signin_access_point);
+   }
++#endif
+ #else
+-  // This is not expected to be called on Android or ChromeOS as history sync
+-  // promos are disabled on those platforms.
++  // This is not expected to be called on ChromeOS as history sync promos are
++  // disabled on that platform.
+   NOTREACHED();
+ #endif
+ }
 diff --git a/extensions/browser/api/messaging/message_service_bindings.cc b/extensions/browser/api/messaging/message_service_bindings.cc
 index b64f24d..120e2d4 100644
 --- a/extensions/browser/api/messaging/message_service_bindings.cc
@@ -1371,6 +1458,178 @@ index bfbd0b8..08d1ae1 100644
          }
      ]
  }
+diff --git a/third_party/angle/src/libANGLE/Context.cpp b/third_party/angle/src/libANGLE/Context.cpp
+index 53641ed..60450ce 100644
+--- a/third_party/angle/src/libANGLE/Context.cpp
++++ b/third_party/angle/src/libANGLE/Context.cpp
+@@ -6955,7 +6955,7 @@
+                               const GLsizei *counts,
+                               GLsizei drawcount)
+ {
+-    if (noopMultiDraw(drawcount))
++    if (noopMultiDraw(mode, counts, drawcount))
+     {
+         ANGLE_CONTEXT_TRY(mImplementation->handleNoopDrawEvent());
+         return;
+@@ -6971,7 +6971,7 @@
+                                        const GLsizei *instanceCounts,
+                                        GLsizei drawcount)
+ {
+-    if (noopMultiDraw(drawcount))
++    if (noopMultiDrawInstanced(mode, counts, instanceCounts, drawcount))
+     {
+         ANGLE_CONTEXT_TRY(mImplementation->handleNoopDrawEvent());
+         return;
+@@ -6987,7 +6987,7 @@
+                                       GLsizei drawcount,
+                                       GLsizei stride)
+ {
+-    if (noopMultiDraw(drawcount))
++    if (noopMultiDrawIndirect(drawcount))
+     {
+         ANGLE_CONTEXT_TRY(mImplementation->handleNoopDrawEvent());
+         return;
+@@ -7005,7 +7005,7 @@
+                                 const GLvoid *const *indices,
+                                 GLsizei drawcount)
+ {
+-    if (noopMultiDraw(drawcount))
++    if (noopMultiDraw(mode, counts, drawcount))
+     {
+         ANGLE_CONTEXT_TRY(mImplementation->handleNoopDrawEvent());
+         return;
+@@ -7023,7 +7023,7 @@
+                                          const GLsizei *instanceCounts,
+                                          GLsizei drawcount)
+ {
+-    if (noopMultiDraw(drawcount))
++    if (noopMultiDrawInstanced(mode, counts, instanceCounts, drawcount))
+     {
+         ANGLE_CONTEXT_TRY(mImplementation->handleNoopDrawEvent());
+         return;
+@@ -7040,7 +7040,7 @@
+                                         GLsizei drawcount,
+                                         GLsizei stride)
+ {
+-    if (noopMultiDraw(drawcount))
++    if (noopMultiDrawIndirect(drawcount))
+     {
+         ANGLE_CONTEXT_TRY(mImplementation->handleNoopDrawEvent());
+         return;
+@@ -7137,7 +7137,7 @@
+                                                    const GLuint *baseInstances,
+                                                    GLsizei drawcount)
+ {
+-    if (noopMultiDraw(drawcount))
++    if (noopMultiDrawInstanced(mode, counts, instanceCounts, drawcount))
+     {
+         ANGLE_CONTEXT_TRY(mImplementation->handleNoopDrawEvent());
+         return;
+@@ -7167,7 +7167,7 @@
+                                                                const GLuint *baseInstances,
+                                                                GLsizei drawcount)
+ {
+-    if (noopMultiDraw(drawcount))
++    if (noopMultiDrawInstanced(mode, counts, instanceCounts, drawcount))
+     {
+         ANGLE_CONTEXT_TRY(mImplementation->handleNoopDrawEvent());
+         return;
+diff --git a/third_party/angle/src/libANGLE/Context.h b/third_party/angle/src/libANGLE/Context.h
+index 2787f53..42173b6 100644
+--- a/third_party/angle/src/libANGLE/Context.h
++++ b/third_party/angle/src/libANGLE/Context.h
+@@ -917,7 +917,12 @@
+     bool noopDrawProgram() const;
+     bool noopDraw(PrimitiveMode mode, GLsizei count) const;
+     bool noopDrawInstanced(PrimitiveMode mode, GLsizei count, GLsizei instanceCount) const;
+-    bool noopMultiDraw(GLsizei drawcount) const;
++    bool noopMultiDraw(PrimitiveMode mode, const GLsizei *counts, GLsizei drawcount) const;
++    bool noopMultiDrawInstanced(PrimitiveMode mode,
++                                const GLsizei *counts,
++                                const GLsizei *instanceCounts,
++                                GLsizei drawcount) const;
++    bool noopMultiDrawIndirect(GLsizei drawcount) const;
+ 
+     bool isClearBufferMaskedOut(GLenum buffer,
+                                 GLint drawbuffer,
+diff --git a/third_party/angle/src/libANGLE/Context.inl.h b/third_party/angle/src/libANGLE/Context.inl.h
+index c0fcf6c..387e18e 100644
+--- a/third_party/angle/src/libANGLE/Context.inl.h
++++ b/third_party/angle/src/libANGLE/Context.inl.h
+@@ -37,6 +37,7 @@
+     {PrimitiveMode::LineStripAdjacency, 2},
+     {PrimitiveMode::TrianglesAdjacency, 3},
+     {PrimitiveMode::TriangleStripAdjacency, 3},
++    {PrimitiveMode::Patches, 1},
+ }};
+ 
+ // All bits except |DIRTY_BIT_READ_FRAMEBUFFER_BINDING| because |mDrawDirtyObjects| does not contain
+@@ -115,7 +116,64 @@
+     return noopDraw(mode, count);
+ }
+ 
+-ANGLE_INLINE bool Context::noopMultiDraw(GLsizei drawcount) const
++ANGLE_INLINE bool Context::noopMultiDraw(PrimitiveMode mode,
++                                         const GLsizei *counts,
++                                         GLsizei drawcount) const
++{
++    if (ANGLE_UNLIKELY(drawcount < 1))
++    {
++        return true;
++    }
++
++    if (isWebGL())
++    {
++        const GLsizei minCount = kMinimumPrimitiveCounts[mode];
++        for (GLsizei drawID = 0; drawID < drawcount; ++drawID)
++        {
++            // SAFETY: `counts` is an array for number of indices for the draws.
++            if (ANGLE_LIKELY(ANGLE_UNSAFE_BUFFERS(counts[drawID]) >= minCount))
++            {
++                return noopDrawProgram();
++            }
++        }
++
++        return true;
++    }
++
++    return noopDrawProgram();
++}
++
++ANGLE_INLINE bool Context::noopMultiDrawInstanced(PrimitiveMode mode,
++                                                  const GLsizei *counts,
++                                                  const GLsizei *instanceCounts,
++                                                  GLsizei drawcount) const
++{
++    if (ANGLE_UNLIKELY(drawcount < 1))
++    {
++        return true;
++    }
++
++    if (isWebGL())
++    {
++        const GLsizei minCount = kMinimumPrimitiveCounts[mode];
++        for (GLsizei drawID = 0; drawID < drawcount; ++drawID)
++        {
++            // SAFETY: `counts` and `instanceCounts` are arrays for number of indices and instances
++            // for the draws.
++            if (ANGLE_LIKELY(ANGLE_UNSAFE_BUFFERS(counts[drawID]) >= minCount &&
++                             ANGLE_UNSAFE_BUFFERS(instanceCounts[drawID]) >= 1))
++            {
++                return noopDrawProgram();
++            }
++        }
++
++        return true;
++    }
++
++    return noopDrawProgram();
++}
++
++ANGLE_INLINE bool Context::noopMultiDrawIndirect(GLsizei drawcount) const
+ {
+     if (ANGLE_UNLIKELY(drawcount < 1))
+     {
 diff --git a/third_party/angle/src/libANGLE/TransformFeedback.cpp b/third_party/angle/src/libANGLE/TransformFeedback.cpp
 index 8f4b40b..679d60a 100644
 --- a/third_party/angle/src/libANGLE/TransformFeedback.cpp
