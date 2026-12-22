@@ -1,0 +1,83 @@
+Security fix for restricted crbug 584003902 "[vulkan] Use pending serial when recycling
+recording context on submit": when vkQueueSubmit() failed with VK_ERROR_DEVICE_LOST, Dawn's
+Vulkan queue unwound before incrementing the submitted serial, so RecycleRecordingContext()
+tracked the previous serial and reset and re-began command buffers that were still pending
+before WaitForIdleForDestruction() waited for the queue. The pending serial is now captured up
+front for the recycling, and a failed submit's fence goes through the FencedDeleter instead
+of back into the unused fences.
+
+From Dawn main d9f52b5652eceacdd244e4a27e3e055651877cd0, merged to Dawn's chromium/8219 (161)
+as ddf8ab753e5956880ede1a491493e5aa4e0d4049 but not to chromium/8195 (160 pins
+cd843746054657d3b9fe615f830b0fa1bd4e4cf4): the pending M160 cherry-pick, Dawn CL 374455 (the
+same change as main's, wrapped for 160's line), with paths under third_party/dawn/. Drop this
+patch once 160's Dawn has the fix.
+
+diff --git a/third_party/dawn/src/dawn/native/vulkan/QueueVk.cpp b/third_party/dawn/src/dawn/native/vulkan/QueueVk.cpp
+index d92a5f7..7f741e0 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/QueueVk.cpp
++++ b/third_party/dawn/src/dawn/native/vulkan/QueueVk.cpp
+@@ -301,12 +301,17 @@
+ 
+     Device* device = ToBackend(GetDevice());
+ 
++    // Capture the pending command serial before IncrementLastSubmittedCommandSerial() so that
++    // RecycleRecordingContext() tracks against this submission's serial whether submission
++    // succeeds or fails early.
++    const ExecutionSerial pendingSerial = GetPendingCommandSerial();
++
+     // Ensure that after calling this method we have a fresh recording context even if one of the
+     // DAWN_TRY calls below fail.
+-    absl::Cleanup recycleContext = [&]() {
++    absl::Cleanup recycleContext = [&, pendingSerial]() {
+         std::ignore = GetDevice()->ConsumedError(
+-            RecycleRecordingContext(), "Recycling recording context after submit failed for %s",
+-            this);
++            RecycleRecordingContext(pendingSerial),
++            "Recycling recording context after submit failed for %s", this);
+     };
+ 
+     if (!mRecordingContext.mappableBuffersForEagerTransition.empty()) {
+@@ -347,10 +352,10 @@
+         DAWN_TRY_WITH_CLEANUP(
+             CheckVkSuccess(device->fn.QueueSubmit(mQueue, 1, &submitInfo, fence), "vkQueueSubmit"),
+             {
+-                // If submitting to the queue fails, move the fence back into the unused fence
+-                // list, as if it were never acquired. Not doing so would leak the fence since
+-                // it would be neither in the unused list nor in the in-flight list.
+-                mUnusedFences->push_back(fence);
++                // On VK_ERROR_DEVICE_LOST, the fence may still be associated with a pending queue
++                // operation until the queue is idle. Defer destruction via FencedDeleter instead
++                // of returning it to mUnusedFences where it could be reset while still in flight.
++                device->GetFencedDeleter()->DeleteWhenUnused(fence);
+             });
+     }
+     timer.RecordMicroseconds("Vulkan.VkQueueSubmitUS");
+@@ -372,13 +377,11 @@
+     return {};
+ }
+ 
+-MaybeError Queue::RecycleRecordingContext() {
+-    ExecutionSerial lastSubmittedSerial = GetLastSubmittedCommandSerial();
+-
++MaybeError Queue::RecycleRecordingContext(ExecutionSerial pendingSerial) {
+     for (size_t i = 0; i < mRecordingContext.commandBufferList.size(); ++i) {
+         CommandPoolAndBuffer commands = {mRecordingContext.commandPoolList[i],
+                                          mRecordingContext.commandBufferList[i]};
+-        TrackSerialTask(QueuePriority::UserVisible, lastSubmittedSerial, [commands, this]() {
++        TrackSerialTask(QueuePriority::UserVisible, pendingSerial, [commands, this]() {
+             Device* device = ToBackend(GetDevice());
+             VkDevice vkDevice = device->GetVkDevice();
+ 
+diff --git a/third_party/dawn/src/dawn/native/vulkan/QueueVk.h b/third_party/dawn/src/dawn/native/vulkan/QueueVk.h
+index 8698d4a..5906520 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/QueueVk.h
++++ b/third_party/dawn/src/dawn/native/vulkan/QueueVk.h
+@@ -69,7 +69,7 @@
+     void ForceEventualFlushOfCommands() override;
+     MaybeError WaitForIdleForDestructionImpl() override;
+     MaybeError SubmitPendingCommandsImpl() override;
+-    MaybeError RecycleRecordingContext();
++    MaybeError RecycleRecordingContext(ExecutionSerial pendingSerial);
+     void DestroyImpl(DestroyReason reason) override;
+ 
+     // Dawn API
