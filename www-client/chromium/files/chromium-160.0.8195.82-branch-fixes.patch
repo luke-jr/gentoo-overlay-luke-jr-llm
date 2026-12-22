@@ -1,10 +1,10 @@
 Chromium 160.0.8195.82 + the later changes of its release branch, up to
-67f5846f393e01183faadb4717d3309256dd8b06 (refs/branch-heads/8195@{#1956}), for the
+dba447c893b09ac2e29a8663791243d38835ce95 (refs/branch-heads/8195@{#1961}), for the
 160.0.8195.82 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.60-to-160.0.8195.82.patch). The newest change it carries is
-8195@{#1956}.
+8195@{#1961}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.82..67f5846f393e and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.82..dba447c893b0 and the
 dependency whose DEPS revision changed: ANGLE f427441bf911..d605df4d2681 (under
 third_party/angle/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
 (filter.py --branch-fixes, against the 160.0.8195.82 tree's files): left out are files not
@@ -19,12 +19,13 @@ Commits contributing to it (oldest first):
   72ac92d2aea0 [M160] [Extensions] Isolate PDF processes from extensions (8195@{#1951})
   2bf7371d1a32 Roll commits from side projects in M160 (ANGLE f427441bf911..d605df4d2681, 8195@{#1952})
   67f5846f393e [M160] Invalidate :in-range/:out-of-range when willValidate() changes (8195@{#1956})
+  dba447c893b0 [M160] Make AttemptFastKillForDiscard safe across process exits (8195@{#1961})
 Dependency commits of those rolls that touch kept files:
   d139d997ddba [M160] GL: Flush before reallocating FBO attachments (ANGLE: include/platform/autogen/FeaturesGL_autogen.h, include/platform/gl_features.json, src/libANGLE/renderer/gl/BlitGL.cpp, src/libANGLE/renderer/gl/ContextGL.cpp, src/libANGLE/renderer/gl/RenderbufferGL.cpp, src/libANGLE/renderer/gl/RendererGL.cpp, src/libANGLE/renderer/gl/RendererGL.h, src/libANGLE/renderer/gl/StateManagerGL.cpp, src/libANGLE/renderer/gl/StateManagerGL.h, src/libANGLE/renderer/gl/StateManagerGL_unittest.cpp, src/libANGLE/renderer/gl/TextureGL.cpp, src/libANGLE/renderer/gl/egl/SurfaceEGL.cpp, src/libANGLE/renderer/gl/renderergl_utils.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
   d605df4d2681 [M160] End active transform feedback on object destruction (ANGLE: src/libANGLE/TransformFeedback.cpp, src/libANGLE/renderer/gl/TransformFeedbackGL.cpp, src/libANGLE/renderer/vulkan/ContextVk.cpp, src/libANGLE/renderer/vulkan/ContextVk.h, src/libANGLE/renderer/vulkan/TransformFeedbackVk.cpp, src/libANGLE/renderer/vulkan/vk_helpers.h)
 
 Checked: applies to the 160.0.8195.82 tree; every patched file is byte-identical to its
-version at 67f5846f393e (or ANGLE's d605df4d2681).
+version at dba447c893b0 (or ANGLE's d605df4d2681).
 
 Apply with git apply.
 
@@ -233,6 +234,249 @@ index 71c12d48..147f18d 100644
    // Only add the process to the map if the SiteInstance's site URL is a
    // chrome-extension:// URL. This includes hosted apps, except in rare cases
    // that a URL in the hosted app's extent is not treated as a hosted app (e.g.,
+diff --git a/chrome/browser/resource_coordinator/utils.cc b/chrome/browser/resource_coordinator/utils.cc
+index f29e194..114614ee 100644
+--- a/chrome/browser/resource_coordinator/utils.cc
++++ b/chrome/browser/resource_coordinator/utils.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/resource_coordinator/utils.h"
+ 
+ #include "base/check.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+@@ -16,13 +17,54 @@
+ #include "components/performance_manager/public/performance_manager.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/common/child_process_id.h"
+ #include "content/public/common/content_features.h"
++#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+ #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+ #include "third_party/blink/public/mojom/frame/sudden_termination_disabler_type.mojom.h"
+ 
+ namespace resource_coordinator {
+ 
++namespace {
++
++// Shutting down a process synchronously notifies process-exit observers,
++// which can close, detach, discard, or navigate the tab. Returns the main
++// frame if it is still the one AttemptFastKillForDiscard() was asked to fast
++// kill and the caller still wants to proceed, or nullptr otherwise.
++content::RenderFrameHost* GetMainFrameIfStillEligible(
++    const base::WeakPtr<content::WebContents>& weak_web_contents,
++    const content::WeakDocumentPtr& weak_main_document,
++    base::FunctionRef<bool()> should_continue) {
++  if (!weak_web_contents || weak_web_contents->WasDiscarded() ||
++      !should_continue()) {
++    return nullptr;
++  }
++  content::RenderFrameHost* rfh = weak_main_document.AsRenderFrameHostIfValid();
++  if (!rfh || rfh != weak_web_contents->GetPrimaryMainFrame() ||
++      !rfh->IsActive()) {
++    return nullptr;
++  }
++  return rfh;
++}
++
++bool MainFrameHostsProcess(content::RenderFrameHost* main_frame,
++                           content::RenderProcessHost* target) {
++  bool found = false;
++  main_frame->ForEachRenderFrameHostWithAction(
++      [&](content::RenderFrameHost* rfh) {
++        if (rfh->GetProcess() == target) {
++          found = true;
++          return content::RenderFrameHost::FrameIterationAction::kStop;
++        }
++        return content::RenderFrameHost::FrameIterationAction::kContinue;
++      });
++  return found;
++}
++
++}  // namespace
++
+ TabLifecycleUnitSource* GetTabLifecycleUnitSource() {
+   CHECK(g_browser_process, base::NotFatalUntil::M163);
+   auto* source = g_browser_process->resource_coordinator_parts()
+@@ -33,7 +75,8 @@
+ 
+ void AttemptFastKillForDiscard(
+     content::WebContents* web_contents,
+-    ::mojom::LifecycleUnitDiscardReason discard_reason) {
++    ::mojom::LifecycleUnitDiscardReason discard_reason,
++    base::FunctionRef<bool()> should_continue) {
+   content::RenderFrameHost* main_frame = web_contents->GetPrimaryMainFrame();
+   CHECK(main_frame);
+   content::RenderProcessHost* render_process_host = main_frame->GetProcess();
+@@ -60,7 +103,8 @@
+       !web_contents_discard_enabled ||
+       discard_reason != ::mojom::LifecycleUnitDiscardReason::URGENT;
+   bool has_before_unload = false;
+-  absl::flat_hash_set<content::RenderProcessHost*> subframe_processes;
++  const content::ChildProcessId main_process_id = render_process_host->GetID();
++  absl::flat_hash_set<content::ChildProcessId> subframe_process_ids;
+   main_frame->ForEachRenderFrameHost([&](content::RenderFrameHost* rfh) {
+     if (check_before_unload && rfh->GetSuddenTerminationDisablerState(
+                                    blink::mojom::SuddenTerminationDisablerType::
+@@ -69,19 +113,45 @@
+     }
+     content::RenderProcessHost* process = rfh->GetProcess();
+     if (process && process != render_process_host) {
+-      subframe_processes.insert(process);
++      subframe_process_ids.insert(process->GetID());
+     }
+   });
+ 
++  AttemptFastKillForDiscardResult result =
++      AttemptFastKillForDiscardResult::kSkipped;
++  absl::Cleanup record_result = [&]() {
++    base::UmaHistogramEnumeration("Discarding.AttemptFastKillForDiscardResult",
++                                  result);
++  };
++
+   const bool should_skip_unload = allow_skip_unload && !has_before_unload;
+-  if (web_contents_discard_enabled) {
++  if (web_contents_discard_enabled && !subframe_process_ids.empty()) {
++    base::WeakPtr<content::WebContents> weak_web_contents =
++        web_contents->GetWeakPtr();
++    // Track the main frame's document rather than its RenderFrameHost so that
++    // both the deletion of the RenderFrameHost and a cross-document navigation
++    // committing in it are detected.
++    const content::WeakDocumentPtr weak_main_document =
++        main_frame->GetWeakDocumentPtr();
++
+     // Attempt fast shutdown for any dedicated out-of-process iframe (OOPIF)
+     // processes before shutting down the main frame process. Shutting down the
+     // main frame process triggers RenderProcessGone() -> ResetChildren(), which
+     // would detach child frames and prevent
+     // GetOutermostMainFrameCountForFastShutdown from associating the OOPIF
+     // process with this tab's active main frame.
+-    for (content::RenderProcessHost* process : subframe_processes) {
++    bool any_subframe_killed = false;
++    for (content::ChildProcessId process_id : subframe_process_ids) {
++      content::RenderProcessHost* process =
++          content::RenderProcessHost::FromID(process_id);
++      // Intentionally skip processes that are no longer reachable from
++      // `main_frame` after an earlier OOPIF shutdown (e.g. nested OOPIFs
++      // detached when their parent OOPIF exited, or processes moved elsewhere).
++      if (!process || process->IsDeletingSoon() ||
++          (any_subframe_killed &&
++           !MainFrameHostsProcess(main_frame, process))) {
++        continue;
++      }
+       bool subframe_killed = process->FastShutdownIfPossible(
+           1u, /*skip_unload_handlers=*/false,
+           /*ignore_workers=*/false,
+@@ -89,30 +159,45 @@
+           /*ignore_pending_reuse=*/false,
+           /*use_outermost_main_frame_check=*/true);
+       if (!subframe_killed && should_skip_unload) {
+-        process->FastShutdownIfPossible(
++        subframe_killed = process->FastShutdownIfPossible(
+             1u, /*skip_unload_handlers=*/true,
+             /*ignore_workers=*/should_ignore_workers,
+             /*ignore_keep_alive=*/false,
+             /*ignore_pending_reuse=*/false,
+             /*use_outermost_main_frame_check=*/true);
+       }
++      if (subframe_killed) {
++        any_subframe_killed = true;
++        main_frame = GetMainFrameIfStillEligible(
++            weak_web_contents, weak_main_document, should_continue);
++        if (!main_frame) {
++          return;
++        }
++      }
++    }
++
++    // If any OOPIF was killed above, `main_frame` was revalidated after the
++    // last process shutdown, so it is safe to dereference here.
++    if (any_subframe_killed) {
++      render_process_host = content::RenderProcessHost::FromID(main_process_id);
++      if (!render_process_host || render_process_host->IsDeletingSoon() ||
++          main_frame->GetProcess() != render_process_host) {
++        return;
++      }
+     }
+   }
+ 
+   // Now try to fast-kill the main frame process, if it's just running a single
+   // tab.
+-  bool succeed = render_process_host->FastShutdownIfPossible(
+-      1u,
+-      /*skip_unload_handlers=*/false,
+-      /*ignore_workers=*/false,
+-      /*ignore_keep_alive=*/false,
+-      /*ignore_pending_reuse=*/false,
+-      /*use_outermost_main_frame_check=*/web_contents_discard_enabled);
+-  AttemptFastKillForDiscardResult result =
+-      succeed ? AttemptFastKillForDiscardResult::kKilled
+-              : AttemptFastKillForDiscardResult::kSkipped;
+-
+-  if (!succeed && should_skip_unload) {
++  if (render_process_host->FastShutdownIfPossible(
++          1u,
++          /*skip_unload_handlers=*/false,
++          /*ignore_workers=*/false,
++          /*ignore_keep_alive=*/false,
++          /*ignore_pending_reuse=*/false,
++          /*use_outermost_main_frame_check=*/web_contents_discard_enabled)) {
++    result = AttemptFastKillForDiscardResult::kKilled;
++  } else if (should_skip_unload) {
+     // We avoid fast shutdown on tabs with beforeunload handlers, as that is
+     // often an indication of unsaved user state.
+     if (render_process_host->FastShutdownIfPossible(
+@@ -134,9 +219,6 @@
+           kKilledWithoutUnloadHandlersAndWorkers;
+     }
+   }
+-
+-  base::UmaHistogramEnumeration("Discarding.AttemptFastKillForDiscardResult",
+-                                result);
+ }
+ 
+ content::WebContents* DiscardLeastImportantTab(
+diff --git a/chrome/browser/resource_coordinator/utils.h b/chrome/browser/resource_coordinator/utils.h
+index 7bab62a..ca300fc 100644
+--- a/chrome/browser/resource_coordinator/utils.h
++++ b/chrome/browser/resource_coordinator/utils.h
+@@ -7,6 +7,7 @@
+ 
+ #include <optional>
+ 
++#include "base/functional/function_ref.h"
+ #include "base/unguessable_token.h"
+ #include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
+ #include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom-forward.h"
+@@ -37,10 +38,23 @@
+ TabLifecycleUnitSource* GetTabLifecycleUnitSource();
+ 
+ // Attempts to fast kill the process hosting the main frame of `web_contents`
+-// if only hosting the main frame.
++// if only hosting the main frame. Note that fast-killing a renderer process
++// synchronously notifies process-exit observers, which may close, detach, or
++// destroy `web_contents`; callers must re-check their own state after this
++// function returns.
++//
++// When `features::kWebContentsDiscard` is enabled, `should_continue` is
++// consulted after each out-of-process iframe (OOPIF) process that is actually
++// shut down before the main frame's process. It is not consulted when no OOPIF
++// is shut down or after shutting down the main frame's process. No further
++// process is shut down once it returns false; callers can use it to stop the
++// fast kill when a process-exit observer changed state that only the caller
++// knows about (e.g. the tab was detached from its tab strip without destroying
++// `web_contents`).
+ void AttemptFastKillForDiscard(
+     content::WebContents* web_contents,
+-    ::mojom::LifecycleUnitDiscardReason discard_reason);
++    ::mojom::LifecycleUnitDiscardReason discard_reason,
++    base::FunctionRef<bool()> should_continue = +[] { return true; });
+ 
+ // Discards the least important tab that supports discarding under
+ // `discard_reason` and returns the discarded WebContents. Uses default
 diff --git a/chrome/browser/ui/views/accessibility/BUILD.gn b/chrome/browser/ui/views/accessibility/BUILD.gn
 index 9068df5..1fbfc9e 100644
 --- a/chrome/browser/ui/views/accessibility/BUILD.gn
