@@ -1,0 +1,1737 @@
+Chromium 160.0.8195.82 + the later changes of its release branch, up to
+2bf7371d1a32f543b30504b7b7e88ebab7e132fa (refs/branch-heads/8195@{#1952}), for the
+160.0.8195.82 tree (the chromium-160.0.8195.60-lite.tar.xz tarball, upgrade patches:
+chromium-160.0.8195.60-to-160.0.8195.82.patch). The newest change it carries is
+8195@{#1952}.
+
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.82..2bf7371d1a32 and the
+dependency whose DEPS revision changed: ANGLE f427441bf911..d605df4d2681 (under
+third_party/angle/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
+(filter.py --branch-fixes, against the 160.0.8195.82 tree's files): left out are files not
+in the release tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN
+files kept), translations other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer
+updates. chrome/VERSION (the branch's "Incrementing VERSION" commits after the 160.0.8195.82
+tag are not tags yet), the DEPS files and the stamp files stay at 160.0.8195.82.
+
+Commits contributing to it (oldest first):
+  767e7ff026c1 [M160] [EditContext] Disable EditContextBeforeInputForIme by default (8195@{#1947})
+  03f07a5dee86 [M160] Cache session ID and use WeakPtr in CaptionBubbleContextViews (8195@{#1948})
+  72ac92d2aea0 [M160] [Extensions] Isolate PDF processes from extensions (8195@{#1951})
+  2bf7371d1a32 Roll commits from side projects in M160 (ANGLE f427441bf911..d605df4d2681, 8195@{#1952})
+Dependency commits of those rolls that touch kept files:
+  d139d997ddba [M160] GL: Flush before reallocating FBO attachments (ANGLE: include/platform/autogen/FeaturesGL_autogen.h, include/platform/gl_features.json, src/libANGLE/renderer/gl/BlitGL.cpp, src/libANGLE/renderer/gl/ContextGL.cpp, src/libANGLE/renderer/gl/RenderbufferGL.cpp, src/libANGLE/renderer/gl/RendererGL.cpp, src/libANGLE/renderer/gl/RendererGL.h, src/libANGLE/renderer/gl/StateManagerGL.cpp, src/libANGLE/renderer/gl/StateManagerGL.h, src/libANGLE/renderer/gl/StateManagerGL_unittest.cpp, src/libANGLE/renderer/gl/TextureGL.cpp, src/libANGLE/renderer/gl/egl/SurfaceEGL.cpp, src/libANGLE/renderer/gl/renderergl_utils.cpp, util/autogen/angle_features_autogen.cpp, util/autogen/angle_features_autogen.h)
+  d605df4d2681 [M160] End active transform feedback on object destruction (ANGLE: src/libANGLE/TransformFeedback.cpp, src/libANGLE/renderer/gl/TransformFeedbackGL.cpp, src/libANGLE/renderer/vulkan/ContextVk.cpp, src/libANGLE/renderer/vulkan/ContextVk.h, src/libANGLE/renderer/vulkan/TransformFeedbackVk.cpp, src/libANGLE/renderer/vulkan/vk_helpers.h)
+
+Checked: applies to the 160.0.8195.82 tree; every patched file is byte-identical to its
+version at 2bf7371d1a32 (or ANGLE's d605df4d2681).
+
+Apply with git apply.
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 9bf9d52..a9ea65b 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -2464,15 +2464,15 @@
+     return true;
+   }
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+-  const content::SecurityPrincipal& security_principal =
+-      render_frame_host.GetSiteInstance()->GetSecurityPrincipal();
+-  if (security_principal.SchemeIs(extensions::kExtensionScheme)) {
++  if (extensions::ExtensionId extension_id =
++          extensions::util::GetExtensionIdFromFrame(&render_frame_host);
++      !extension_id.empty()) {
+     content::BrowserContext* browser_context =
+         render_frame_host.GetBrowserContext();
+     const extensions::Extension* extension =
+         extensions::ExtensionRegistry::Get(browser_context)
+             ->enabled_extensions()
+-            .GetByID(extensions::ExtensionId(security_principal.GetHost()));
++            .GetByID(extension_id);
+     if (!extension) {
+       return false;
+     }
+@@ -6993,50 +6993,56 @@
+         // BUILDFLAG(IS_CHROMEOS)
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++  content::RenderProcessHost* render_process_host =
++      content::RenderProcessHost::FromID(render_process_id);
+   content::BrowserContext* browser_context =
+-      content::RenderProcessHost::FromID(render_process_id)
+-          ->GetBrowserContext();
++      render_process_host->GetBrowserContext();
+   if (ChromeContentBrowserClientExtensionsPart::AreExtensionsDisabledForProfile(
+           browser_context)) {
+     return;
+   }
+ 
+-  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+-  factories->emplace(
+-      extensions::kExtensionScheme,
+-      extensions::CreateExtensionURLLoaderFactory(
+-          content::ChildProcessId::FromUnsafeValue(render_process_id),
+-          render_frame_id));
++  // Dedicated PDF content processes are unprivileged and do not need
++  // chrome-extension://, extension file://, or extension chrome:// subresource
++  // factories (their PDF stream is delivered via a subresource override).
++  if (!render_process_host->IsPdf()) {
++    // TODO(crbug.com/379869738) Remove FromUnsafeValue.
++    factories->emplace(
++        extensions::kExtensionScheme,
++        extensions::CreateExtensionURLLoaderFactory(
++            content::ChildProcessId::FromUnsafeValue(render_process_id),
++            render_frame_id));
+ 
+-  const extensions::Extension* extension = nullptr;
+-  if (request_initiator_origin != std::nullopt) {
+-    extensions::ExtensionRegistry* registry =
+-        extensions::ExtensionRegistry::Get(
+-            Profile::FromBrowserContext(browser_context));
+-    CHECK(registry, base::NotFatalUntil::M163);
+-    extension = registry->enabled_extensions().GetExtensionOrAppByURL(
+-        request_initiator_origin->GetURL());
+-  }
++    const extensions::Extension* extension = nullptr;
++    if (request_initiator_origin != std::nullopt) {
++      extensions::ExtensionRegistry* registry =
++          extensions::ExtensionRegistry::Get(
++              Profile::FromBrowserContext(browser_context));
++      CHECK(registry, base::NotFatalUntil::M163);
++      extension = registry->enabled_extensions().GetExtensionOrAppByURL(
++          request_initiator_origin->GetURL());
++    }
+ 
+-  // For service worker contexts, we only allow file access. The remainder of
+-  // this code is used to allow extensions to access chrome:-scheme
+-  // resources, which we are moving away from.
+-  // TODO(crbug.com/40811448) Factories should not be created for unloaded
+-  // extensions.
+-  if (extension) {
+-    InitializeFileURLLoaderFactoryForExtension(
+-        render_process_id, browser_context, extension, factories);
+-  }
++    // For service worker contexts, we only allow file access. The remainder of
++    // this code is used to allow extensions to access chrome:-scheme
++    // resources, which we are moving away from.
++    // TODO(crbug.com/40811448) Factories should not be created for unloaded
++    // extensions.
++    if (extension) {
++      InitializeFileURLLoaderFactoryForExtension(
++          render_process_id, browser_context, extension, factories);
++    }
+ 
+-  // The chrome:// hosts allowed here and the ChildProcessSecurityPolicy grants
+-  // in ChromeExtensionWebContentsObserver::SetUpRenderFrameHost are both
+-  // defined by extensions::GetAllowedWebUIOrigins().
+-  if (web_contents) {
+-    AddChromeSchemeFactories(render_process_id, frame_host, web_contents,
+-                             extension, factories);
+-  } else {
+-    AddChromeSchemeFactoriesForWorker(browser_context, request_initiator_origin,
+-                                      factories);
++    // The chrome:// hosts allowed here and the ChildProcessSecurityPolicy
++    // grants in ChromeExtensionWebContentsObserver::SetUpRenderFrameHost are
++    // both defined by extensions::GetAllowedWebUIOrigins().
++    if (web_contents) {
++      AddChromeSchemeFactories(render_process_id, frame_host, web_contents,
++                               extension, factories);
++    } else {
++      AddChromeSchemeFactoriesForWorker(browser_context,
++                                        request_initiator_origin, factories);
++    }
+   }
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ 
+diff --git a/chrome/browser/chrome_content_browser_client_receiver_bindings.cc b/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
+index 98945fa..bcbdbb1 100644
+--- a/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
++++ b/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
+@@ -52,7 +52,6 @@
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/render_process_host.h"
+-#include "content/public/browser/security_principal.h"
+ #include "content/public/browser/service_worker_version_base_info.h"
+ #include "content/public/common/buildflags.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -78,8 +77,8 @@
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ #include "chrome/browser/extensions/chrome_extensions_browser_interface_binders.h"
+-#include "content/public/browser/site_instance.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extension_web_contents_observer.h"
+ #include "extensions/browser/extensions_browser_client.h"
+ #endif
+@@ -304,19 +303,17 @@
+   chrome::internal::PopulateChromeWebUIFrameBinders(map, render_frame_host);
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+-  if (!render_frame_host->GetSiteInstance()->GetSecurityPrincipal().SchemeIs(
+-          extensions::kExtensionScheme)) {
++  const extensions::ExtensionId extension_id =
++      extensions::util::GetExtensionIdFromFrame(render_frame_host);
++  if (extension_id.empty()) {
+     return;
+   }
+ 
+   content::BrowserContext* browser_context =
+       render_frame_host->GetProcess()->GetBrowserContext();
+-  auto* extension =
+-      extensions::ExtensionRegistry::Get(browser_context)
+-          ->enabled_extensions()
+-          .GetByID(extensions::ExtensionId(render_frame_host->GetSiteInstance()
+-                                               ->GetSecurityPrincipal()
+-                                               .GetHost()));
++  auto* extension = extensions::ExtensionRegistry::Get(browser_context)
++                        ->enabled_extensions()
++                        .GetByID(extension_id);
+   if (!extension)
+     return;
+   extensions::ExtensionsBrowserClient::Get()
+diff --git a/chrome/browser/extensions/chrome_content_browser_client_extensions_part.cc b/chrome/browser/extensions/chrome_content_browser_client_extensions_part.cc
+index 71c12d48..147f18d 100644
+--- a/chrome/browser/extensions/chrome_content_browser_client_extensions_part.cc
++++ b/chrome/browser/extensions/chrome_content_browser_client_extensions_part.cc
+@@ -425,6 +425,16 @@
+     return true;
+   }
+ 
++  // Dedicated PDF content processes are excluded from ProcessMap so they never
++  // receive extension privileges, even when their SiteInfo carries an
++  // extension site URL (e.g., chrome-extension://<id>/doc.pdf or
++  // blob:chrome-extension://<id>/...). Allow the commit here and rely on
++  // ChildProcessSecurityPolicyImpl::CanCommitOriginAndUrl() (checked
++  // separately) to validate the ProcessLock, which includes the `is_pdf` bit.
++  if (process_host->IsPdf()) {
++    return true;
++  }
++
+   // Most hosted apps (except for the Chrome Web Store) can commit anywhere.
+   // The Chrome Web Store should never commit outside its process, regardless of
+   // the other exceptions below.
+@@ -482,7 +492,7 @@
+   // capture SiteInstances for both extensions and hosted apps.
+   const Extension* extension =
+       GetEnabledExtensionFromSecurityPrincipal(profile, security_principal);
+-  if (extension &&
++  if (extension && !process_host->IsPdf() &&
+       !process_map->Contains(extension->id(), process_host->GetID())) {
+     return false;
+   }
+@@ -773,6 +783,10 @@
+     SiteInstance* site_instance) {
+   BrowserContext* context = site_instance->GetProcess()->GetBrowserContext();
+ 
++  if (site_instance->GetProcess()->IsPdf()) {
++    return;
++  }
++
+   // Only add the process to the map if the SiteInstance's site URL is a
+   // chrome-extension:// URL. This includes hosted apps, except in rare cases
+   // that a URL in the hosted app's extent is not treated as a hosted app (e.g.,
+diff --git a/chrome/browser/ui/views/accessibility/BUILD.gn b/chrome/browser/ui/views/accessibility/BUILD.gn
+index 9068df5..1fbfc9e 100644
+--- a/chrome/browser/ui/views/accessibility/BUILD.gn
++++ b/chrome/browser/ui/views/accessibility/BUILD.gn
+@@ -82,11 +82,18 @@
+ if (!is_android) {
+   source_set("unit_tests") {
+     testonly = true
+-    sources = [ "theme_tracking_non_accessible_image_view_unittest.cc" ]
++    sources = [
++      "caption_bubble_context_views_unittest.cc",
++      "theme_tracking_non_accessible_image_view_unittest.cc",
++    ]
+     deps = [
+       ":accessibility",
++      "//base/test:test_support",
++      "//chrome/test/base:chrome_render_view_host_test_harness",
++      "//content/public/browser",
+       "//testing/gtest",
+       "//ui/color:color_headers",
++      "//ui/gfx/geometry",
+       "//ui/views",
+       "//ui/views:test_support",
+     ]
+diff --git a/chrome/browser/ui/views/accessibility/caption_bubble_context_views.cc b/chrome/browser/ui/views/accessibility/caption_bubble_context_views.cc
+index 44fa068..3c8311ff 100644
+--- a/chrome/browser/ui/views/accessibility/caption_bubble_context_views.cc
++++ b/chrome/browser/ui/views/accessibility/caption_bubble_context_views.cc
+@@ -32,7 +32,8 @@
+ CaptionBubbleContextViews::CaptionBubbleContextViews(
+     content::WebContents* web_contents)
+     : CaptionBubbleContextBrowser(web_contents),
+-      web_contents_(web_contents),
++      web_contents_(web_contents->GetWeakPtr()),
++      session_id_(web_contents->GetBrowserContext()->UniqueId()),
+       web_contents_observer_(
+           std::make_unique<CaptionBubbleSessionObserverViews>(web_contents)) {}
+ 
+@@ -55,7 +56,7 @@
+ }
+ 
+ const std::string CaptionBubbleContextViews::GetSessionId() const {
+-  return web_contents_->GetBrowserContext()->UniqueId();
++  return session_id_;
+ }
+ 
+ void CaptionBubbleContextViews::Activate() {
+@@ -66,7 +67,8 @@
+   // in. Order matters: web contents needs to be active in order for the widget
+   // getter to work.
+   BrowserWindowInterface* browser =
+-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
++      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
++          web_contents_.get());
+   if (!browser) {
+     return;
+   }
+@@ -74,12 +76,11 @@
+   if (!tab_strip_model) {
+     return;
+   }
+-  int index = tab_strip_model->GetIndexOfWebContents(web_contents_);
++  int index = tab_strip_model->GetIndexOfWebContents(web_contents_.get());
+   if (index == TabStripModel::kNoTab) {
+     return;
+   }
+-  base::WeakPtr<content::WebContents> web_contents =
+-      web_contents_->GetWeakPtr();
++  base::WeakPtr<content::WebContents> web_contents = web_contents_;
+   // Activating a tab marked for reload can synchronously swap out its
+   // RenderFrameHost and destroy the DocumentService that owns `this`. Do not
+   // access `this` after `ActivateTabAt()`.
+@@ -99,9 +100,12 @@
+ }
+ 
+ bool CaptionBubbleContextViews::ShouldAvoidOverlap() const {
++  if (!web_contents_) {
++    return false;
++  }
+   // Avoid overlap if web_contents_ doesn't belong to a tab.
+   return !GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+-      web_contents_);
++      web_contents_.get());
+ }
+ 
+ std::unique_ptr<CaptionBubbleSessionObserver>
+@@ -122,6 +126,9 @@
+ }
+ 
+ void CaptionBubbleContextViews::OpenCaptionSettings() {
++  if (!web_contents_) {
++    return;
++  }
+   content::OpenURLParams params =
+       content::OpenURLParams::CreateBrowserInitiated(
+           GURL(GetCaptionSettingsUrl()),
+diff --git a/chrome/browser/ui/views/accessibility/caption_bubble_context_views.h b/chrome/browser/ui/views/accessibility/caption_bubble_context_views.h
+index 015e823..8c97fbe 100644
+--- a/chrome/browser/ui/views/accessibility/caption_bubble_context_views.h
++++ b/chrome/browser/ui/views/accessibility/caption_bubble_context_views.h
+@@ -7,7 +7,7 @@
+ 
+ #include <string>
+ 
+-#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "chrome/browser/accessibility/caption_bubble_context_browser.h"
+ 
+ namespace content {
+@@ -44,7 +44,8 @@
+  private:
+   void OpenCaptionSettings();
+ 
+-  raw_ptr<content::WebContents, AcrossTasksDanglingUntriaged> web_contents_;
++  const base::WeakPtr<content::WebContents> web_contents_;
++  const std::string session_id_;
+ 
+   std::unique_ptr<CaptionBubbleSessionObserver> web_contents_observer_;
+ };
+diff --git a/extensions/browser/api/messaging/message_service_bindings.cc b/extensions/browser/api/messaging/message_service_bindings.cc
+index b64f24d..120e2d4 100644
+--- a/extensions/browser/api/messaging/message_service_bindings.cc
++++ b/extensions/browser/api/messaging/message_service_bindings.cc
+@@ -127,6 +127,14 @@
+     const std::optional<ExtensionId>& source_endpoint_extension_id,
+     const PortContext& source_context,
+     bool allow_unprivileged_context) {
++  // Dedicated PDF content processes are never allowed to initiate extension
++  // messaging (for extensions, content/user scripts, or web pages).
++  if (process.IsPdf()) {
++    bad_message::ReceivedBadMessage(
++        &process, bad_message::EMF_INVALID_CHANNEL_SOURCE_TYPE);
++    return false;
++  }
++
+   switch (source_endpoint_type) {
+     case MessagingEndpoint::Type::kNativeApp:
+       // Requests for channels initiated by native applications don't originate
+@@ -250,6 +258,12 @@
+ // untrustworthy `source_context`).
+ bool IsValidSourceContext(RenderProcessHost& process,
+                           const PortContext& source_context) {
++  if (process.IsPdf()) {
++    bad_message::ReceivedBadMessage(
++        &process, bad_message::EMF_INVALID_CHANNEL_SOURCE_TYPE);
++    return false;
++  }
++
+   if (source_context.is_for_service_worker()) {
+     const PortContext::WorkerContext& worker_context =
+         source_context.worker.value();
+diff --git a/extensions/browser/extension_navigation_throttle.cc b/extensions/browser/extension_navigation_throttle.cc
+index 97c848c..6a397cd 100644
+--- a/extensions/browser/extension_navigation_throttle.cc
++++ b/extensions/browser/extension_navigation_throttle.cc
+@@ -14,7 +14,9 @@
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/navigation_throttle.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/security_principal.h"
++#include "content/public/browser/site_instance.h"
+ #include "content/public/browser/storage_partition_config.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
+@@ -22,6 +24,7 @@
+ #include "extensions/browser/extension_host_registry.h"
+ #include "extensions/browser/extension_navigation_registry.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extensions_browser_client.h"
+ #include "extensions/browser/url_request_util.h"
+ #include "extensions/browser/view_type_utils.h"
+@@ -136,11 +139,22 @@
+   return true;
+ }
+ 
++bool IsPdfNavigationInitiator(content::NavigationHandle& navigation_handle) {
++  if (content::SiteInstance* source_site_instance =
++          navigation_handle.GetSourceSiteInstance();
++      source_site_instance && source_site_instance->HasProcess() &&
++      source_site_instance->GetProcess()->IsPdf()) {
++    return true;
++  }
++  return util::IsPdfProcess(navigation_handle.GetInitiatorProcessId());
++}
++
+ }  // namespace
+ 
+ ExtensionNavigationThrottle::ExtensionNavigationThrottle(
+     content::NavigationThrottleRegistry& registry)
+-    : content::NavigationThrottle(registry) {}
++    : content::NavigationThrottle(registry),
++      is_pdf_initiator_(IsPdfNavigationInitiator(*navigation_handle())) {}
+ 
+ ExtensionNavigationThrottle::~ExtensionNavigationThrottle() = default;
+ 
+@@ -247,10 +261,17 @@
+   // Block all navigations to blob: or filesystem: URLs with extension
+   // origin from non-extension processes.  See https://crbug.com/40085339 and
+   // https://crbug.com/40091207.
++  content::SiteInstance* starting_site_instance =
++      navigation_handle()->GetStartingSiteInstance();
++  const bool starting_frame_is_pdf =
++      starting_site_instance->HasProcess() &&
++      starting_site_instance->GetProcess()->IsPdf();
+   const auto& starting_principal =
+-      navigation_handle()->GetStartingSiteInstance()->GetSecurityPrincipal();
++      starting_site_instance->GetSecurityPrincipal();
++  const bool is_pdf_initiator =
++      is_pdf_initiator_ || IsPdfNavigationInitiator(*navigation_handle());
+   bool current_frame_is_extension_process =
+-      starting_principal.SchemeIs(kExtensionScheme) &&
++      !starting_frame_is_pdf && starting_principal.SchemeIs(kExtensionScheme) &&
+       !!registry->enabled_extensions().GetByID(
+           ExtensionId(starting_principal.GetHost()));
+ 
+@@ -298,7 +319,8 @@
+     url_request_util::AllowCrossRendererResourceLoadHelper(
+         is_guest, target_extension, owner_extension,
+         storage_partition_config.partition_name(), url.GetPath(),
+-        navigation_handle()->GetPageTransition(), &allowed);
++        navigation_handle()->GetPageTransition(),
++        /*is_pdf_process=*/starting_frame_is_pdf || is_pdf_initiator, &allowed);
+     if (!allowed) {
+       return content::NavigationThrottle::BLOCK_REQUEST;
+     }
+@@ -330,7 +352,10 @@
+     // right one to use.
+     std::optional<url::Origin> initiator_origin;
+     if (navigation_handle()->GetInitiatorOrigin().has_value()) {
+-      initiator_origin = *navigation_handle()->GetInitiatorOrigin();
++      initiator_origin = is_pdf_initiator
++                             ? util::SanitizeInitiatorOriginForPdfProcess(
++                                   navigation_handle()->GetInitiatorOrigin())
++                             : navigation_handle()->GetInitiatorOrigin();
+     } else if (navigation_handle()->WasServerRedirect()) {
+       initiator_origin = upstream_origin;
+     }
+@@ -375,8 +400,14 @@
+   //   handlers in an allow list. For example, there are a variety of mechanisms
+   //   that can initiate navigations from the PDF viewer. The extension isn't
+   //   navigated, but the page that contains the PDF can be.
+-  const url::Origin& initiator_origin =
+-      navigation_handle()->GetInitiatorOrigin().value();
++  // Strip any extension initiator (or precursor) for dedicated PDF content
++  // processes so they cannot bypass MIME-handler, same-origin, or
++  // `web_accessible_resources` checks.
++  const url::Origin initiator_origin =
++      is_pdf_initiator ? util::SanitizeInitiatorOriginForPdfProcess(
++                             navigation_handle()->GetInitiatorOrigin())
++                             .value()
++                       : navigation_handle()->GetInitiatorOrigin().value();
+   if (initiator_origin.scheme() == kExtensionScheme &&
+       std::ranges::contains(MimeTypesHandler::GetMIMETypeAllowlist(),
+                             initiator_origin.host())) {
+diff --git a/extensions/browser/extension_navigation_throttle.h b/extensions/browser/extension_navigation_throttle.h
+index 1c757a6..83bb7a4 100644
+--- a/extensions/browser/extension_navigation_throttle.h
++++ b/extensions/browser/extension_navigation_throttle.h
+@@ -31,6 +31,11 @@
+  private:
+   // Shared throttle handler.
+   ThrottleCheckResult WillStartOrRedirectRequest();
++
++  // Captured at throttle creation so `noopener` navigations preserve whether
++  // they were initiated by a dedicated PDF content process even if that
++  // process exits before a redirect.
++  const bool is_pdf_initiator_;
+ };
+ 
+ }  // namespace extensions
+diff --git a/extensions/browser/extension_protocols.cc b/extensions/browser/extension_protocols.cc
+index 067d6889..b46f1af2 100644
+--- a/extensions/browser/extension_protocols.cc
++++ b/extensions/browser/extension_protocols.cc
+@@ -612,6 +612,7 @@
+       const network::ResourceRequest& request,
+       bool is_web_view_request,
+       content::ChildProcessId render_process_id,
++      bool is_pdf_process,
+       content::BrowserContext* browser_context,
+       const std::optional<url::Origin>& initiator_origin) {
+     DCHECK(browser_context);
+@@ -620,7 +621,7 @@
+     // the URLLoader or the URLLoaderClient connection gets dropped).
+     auto* url_loader = new ExtensionURLLoader(
+         std::move(loader), std::move(client), request, is_web_view_request,
+-        render_process_id, browser_context, initiator_origin);
++        render_process_id, is_pdf_process, browser_context, initiator_origin);
+     url_loader->Start();
+   }
+ 
+@@ -652,12 +653,14 @@
+       const network::ResourceRequest& request,
+       bool is_web_view_request,
+       content::ChildProcessId render_process_id,
++      bool is_pdf_process,
+       content::BrowserContext* browser_context,
+       const std::optional<url::Origin>& initiator_origin)
+       : request_(request),
+         browser_context_(browser_context),
+         is_web_view_request_(is_web_view_request),
+-        render_process_id_(render_process_id) {
++        render_process_id_(render_process_id),
++        is_pdf_process_(is_pdf_process) {
+     if (base::FeatureList::IsEnabled(
+             features::kEnforceDedicatedWorkerSameOriginCheck)) {
+       if (initiator_origin && initiator_origin->scheme() == kExtensionScheme) {
+@@ -698,6 +701,15 @@
+       return;
+     }
+ 
++    // Fail closed if a dedicated PDF content process has already entered
++    // teardown (`UnregisterHost()`), so `util::IsPdfProcess()` cannot fail
++    // open while `ChildProcessSecurityPolicy` still retains its lock.
++    if (is_pdf_process_ &&
++        !content::RenderProcessHost::FromID(render_process_id_)) {
++      CompleteRequestAndDeleteThis(net::ERR_BLOCKED_BY_CLIENT);
++      return;
++    }
++
+     const ExtensionId extension_id = request_.url.GetHost();
+     ExtensionRegistry* registry = ExtensionRegistry::Get(browser_context_);
+     scoped_refptr<const Extension> extension =
+@@ -1069,6 +1081,7 @@
+   // avoid holding on to stale pointers if we get requests past the lifetime of
+   // the objects.
+   const content::ChildProcessId render_process_id_;
++  const bool is_pdf_process_;
+ 
+   // Tracker for favicon callback.
+   std::unique_ptr<base::CancelableTaskTracker> tracker_;
+@@ -1132,6 +1145,7 @@
+         browser_context_(browser_context),
+         is_web_view_request_(is_web_view_request),
+         render_process_id_(render_process_id),
++        is_pdf_process_(util::IsPdfProcess(render_process_id)),
+         initiator_origin_(std::move(initiator_origin)) {
+     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+@@ -1164,9 +1178,10 @@
+       override {
+     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+     DCHECK_EQ(kExtensionScheme, request.url.GetScheme());
+-    ExtensionURLLoader::CreateAndStart(
+-        std::move(loader), std::move(client), request, is_web_view_request_,
+-        render_process_id_, browser_context_, initiator_origin_);
++    ExtensionURLLoader::CreateAndStart(std::move(loader), std::move(client),
++                                       request, is_web_view_request_,
++                                       render_process_id_, is_pdf_process_,
++                                       browser_context_, initiator_origin_);
+   }
+ 
+   void OnBrowserContextDestroyed() {
+@@ -1182,6 +1197,7 @@
+   // avoid holding on to stale pointers if we get requests past the lifetime of
+   // the objects.
+   const content::ChildProcessId render_process_id_;
++  const bool is_pdf_process_;
+ 
+   const std::optional<url::Origin> initiator_origin_;
+ 
+diff --git a/extensions/browser/extension_util.cc b/extensions/browser/extension_util.cc
+index fb45471..836d306 100644
+--- a/extensions/browser/extension_util.cc
++++ b/extensions/browser/extension_util.cc
+@@ -16,6 +16,7 @@
+ #include "components/download/public/common/download_item.h"
+ #include "components/user_prefs/user_prefs.h"
+ #include "content/public/browser/browser_context.h"
++#include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/child_process_security_policy.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+@@ -24,6 +25,7 @@
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/storage_partition_config.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/common/child_process_id.h"
+ #include "extensions/browser/extension_host.h"
+ #include "extensions/browser/extension_management_client.h"
+ #include "extensions/browser/extension_prefs.h"
+@@ -54,6 +56,7 @@
+ #include "mojo/public/cpp/bindings/clone_traits.h"
+ #include "ui/base/resource/resource_bundle.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chromeos/constants/chromeos_features.h"
+@@ -500,8 +503,34 @@
+       IDR_EXTENSION_DEFAULT_ICON);
+ }
+ 
++bool IsPdfProcess(content::ChildProcessId process_id) {
++  if (process_id.is_null() || !content::BrowserThread::IsThreadInitialized(
++                                  content::BrowserThread::UI)) {
++    return false;
++  }
++  content::RenderProcessHost* process =
++      content::RenderProcessHost::FromID(process_id);
++  return process && process->IsPdf();
++}
++
++std::optional<url::Origin> SanitizeInitiatorOriginForPdfProcess(
++    std::optional<url::Origin> initiator_origin) {
++  if (initiator_origin &&
++      initiator_origin->GetTupleOrPrecursorTupleIfOpaque().scheme() ==
++          kExtensionScheme) {
++    return url::Origin();
++  }
++  return initiator_origin;
++}
++
+ ExtensionId GetExtensionIdForSiteInstance(
+     content::SiteInstance& site_instance) {
++  // Dedicated PDF content processes are unprivileged even when their SiteInfo
++  // carries an extension site URL (or a <webview> guest's partition domain).
++  if (site_instance.HasProcess() && site_instance.GetProcess()->IsPdf()) {
++    return ExtensionId();
++  }
++
+   // <webview> guests always store the ExtensionId in the partition domain.
+   const content::SecurityPrincipal& security_principal =
+       site_instance.GetSecurityPrincipal();
+@@ -536,6 +565,9 @@
+ 
+ std::string GetExtensionIdFromFrame(
+     content::RenderFrameHost* render_frame_host) {
++  if (render_frame_host->GetProcess()->IsPdf()) {
++    return std::string();
++  }
+   const content::SiteInstance* site_instance =
+       render_frame_host->GetSiteInstance();
+   if (!site_instance->GetSecurityPrincipal().SchemeIs(kExtensionScheme)) {
+@@ -548,6 +580,20 @@
+ bool CanRendererHostExtensionOrigin(int render_process_id,
+                                     const ExtensionId& extension_id,
+                                     bool is_sandboxed) {
++  // Dedicated PDF content processes are locked to `{site_url, is_pdf}` so
++  // `HostsOrigin()` returns true for extension PDFs, but they must never be
++  // treated as hosting an extension origin. Fail closed if the process has
++  // already entered teardown (`UnregisterHost()`) while
++  // `ChildProcessSecurityPolicy` still retains its lock.
++  // TODO(crbug.com/379869738): Remove FromUnsafeValue.
++  if (content::BrowserThread::IsThreadInitialized(content::BrowserThread::UI)) {
++    content::RenderProcessHost* process = content::RenderProcessHost::FromID(
++        content::ChildProcessId::FromUnsafeValue(render_process_id));
++    if (!process || process->IsPdf()) {
++      return false;
++    }
++  }
++
+   url::Origin extension_origin =
+       Extension::CreateOriginFromExtensionId(extension_id);
+   if (is_sandboxed) {
+@@ -566,6 +612,11 @@
+     content::RenderFrameHost* render_frame_host,
+     content::RenderProcessHost& render_process_host,
+     bool include_user_scripts) {
++  // Dedicated PDF content processes must never act on behalf of an extension
++  // (or invoke extension APIs with an empty extension ID).
++  if (render_process_host.IsPdf()) {
++    return false;
++  }
+   // TODO(lukasza): Some of the checks below can be restricted to specific
+   // context types (e.g. an empty `extension_id` should not happen in an
+   // extension context;  and the SiteInstance-based check should only be needed
+diff --git a/extensions/browser/extension_util.h b/extensions/browser/extension_util.h
+index b2d896f..135e18c5 100644
+--- a/extensions/browser/extension_util.h
++++ b/extensions/browser/extension_util.h
+@@ -5,11 +5,13 @@
+ #ifndef EXTENSIONS_BROWSER_EXTENSION_UTIL_H_
+ #define EXTENSIONS_BROWSER_EXTENSION_UTIL_H_
+ 
++#include <optional>
+ #include <string>
+ 
+ #include "content/public/common/child_process_id.h"
+ #include "extensions/common/extension_id.h"
+ #include "extensions/common/manifest.h"
++#include "url/origin.h"
+ 
+ class GURL;
+ 
+@@ -160,6 +162,21 @@
+ const gfx::ImageSkia& GetDefaultExtensionIcon();
+ const gfx::ImageSkia& GetDefaultAppIcon();
+ 
++// Returns true if `process_id` corresponds to a live dedicated PDF content
++// renderer process. Must be called on the UI thread when browser threads are
++// initialized. Returns false if `process_id` is null or the process is no
++// longer alive.
++bool IsPdfProcess(content::ChildProcessId process_id);
++
++// Returns a fresh opaque origin with no precursor if `initiator_origin` has an
++// extension scheme (directly or as an opaque origin's precursor), and otherwise
++// returns `initiator_origin` unchanged. Used when an unprivileged PDF content
++// process initiates a request or navigation so downstream checks (e.g.,
++// web_accessible_resources) do not treat it as acting on behalf of an
++// extension.
++std::optional<url::Origin> SanitizeInitiatorOriginForPdfProcess(
++    std::optional<url::Origin> initiator_origin);
++
+ // Gets the ExtensionId associated with the given `site_instance`.  An empty
+ // string is returned when `site_instance` is not associated with an extension.
+ ExtensionId GetExtensionIdForSiteInstance(content::SiteInstance& site_instance);
+@@ -174,6 +191,7 @@
+ // *does* host this specific extension at this point in time.) `is_sandboxed`
+ // specifies whether this is asking about a sandboxed extension document and is
+ // needed to accurately compute the expected extension origin for that case.
++// Must be called on the UI thread when browser threads are initialized.
+ bool CanRendererHostExtensionOrigin(int render_process_id,
+                                     const ExtensionId& extension_id,
+                                     bool is_sandboxed);
+diff --git a/extensions/browser/process_map.cc b/extensions/browser/process_map.cc
+index be4da3b..2a29a50 100644
+--- a/extensions/browser/process_map.cc
++++ b/extensions/browser/process_map.cc
+@@ -16,6 +16,7 @@
+ #include "content/public/common/child_process_id.h"
+ #include "content/public/common/url_constants.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/process_map_factory.h"
+ #include "extensions/browser/script_injection_tracker.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -129,7 +130,8 @@
+   // TODO(crbug.com/379869738) Remove GetUnsafeValue.
+   bool found_info = web_view_state->GetOwnerInfo(
+       process_id.GetUnsafeValue(), &owner_process_id, &webview_owner);
+-  return found_info && webview_owner == extension_id;
++  return found_info && webview_owner == extension_id &&
++         !util::IsPdfProcess(process_id);
+ #else
+   return false;
+ #endif
+@@ -140,6 +142,12 @@
+     const content::RenderProcessHost& process,
+     mojom::ContextType context_type) {
+   const content::ChildProcessId process_id = process.GetID();
++  // Dedicated PDF content processes are never allowed to host extension, web
++  // page, or WebUI API contexts.
++  if (util::IsPdfProcess(process_id)) {
++    return false;
++  }
++
+   switch (context_type) {
+     case mojom::ContextType::kUnspecified:
+       // We never consider unspecified contexts valid. Even though they would be
+@@ -192,6 +200,10 @@
+   // WARNING: This logic must match ScriptContextSet::ClassifyJavaScriptContext,
+   // as much as possible.
+ 
++  if (util::IsPdfProcess(process_id)) {
++    return mojom::ContextType::kUnspecified;
++  }
++
+   // TODO(crbug.com/40676105): Move this into the !extension if statement below
+   // or document why we want to return WEBUI_CONTEXT for content scripts in
+   // WebUIs.
+diff --git a/extensions/browser/script_injection_tracker.cc b/extensions/browser/script_injection_tracker.cc
+index 604cad94..9bec8895 100644
+--- a/extensions/browser/script_injection_tracker.cc
++++ b/extensions/browser/script_injection_tracker.cc
+@@ -27,6 +27,7 @@
+ #include "extensions/browser/browser_frame_context_data.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_system.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/url_loader_factory_manager.h"
+ #include "extensions/browser/user_script_manager.h"
+ #include "extensions/common/constants.h"
+@@ -276,11 +277,11 @@
+ // Returns whether the extension's scripts can run on `frame`.
+ bool CanExtensionScriptsAffectFrame(content::RenderFrameHost& frame,
+                                     const Extension& extension) {
+-  // User and content scripts are never delivered to privileged processes (see
+-  // `UserScriptLoader::SendUpdate`), so `ScriptInjectionTracker` must not
+-  // record script execution or grant extension-script `URLLoaderFactory` access
+-  // on privileged processes.
+-  if (frame.GetProcess()->IsPrivileged()) {
++  // User and content scripts are never delivered to privileged or dedicated PDF
++  // content processes (see `UserScriptLoader::SendUpdate`), so
++  // `ScriptInjectionTracker` must not record script execution or grant
++  // extension-script `URLLoaderFactory` access on them.
++  if (frame.GetProcess()->IsPrivileged() || frame.GetProcess()->IsPdf()) {
+     return false;
+   }
+ #if BUILDFLAG(ENABLE_GUEST_VIEW)
+@@ -524,6 +525,9 @@
+ void AddMatchingScriptsToProcess(base::PassKey<ScriptInjectionTracker> pass_key,
+                                  const Extension& extension,
+                                  content::RenderProcessHost& process) {
++  if (process.IsPdf()) {
++    return;
++  }
+   bool any_frame_matches_content_scripts = false;
+   bool any_frame_matches_user_scripts = false;
+   auto* existing_process_data = RenderProcessHostUserData::Get(process);
+@@ -741,6 +745,10 @@
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   DCHECK(!extension_id.empty());
+ 
++  if (util::IsPdfProcess(process.GetID())) {
++    return false;
++  }
++
+   // Check if we've been notified about the content script injection via
+   // ReadyToCommitNavigation or WillExecuteCode methods.
+   const auto* process_data = RenderProcessHostUserData::Get(process);
+@@ -778,6 +786,10 @@
+     const content::RenderProcessHost& process) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
++  if (util::IsPdfProcess(process.GetID())) {
++    return {};
++  }
++
+   const auto* process_data = RenderProcessHostUserData::Get(process);
+   if (!process_data) {
+     return {};
+@@ -815,6 +827,9 @@
+ 
+   content::RenderFrameHost& frame = *navigation->GetRenderFrameHost();
+   content::RenderProcessHost& process = *frame.GetProcess();
++  if (process.IsPdf()) {
++    return;
++  }
+   TRACE_EVENT("extensions", "ScriptInjectionTracker::ReadyToCommitNavigation",
+               ChromeTrackEvent::kRenderProcessHost, process);
+ 
+@@ -879,6 +894,9 @@
+ 
+   content::RenderFrameHost& frame = *navigation->GetRenderFrameHost();
+   content::RenderProcessHost& process = *frame.GetProcess();
++  if (process.IsPdf()) {
++    return;
++  }
+   TRACE_EVENT("extensions", "ScriptInjectionTracker::DidFinishNavigation",
+               ChromeTrackEvent::kRenderProcessHost, process);
+ 
+@@ -918,6 +936,9 @@
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+   content::RenderProcessHost& process = *frame->GetProcess();
++  if (process.IsPdf()) {
++    return;
++  }
+   TRACE_EVENT("extensions", "ScriptInjectionTracker::WillExecuteCode/1",
+               ChromeTrackEvent::kRenderProcessHost, process,
+               ChromeTrackEvent::kChromeExtensionId,
+@@ -947,6 +968,9 @@
+     bool is_withheld) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   content::RenderProcessHost& process = *frame->GetProcess();
++  if (process.IsPdf()) {
++    return;
++  }
+   TRACE_EVENT("extensions", "ScriptInjectionTracker::WillExecuteCode/2",
+               ChromeTrackEvent::kRenderProcessHost, process,
+               ChromeTrackEvent::kChromeExtensionId,
+diff --git a/extensions/browser/url_loader_factory_manager.cc b/extensions/browser/url_loader_factory_manager.cc
+index ef45b22..26809d0f 100644
+--- a/extensions/browser/url_loader_factory_manager.cc
++++ b/extensions/browser/url_loader_factory_manager.cc
+@@ -14,6 +14,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/common/child_process_id_util.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/process_map.h"
+ #include "extensions/browser/script_injection_tracker.h"
+ #include "extensions/common/constants.h"
+@@ -235,6 +236,15 @@
+     return;
+   }
+ 
++  // Dedicated PDF content processes are unprivileged even when their origin (or
++  // its precursor) has an extension scheme. Never grant them extension
++  // URLLoaderFactory privileges (such as CORS/ORB bypasses).
++  if (!factory_params->process_id.is_browser() &&
++      util::IsPdfProcess(content::ToChildProcessId(
++          factory_params->process_id.renderer_process_id()))) {
++    return;
++  }
++
+   // A sandboxed frame (or page) derived from an extension may be hosted in a
+   // separate, unprivileged renderer process under kIsolateSandboxedIframes.
+   // Only grant extension privileges if the recipient process is actually a
+diff --git a/extensions/browser/url_request_util.cc b/extensions/browser/url_request_util.cc
+index 9744cc0..6bf20ec 100644
+--- a/extensions/browser/url_request_util.cc
++++ b/extensions/browser/url_request_util.cc
+@@ -12,10 +12,10 @@
+ #include "base/strings/string_util.h"
+ #include "base/types/optional_util.h"
+ #include "components/guest_view/buildflags/buildflags.h"
+-#include "content/public/browser/child_process_security_policy.h"
+ #include "content/public/common/child_process_id.h"
+ #include "extensions/browser/component_extension_resource_manager.h"
+ #include "extensions/browser/extension_navigation_ui_data.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extensions_browser_client.h"
+ #include "extensions/browser/process_map.h"
+ #include "extensions/common/constants.h"
+@@ -30,6 +30,7 @@
+ #include "third_party/blink/public/common/loader/resource_type_util.h"
+ #include "ui/base/template_expressions.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ 
+ #if BUILDFLAG(ENABLE_GUEST_VIEW)
+ #include "extensions/browser/guest_view/web_view/web_view_renderer_state.h"
+@@ -54,6 +55,7 @@
+     bool* allowed) {
+   const GURL& url = request.url;
+   std::string_view resource_path = url.path();
++  const bool is_pdf_process = util::IsPdfProcess(child_id);
+ 
+   if (child_id) {
+     // Extensions with webview: allow loading certain resources by guest
+@@ -77,7 +79,7 @@
+ 
+     if (AllowCrossRendererResourceLoadHelper(
+             is_guest, extension, owner_extension, partition_id, resource_path,
+-            page_transition, allowed)) {
++            page_transition, is_pdf_process, allowed)) {
+       return true;
+     }
+   }
+@@ -127,13 +129,14 @@
+     const GURL precursor_url =
+         request.request_initiator->GetTupleOrPrecursorTupleIfOpaque().GetURL();
+     if (extension->origin() == url::Origin::Create(precursor_url)) {
+-      // Pass the opaque initiator rather than `extension->origin()`:
+-      // HostsOrigin() checks an opaque origin's precursor, and sandboxed
+-      // processes may only host opaque origins.
++      // Use CanRendererHostExtensionOrigin() so dedicated PDF content processes
++      // (whose ProcessLock includes the extension site URL with `is_pdf`) are
++      // rejected even when their opaque initiator carries an extension
++      // precursor.
+       // TODO(crbug.com/379869738): Remove GetUnsafeValue.
+-      if (child_id.is_null() ||
+-          content::ChildProcessSecurityPolicy::GetInstance()->HostsOrigin(
+-              child_id.GetUnsafeValue(), *request.request_initiator)) {
++      if (child_id.is_null() || util::CanRendererHostExtensionOrigin(
++                                    child_id.GetUnsafeValue(), extension->id(),
++                                    /*is_sandboxed=*/true)) {
+         *allowed = true;
+         return true;
+       }
+@@ -141,10 +144,16 @@
+   }
+ 
+   // Allow web accessible extension resources to be loaded as
+-  // subresources/sub-frames.
++  // subresources/sub-frames. Strip any extension initiator (or precursor) for
++  // dedicated PDF content processes so they cannot satisfy same-extension or
++  // `extension_ids` web_accessible_resources entries.
++  const std::optional<url::Origin> initiator_origin =
++      is_pdf_process ? util::SanitizeInitiatorOriginForPdfProcess(
++                           request.request_initiator)
++                     : request.request_initiator;
+   if (url.SchemeIs(extensions::kExtensionScheme) &&
+       WebAccessibleResourcesInfo::IsResourceWebAccessibleRedirect(
+-          extension, url, request.request_initiator, upstream_url)) {
++          extension, url, initiator_origin, upstream_url)) {
+     *allowed = true;
+     return true;
+   }
+@@ -164,8 +173,18 @@
+                                           const std::string& partition_id,
+                                           std::string_view resource_path,
+                                           ui::PageTransition page_transition,
++                                          bool is_pdf_process,
+                                           bool* allowed) {
+   if (is_guest) {
++    // Dedicated PDF content processes inside a <webview> must not access
++    // extension resources (neither the embedder extension's webview-accessible
++    // resources nor the PDF Viewer extension's internal files; the PDF stream
++    // itself is delivered via TransferrableURLLoader).
++    if (is_pdf_process) {
++      *allowed = false;
++      return true;
++    }
++
+ #if BUILDFLAG(ENABLE_PDF)
+     // Allow the PDF Viewer extension to load in guests.
+     if (chrome_pdf::features::IsOopifPdfEnabled() && extension &&
+diff --git a/extensions/browser/url_request_util.h b/extensions/browser/url_request_util.h
+index ec496ef6..96d50138 100644
+--- a/extensions/browser/url_request_util.h
++++ b/extensions/browser/url_request_util.h
+@@ -60,6 +60,7 @@
+                                           const std::string& partition_id,
+                                           std::string_view resource_path,
+                                           ui::PageTransition page_transition,
++                                          bool is_pdf_process,
+                                           bool* allowed);
+ 
+ // Returns the `$i18n{key}` template replacements registered for `extension_id`
+diff --git a/extensions/browser/user_script_loader.cc b/extensions/browser/user_script_loader.cc
+index 7fae094c3..3294dde6 100644
+--- a/extensions/browser/user_script_loader.cc
++++ b/extensions/browser/user_script_loader.cc
+@@ -525,11 +525,11 @@
+     return SendUpdateResult::kNoActionTaken;
+   }
+ 
+-  // Never deliver user scripts (content scripts) to a privileged renderer
+-  // process (see //chrome's PrivilegedWebContents), so extensions cannot inject
+-  // into privileged content. Privileged content always gets its own dedicated
+-  // process, so this is a clean per-process decision.
+-  if (process->IsPrivileged()) {
++  // Never deliver user scripts (content scripts) to privileged renderer
++  // processes (see //chrome's PrivilegedWebContents) or dedicated PDF content
++  // processes, so extensions cannot inject into them. Both always get dedicated
++  // processes, so this is a clean per-process decision.
++  if (process->IsPrivileged() || process->IsPdf()) {
+     return SendUpdateResult::kNoActionTaken;
+   }
+ 
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 93a4fb1..e3462e8 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -2969,8 +2969,9 @@
+     {
+       // Dispatch beforeinput for IME operations with an EditContext.
+       // See https://crbug.com/41489598
++      // Temporarily disabled due to https://crbug.com/597485835.
+       name: "EditContextBeforeInputForIme",
+-      status: "stable",
++      status: "test",
+     },
+     {
+       // Schedule a main frame when EditContext.updateControlBounds() or
+diff --git a/third_party/angle/include/platform/autogen/FeaturesGL_autogen.h b/third_party/angle/include/platform/autogen/FeaturesGL_autogen.h
+index 784eff8..f021d8b 100644
+--- a/third_party/angle/include/platform/autogen/FeaturesGL_autogen.h
++++ b/third_party/angle/include/platform/autogen/FeaturesGL_autogen.h
+@@ -902,6 +902,12 @@
+         &members,
+     };
+ 
++    FeatureInfo flushBeforeFboAttachmentReallocation = {
++        "flushBeforeFboAttachmentReallocation",
++        FeatureCategory::OpenGLWorkarounds,
++        &members,
++    };
++
+ };
+ 
+ inline FeaturesGL::FeaturesGL()  = default;
+diff --git a/third_party/angle/include/platform/gl_features.json b/third_party/angle/include/platform/gl_features.json
+index bfbd0b8..08d1ae1 100644
+--- a/third_party/angle/include/platform/gl_features.json
++++ b/third_party/angle/include/platform/gl_features.json
+@@ -1217,6 +1217,15 @@
+                 "and lowp."
+             ],
+             "issue": "https://crbug.com/587572772"
++        },
++        {
++            "name": "flush_before_fbo_attachment_reallocation",
++            "category": "Workarounds",
++            "description": [
++                "Forcefully flush pending work before reallocating or deleting the storage of a ",
++                "texture or renderbuffer that has been attached to a framebuffer."
++            ],
++            "issue": "https://crbug.com/591789327"
+         }
+     ]
+ }
+diff --git a/third_party/angle/src/libANGLE/TransformFeedback.cpp b/third_party/angle/src/libANGLE/TransformFeedback.cpp
+index 8f4b40b..679d60a 100644
+--- a/third_party/angle/src/libANGLE/TransformFeedback.cpp
++++ b/third_party/angle/src/libANGLE/TransformFeedback.cpp
+@@ -97,13 +97,25 @@
+ void TransformFeedback::onDestroy(const Context *context)
+ {
+     ASSERT(!context || !context->isCurrentTransformFeedback(this));
+-    if (mState.mProgram)
++
++    // glDeleteTransformFeedbacks rejects active objects, so transform feedback is only still active
++    // here if the context is being destroyed, or if the context skips validation.  End it, so that
++    // the backend ends the native transform feedback before deleting it (drivers reject deleting an
++    // active transform feedback object, leaking it while it still references the program
++    // executable it was capturing with), and so that the bound buffers, which may be shared with
++    // other contexts, are no longer marked as in use by an active transform feedback.  The context
++    // is only null in angle_unittests.
++    if (mState.mActive && context != nullptr)
+     {
+-        mState.mProgram->release(context);
+-        mState.mProgram = nullptr;
++        ANGLE_SWALLOW_ERR(end(context));
+     }
+ 
+-    ASSERT(!mState.mProgram);
++    // The program and program pipeline are only bound while transform feedback is active, and
++    // ending it releases them.
++    ASSERT(!mState.mActive);
++    ASSERT(mState.mProgram == nullptr);
++    ASSERT(mState.mProgramPipeline == nullptr);
++
+     for (OffsetBindingPointer<Buffer> &indexedBuffer : mState.mIndexedBuffers)
+     {
+         indexedBuffer.set(context, nullptr, 0, 0);
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/BlitGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/BlitGL.cpp
+index afb7105..1c65a93 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/BlitGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/BlitGL.cpp
+@@ -258,6 +258,35 @@
+     return angle::Result::Continue;
+ }
+ 
++// Like UnbindAttachment() and UnbindAttachments(), for a caller's texture that BlitGL rendered to
++// or read from through its own framebuffer.  The texture is not known to be a framebuffer
++// attachment, so it may later be reallocated without a flush.  flushBeforeAttachmentReallocation()
++// retires that work here instead of only flushing queries.
++angle::Result UnbindCallerTextureAttachment(const gl::Context *context,
++                                            const FunctionsGL *functions,
++                                            GLenum framebufferTarget,
++                                            GLenum attachment)
++{
++    GetStateManagerGL(context)->flushBeforeAttachmentReallocation();
++    return UnbindAttachmentImpl(context, functions, framebufferTarget, attachment);
++}
++
++angle::Result UnbindCallerTextureAttachments(const gl::Context *context,
++                                             const FunctionsGL *functions,
++                                             GLenum framebufferTarget,
++                                             const ClearBindTargetVector &bindTargets)
++{
++    if (!bindTargets.empty())
++    {
++        GetStateManagerGL(context)->flushBeforeAttachmentReallocation();
++    }
++    for (GLenum bindTarget : bindTargets)
++    {
++        ANGLE_TRY(UnbindAttachmentImpl(context, functions, framebufferTarget, bindTarget));
++    }
++    return angle::Result::Continue;
++}
++
+ angle::Result CheckIfAttachmentNeedsClearing(const gl::Context *context,
+                                              const gl::FramebufferAttachment *attachment,
+                                              bool *needsClearInit)
+@@ -648,7 +677,8 @@
+     angle::Result result = blitColorBufferWithShader(context, source, mScratchFBO, sourceAreaIn,
+                                                      destAreaIn, filter, writeAlpha);
+     // Unbind the texture from the the scratch framebuffer.
+-    ANGLE_TRY(UnbindAttachment(context, mFunctions, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0));
++    ANGLE_TRY(
++        UnbindCallerTextureAttachment(context, mFunctions, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0));
+     return result;
+ }
+ 
+@@ -900,7 +930,8 @@
+ 
+     ANGLE_TRY(setVAOState(context));
+     ANGLE_GL_TRY(context, mFunctions->drawArrays(GL_TRIANGLES, 0, 3));
+-    ANGLE_TRY(UnbindAttachment(context, mFunctions, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0));
++    ANGLE_TRY(
++        UnbindCallerTextureAttachment(context, mFunctions, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0));
+ 
+     *copySucceededOut = true;
+     ANGLE_TRY(scopedState.exit());
+@@ -1111,7 +1142,8 @@
+     // Even if copyTexSubImage2D fails with GL_INVALID_OPERATION, check for other unexpected errors.
+     ANGLE_TRY(CheckError(context, "copyTexSubImage2D", __FILE__, __FUNCTION__, __LINE__));
+ 
+-    ANGLE_TRY(UnbindAttachment(context, mFunctions, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0));
++    ANGLE_TRY(
++        UnbindCallerTextureAttachment(context, mFunctions, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0));
+     *copySucceededOut = copyError == GL_NO_ERROR;
+     return angle::Result::Continue;
+ }
+@@ -1228,7 +1260,7 @@
+         }
+     }
+ 
+-    ANGLE_TRY(UnbindAttachments(context, mFunctions, GL_FRAMEBUFFER, bindTargets));
++    ANGLE_TRY(UnbindCallerTextureAttachments(context, mFunctions, GL_FRAMEBUFFER, bindTargets));
+     *clearSucceededOut = true;
+     return angle::Result::Continue;
+ }
+@@ -1428,7 +1460,8 @@
+     ANGLE_GL_TRY(context, mFunctions->clear(GL_COLOR_BUFFER_BIT));
+ 
+     // Unbind the texture from the the scratch framebuffer
+-    ANGLE_TRY(UnbindAttachment(context, mFunctions, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0));
++    ANGLE_TRY(
++        UnbindCallerTextureAttachment(context, mFunctions, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0));
+ 
+     return angle::Result::Continue;
+ }
+@@ -1487,6 +1520,13 @@
+         gl::Extents levelSize(std::max(sourceBaseLevelSize.width >> levelIdx, 1),
+                               std::max(sourceBaseLevelSize.height >> levelIdx, 1), 1);
+ 
++        // Flush the previous iteration's rendering into the intermediate texture before
++        // reallocating it.
++        if (levelIdx > 1 && mFeatures.flushBeforeFboAttachmentReallocation.enabled)
++        {
++            mStateManager->forcefullyFlush();
++        }
++
+         // Downsample from the source texture into the intermediate texture
+         mStateManager->bindTexture(sourceType, intermediateTexture);
+         ANGLE_GL_TRY_ALWAYS_CHECK(
+@@ -1620,7 +1660,8 @@
+ 
+ angle::Result BlitGL::orphanScratchTextures(const gl::Context *context)
+ {
+-    mStateManager->flushQueriesIfNecessary();
++    // The scratch textures may still have pending framebuffer work.
++    mStateManager->flushBeforeAttachmentReallocation();
+     for (auto texture : mScratchTextures)
+     {
+         mStateManager->bindTexture(gl::TextureType::_2D, texture);
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/ContextGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/ContextGL.cpp
+index df20902..73bb7ca 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/ContextGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/ContextGL.cpp
+@@ -966,9 +966,19 @@
+ 
+ angle::Result ContextGL::onUnMakeCurrent(const gl::Context *context)
+ {
+-    mRenderer->getStateManager()->flushQueriesIfNecessary();
++    const angle::FeaturesGL &features = getFeaturesGL();
++    if (features.flushBeforeFboAttachmentReallocation.enabled)
++    {
++        // Another context may reallocate shared images this context rendered to.  This also
++        // covers flushQueriesIfNecessary().
++        mRenderer->forcefullyFlush();
++    }
++    else
++    {
++        mRenderer->getStateManager()->flushQueriesIfNecessary();
++    }
+     ANGLE_TRY(flush(context));
+-    if (getFeaturesGL().unbindFBOBeforeSwitchingContext.enabled)
++    if (features.unbindFBOBeforeSwitchingContext.enabled)
+     {
+         mRenderer->getStateManager()->bindFramebuffer(GL_FRAMEBUFFER, 0);
+     }
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/RenderbufferGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/RenderbufferGL.cpp
+index 3755a2a..d454c52 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/RenderbufferGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/RenderbufferGL.cpp
+@@ -45,7 +45,7 @@
+     }
+ 
+     StateManagerGL *stateManager = GetStateManagerGL(context);
+-    stateManager->flushQueriesIfNecessary();
++    stateManager->flushBeforeAttachmentReallocation();
+     stateManager->deleteRenderbuffer(mRenderbufferID);
+     mRenderbufferID = 0;
+ }
+@@ -67,7 +67,7 @@
+ 
+     if (mState.getFormat().valid())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     if (features.reattachFboDepthStencilOnReallocation.enabled)
+@@ -106,7 +106,7 @@
+ 
+     if (mState.getFormat().valid())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     if (features.reattachFboDepthStencilOnReallocation.enabled)
+@@ -154,7 +154,7 @@
+ {
+     if (mState.getFormat().valid())
+     {
+-        GetStateManagerGL(context)->flushQueriesIfNecessary();
++        GetStateManagerGL(context)->flushBeforeAttachmentReallocation();
+     }
+     ImageGL *imageGL = GetImplAs<ImageGL>(image);
+     ANGLE_TRY(imageGL->setRenderbufferStorage(context, this, &mNativeInternalFormat));
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/RendererGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/RendererGL.cpp
+index b66c41d..f038f4f 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/RendererGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/RendererGL.cpp
+@@ -249,6 +249,13 @@
+     return angle::Result::Continue;
+ }
+ 
++void RendererGL::forcefullyFlush()
++{
++    mStateManager->forcefullyFlush();
++    mNeedsFlushBeforeDeleteTextures = false;
++    mWorkDoneSinceLastFlush         = false;
++}
++
+ gl::GraphicsResetStatus RendererGL::getResetStatus()
+ {
+     return gl::FromGLenum<gl::GraphicsResetStatus>(mFunctions->getGraphicsResetStatus());
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/RendererGL.h b/third_party/angle/src/libANGLE/renderer/gl/RendererGL.h
+index dd82312..c615d87 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/RendererGL.h
++++ b/third_party/angle/src/libANGLE/renderer/gl/RendererGL.h
+@@ -60,6 +60,7 @@
+ 
+     angle::Result flush();
+     angle::Result finish();
++    void forcefullyFlush();
+ 
+     gl::GraphicsResetStatus getResetStatus();
+ 
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.cpp
+index 5c61474..088c805 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.cpp
+@@ -2258,6 +2258,17 @@
+     }
+ }
+ 
++void StateManagerGL::flushBeforeAttachmentReallocation()
++{
++    if (mFeatures.flushBeforeFboAttachmentReallocation.enabled)
++    {
++        // This also covers flushQueriesIfNecessary().
++        forcefullyFlush();
++        return;
++    }
++    flushQueriesIfNecessary();
++}
++
+ void StateManagerGL::onSyncedFlushOrFinish()
+ {
+     // A synced flush only retires the work recorded so far.  While a query is still active on
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.h b/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.h
+index afb038c..0cf49b9 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.h
++++ b/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL.h
+@@ -259,6 +259,12 @@
+     //   3. Reallocates or deletes backing storage of a texture/renderbuffer that may be attached
+     //      to an FBO.
+     void flushQueriesIfNecessary();
++    // Called before the storage of a texture or renderbuffer that may be attached to a framebuffer
++    // is reallocated or deleted.  With flushBeforeFboAttachmentReallocation, pending work is
++    // forcefully flushed so the driver never frees storage that unflushed framebuffer work still
++    // references.  Otherwise, queries are flushed if flushQueriesBeforeDeletingOrUnbindingFbo
++    // requires it.
++    void flushBeforeAttachmentReallocation();
+     void onFinish();
+     ExecutionSerial onFenceSync();
+     ExecutionSerial onBeginQuery();
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL_unittest.cpp b/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL_unittest.cpp
+index 72334a4..48c62b8 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL_unittest.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/StateManagerGL_unittest.cpp
+@@ -743,5 +743,19 @@
+     EXPECT_EQ(kImmediateBufferId, deletedBuffers()[0]);
+ }
+ 
++// Verify flushBeforeAttachmentReallocation(): with flushBeforeFboAttachmentReallocation it always
++// forcefully flushes, and otherwise it only flushes queries when required.
++TEST_F(StateManagerGLTest, FlushBeforeAttachmentReallocation)
++{
++    driverState().calls.clear();
++    stateManager().flushBeforeAttachmentReallocation();
++    EXPECT_TRUE(driverState().calls.empty());
++
++    features().flushBeforeFboAttachmentReallocation.enabled = true;
++    stateManager().flushBeforeAttachmentReallocation();
++    ASSERT_EQ(1u, driverState().calls.size());
++    EXPECT_EQ(DriverCallType::FlushSync, driverState().calls[0].type);
++}
++
+ }  // namespace
+ }  // namespace rx
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/TextureGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/TextureGL.cpp
+index 5c90230..c15212f 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/TextureGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/TextureGL.cpp
+@@ -309,7 +309,7 @@
+     StateManagerGL *stateManager = GetStateManagerGL(context);
+     if (mState.hasBeenBoundAsAttachment())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+     clearVirtualLevels(context);
+     stateManager->deleteTexture(mTextureID);
+@@ -1242,7 +1242,7 @@
+ 
+         if (mState.hasBeenBoundAsAttachment())
+         {
+-            stateManager->flushQueriesIfNecessary();
++            stateManager->flushBeforeAttachmentReallocation();
+         }
+         stateManager->deleteTexture(oldTextureID);
+         mTextureID = newTex.release();
+@@ -1390,7 +1390,7 @@
+ 
+     if (mState.hasBeenBoundAsAttachment())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     if (features.reattachFboDepthStencilOnReallocation.enabled)
+@@ -2357,7 +2357,7 @@
+ 
+     if (mState.hasBeenBoundAsAttachment())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     const gl::InternalFormat &originalInternalFormatInfo =
+@@ -2621,6 +2621,12 @@
+     }
+ 
+     // Redefine the destination texture after the temp framebuffer is set up.
++    if (features.flushBeforeFboAttachmentReallocation.enabled)
++    {
++        // Retire the copy out of this texture above before redefining it.  Binding tempFBO above
++        // already flushed queries if needed, so flushBeforeAttachmentReallocation() is not used.
++        stateManager->forcefullyFlush();
++    }
+     const gl::Rectangle tempSourceArea(0, 0, clippedArea.width, clippedArea.height);
+     if (useVirtualMipchain)
+     {
+@@ -2655,6 +2661,12 @@
+                                               destOffset, tempSourceArea));
+     }
+ 
++    if (features.flushBeforeFboAttachmentReallocation.enabled)
++    {
++        // Retire the copy out of tempTex before tempFBO and tempTex are deleted.  Deleting tempFBO
++        // flushes queries if needed, so flushBeforeAttachmentReallocation() is not used.
++        stateManager->forcefullyFlush();
++    }
+     return angle::Result::Continue;
+ }
+ 
+@@ -2771,7 +2783,7 @@
+ 
+     if (mState.hasBeenBoundAsAttachment())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     if (features.flushBeforeDeleteTextureIfCopiedTo.enabled)
+@@ -3103,6 +3115,13 @@
+                     context, nlt, gl::GetSizedInternalFormatInfo(dstInternalFormat),
+                     levelInfo.nativeInternalFormat, clippedOffset,
+                     gl::Rectangle(0, 0, clippedArea.width, clippedArea.height)));
++                if (features.flushBeforeFboAttachmentReallocation.enabled)
++                {
++                    // Retire the blit into and the copy out of tempTex before tempFBO and
++                    // tempTex are deleted.  Deleting tempFBO flushes queries if needed, so
++                    // flushBeforeAttachmentReallocation() is not used.
++                    stateManager->forcefullyFlush();
++                }
+             }
+             else
+             {
+@@ -3274,7 +3293,7 @@
+ 
+     if (mState.hasBeenBoundAsAttachment())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     if (features.reattachFboDepthStencilOnReallocation.enabled)
+@@ -3555,7 +3574,7 @@
+ 
+     if (mState.hasBeenBoundAsAttachment())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     if (features.reattachFboDepthStencilOnReallocation.enabled)
+@@ -3645,7 +3664,7 @@
+ 
+     if (mState.hasBeenBoundAsAttachment())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     MemoryObjectGL *memoryObjectGL = GetImplAs<MemoryObjectGL>(memoryObject);
+@@ -3704,7 +3723,7 @@
+     }
+     else if (mState.hasBeenBoundAsAttachment())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     const GLuint effectiveBaseLevel = mState.getEffectiveBaseLevel();
+@@ -4196,7 +4215,7 @@
+     }
+     else if (mState.hasBeenBoundAsAttachment())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     // Make sure this texture is bound
+@@ -4243,7 +4262,7 @@
+     }
+     else if (mState.hasBeenBoundAsAttachment())
+     {
+-        GetStateManagerGL(context)->flushQueriesIfNecessary();
++        GetStateManagerGL(context)->flushBeforeAttachmentReallocation();
+     }
+ 
+     ImageGL *imageGL = GetImplAs<ImageGL>(image);
+@@ -4820,7 +4839,7 @@
+ 
+     if (mState.hasBeenBoundAsAttachment())
+     {
+-        stateManager->flushQueriesIfNecessary();
++        stateManager->flushBeforeAttachmentReallocation();
+     }
+ 
+     clearVirtualLevels(context);
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/TransformFeedbackGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/TransformFeedbackGL.cpp
+index 2637abc..9f8a23a 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/TransformFeedbackGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/TransformFeedbackGL.cpp
+@@ -36,6 +36,7 @@
+ 
+ TransformFeedbackGL::~TransformFeedbackGL()
+ {
++    ASSERT(!mIsActive);
+     mStateManager->deleteTransformFeedback(mTransformFeedbackID);
+     mTransformFeedbackID = 0;
+ }
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/egl/SurfaceEGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/egl/SurfaceEGL.cpp
+index ce55631..8082e26 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/egl/SurfaceEGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/egl/SurfaceEGL.cpp
+@@ -10,6 +10,9 @@
+ 
+ #include "common/debug.h"
+ #include "libANGLE/Display.h"
++#include "libANGLE/Texture.h"
++#include "libANGLE/renderer/gl/StateManagerGL.h"
++#include "libANGLE/renderer/gl/renderergl_utils.h"
+ 
+ namespace rx
+ {
+@@ -101,6 +104,11 @@
+ 
+ egl::Error SurfaceEGL::bindTexImage(const gl::Context *context, gl::Texture *texture, EGLint buffer)
+ {
++    // eglBindTexImage replaces the texture's storage before TextureGL::bindTexImage() runs.
++    if (texture->getState().hasBeenBoundAsAttachment())
++    {
++        GetStateManagerGL(context)->flushBeforeAttachmentReallocation();
++    }
+     EGLBoolean success = mEGL->bindTexImage(mSurface, buffer);
+     if (success == EGL_FALSE)
+     {
+@@ -111,6 +119,10 @@
+ 
+ egl::Error SurfaceEGL::releaseTexImage(const gl::Context *context, EGLint buffer)
+ {
++    // eglReleaseTexImage releases the bound texture's storage before TextureGL::releaseTexImage()
++    // runs.  The texture is not known here, so flush whether or not it has been bound as an
++    // attachment.
++    GetStateManagerGL(context)->flushBeforeAttachmentReallocation();
+     EGLBoolean success = mEGL->releaseTexImage(mSurface, buffer);
+     if (success == EGL_FALSE)
+     {
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/renderergl_utils.cpp b/third_party/angle/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index 5a33204..9795ff0 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -2792,6 +2792,13 @@
+     ANGLE_FEATURE_CONDITION(features, reattachFboDepthStencilOnReallocation,
+                             !isMesa && isQualcomm && qualcommVersion < 878);
+ 
++    // Qualcomm's proprietary GLES driver can leave a pending render bucket referencing freed
++    // storage when a texture or renderbuffer is reallocated or deleted while unflushed framebuffer
++    // work still references it.  Mesa's freedreno driver also reports a Qualcomm vendor but does
++    // not share this driver code, so it is excluded.
++    // https://crbug.com/591789327
++    ANGLE_FEATURE_CONDITION(features, flushBeforeFboAttachmentReallocation, !isMesa && isQualcomm);
++
+     // http://crbug.com/507508103
+     ANGLE_FEATURE_CONDITION(features, dontInvalidateIncompleteFBOs,
+                             !isMesa && isQualcomm && qualcommVersion < 881);
+diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp
+index df8ec9d..0b9a01d 100644
+--- a/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp
++++ b/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp
+@@ -7106,11 +7106,16 @@
+     return angle::Result::Continue;
+ }
+ 
+-void ContextVk::onEndTransformFeedback()
++void ContextVk::onEndTransformFeedback(const TransformFeedbackVk &transformFeedbackVk)
+ {
+     if (getFeatures().supportsTransformFeedbackExtension.enabled)
+     {
+-        if (mRenderPassCommands->isTransformFeedbackStarted())
++        // Only end transform feedback in the render pass if the ending object started it.  A
++        // context without validation can delete an active transform feedback object that is not
++        // current, while the current one is capturing in the render pass.
++        if (mRenderPassCommands->isTransformFeedbackStartedWith(
++                transformFeedbackVk.getCounterBufferHandles()[0],
++                transformFeedbackVk.getCounterBufferOffsets()[0]))
+         {
+             mRenderPassCommands->endTransformFeedback();
+         }
+diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.h b/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.h
+index 2cada48..5b085fc 100644
+--- a/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.h
++++ b/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.h
+@@ -41,6 +41,7 @@
+ class WindowSurfaceVk;
+ class OffscreenSurfaceVk;
+ class ShareGroupVk;
++class TransformFeedbackVk;
+ 
+ using ContextVkDescriptorSetList = angle::PackedEnumMap<PipelineType, uint32_t>;
+ using CounterPipelineTypeMap     = angle::PackedEnumMap<PipelineType, uint32_t>;
+@@ -451,7 +452,7 @@
+         size_t bufferCount,
+         const gl::TransformFeedbackBuffersArray<vk::BufferHelper *> &buffers,
+         const gl::TransformFeedbackBuffersArray<vk::BufferHelper> &counterBuffers);
+-    void onEndTransformFeedback();
++    void onEndTransformFeedback(const TransformFeedbackVk &transformFeedbackVk);
+     angle::Result onPauseTransformFeedback();
+     void pauseTransformFeedbackIfActiveUnpaused();
+ 
+diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/TransformFeedbackVk.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/TransformFeedbackVk.cpp
+index 5c05b7b..258a591 100644
+--- a/third_party/angle/src/libANGLE/renderer/vulkan/TransformFeedbackVk.cpp
++++ b/third_party/angle/src/libANGLE/renderer/vulkan/TransformFeedbackVk.cpp
+@@ -171,7 +171,7 @@
+         bufferBinding.reset();
+     }
+ 
+-    contextVk->onEndTransformFeedback();
++    contextVk->onEndTransformFeedback(*this);
+ 
+     // The buffer data are cleared to avoid reusing outdated info when binding transform feedback
+     // buffers (via vkCmdBindTransformFeedbackBuffersEXT()).
+diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.h b/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.h
+index 24559ce..b31cb16 100644
+--- a/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.h
++++ b/third_party/angle/src/libANGLE/renderer/vulkan/vk_helpers.h
+@@ -2001,6 +2001,15 @@
+     void resumeTransformFeedback();
+     void pauseTransformFeedback();
+     bool isTransformFeedbackStarted() const { return mValidTransformFeedbackBufferCount > 0; }
++    // Whether transform feedback was started in this render pass with the given counter buffer,
++    // i.e. by the transform feedback object that owns it.
++    bool isTransformFeedbackStartedWith(VkBuffer counterBuffer,
++                                        VkDeviceSize counterBufferOffset) const
++    {
++        return isTransformFeedbackStarted() &&
++               mTransformFeedbackCounterBuffers[0] == counterBuffer &&
++               mTransformFeedbackCounterBufferOffsets[0] == counterBufferOffset;
++    }
+     bool isTransformFeedbackActiveUnpaused() const { return mIsTransformFeedbackActiveUnpaused; }
+ 
+     RenderPassFramebuffer &getFramebuffer() { return mFramebuffer; }
+diff --git a/third_party/angle/util/autogen/angle_features_autogen.cpp b/third_party/angle/util/autogen/angle_features_autogen.cpp
+index 8a3cae7..0d0c84f 100644
+--- a/third_party/angle/util/autogen/angle_features_autogen.cpp
++++ b/third_party/angle/util/autogen/angle_features_autogen.cpp
+@@ -204,6 +204,7 @@
+     {Feature::FlushAfterStreamVertexData, "flushAfterStreamVertexData"},
+     {Feature::FlushBeforeDeleteTextureIfCopiedTo, "flushBeforeDeleteTextureIfCopiedTo"},
+     {Feature::FlushBeforeDrawFramebufferChange, "flushBeforeDrawFramebufferChange"},
++    {Feature::FlushBeforeFboAttachmentReallocation, "flushBeforeFboAttachmentReallocation"},
+     {Feature::FlushBeforeGenerateMipmap, "flushBeforeGenerateMipmap"},
+     {Feature::FlushOnFramebufferChange, "flushOnFramebufferChange"},
+     {Feature::FlushQueriesBeforeDeletingOrUnbindingFbo, "flushQueriesBeforeDeletingOrUnbindingFbo"},
+diff --git a/third_party/angle/util/autogen/angle_features_autogen.h b/third_party/angle/util/autogen/angle_features_autogen.h
+index 1f70b47..53401e3 100644
+--- a/third_party/angle/util/autogen/angle_features_autogen.h
++++ b/third_party/angle/util/autogen/angle_features_autogen.h
+@@ -204,6 +204,7 @@
+     FlushAfterStreamVertexData,
+     FlushBeforeDeleteTextureIfCopiedTo,
+     FlushBeforeDrawFramebufferChange,
++    FlushBeforeFboAttachmentReallocation,
+     FlushBeforeGenerateMipmap,
+     FlushOnFramebufferChange,
+     FlushQueriesBeforeDeletingOrUnbindingFbo,
