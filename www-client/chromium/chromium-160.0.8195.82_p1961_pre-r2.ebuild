@@ -212,8 +212,10 @@ KEYWORDS="~amd64 ~arm64"
 # 594316115/520781435; on 161's Dawn), the PDF plugin's messages to the page deferred and
 # serialized without JavaScript (crbug 595452690; on 161), image search only with a Google
 # engine's trusted image URL (crbug 568967353; on 161), the New Tab Page's most visited
-# handler owning its pref observer (b/597559185; on 161) and Skia's image filters checking
-# nearly-integer translations over the whole domain (b/584307206; on 161's Skia).
+# handler owning its pref observer (b/597559185; on 161), Skia's image filters checking
+# nearly-integer translations over the whole domain (b/584307206; on 161's Skia) and Dawn's
+# Vulkan queue recycling command buffers against the pending serial when a submit fails
+# (crbug 584003902; on 161's Dawn).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.82-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -228,6 +230,7 @@ CHROMIUM_FIXES=(
 	chromium-160-search-engines-image-url-validation.patch
 	chromium-160-most-visited-pref-observer-lifetime.patch
 	chromium-160-skia-skif-near-integer-translation.patch
+	chromium-160-dawn-vulkan-recycle-pending-serial.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
