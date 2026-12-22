@@ -211,8 +211,9 @@ KEYWORDS="~amd64 ~arm64"
 # 594274469/594074947; on 161), Dawn's guards against PowerVR's Vulkan shader compiler (crbugs
 # 594316115/520781435; on 161's Dawn), the PDF plugin's messages to the page deferred and
 # serialized without JavaScript (crbug 595452690; on 161), image search only with a Google
-# engine's trusted image URL (crbug 568967353; on 161) and the New Tab Page's most visited
-# handler owning its pref observer (b/597559185; on 161).
+# engine's trusted image URL (crbug 568967353; on 161), the New Tab Page's most visited
+# handler owning its pref observer (b/597559185; on 161) and ANGLE ending active transform
+# feedback when its object is destroyed (crbug 589746865; on 161's ANGLE).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.81-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -226,6 +227,7 @@ CHROMIUM_FIXES=(
 	chromium-160-pdf-post-message-deferred.patch
 	chromium-160-search-engines-image-url-validation.patch
 	chromium-160-most-visited-pref-observer-lifetime.patch
+	chromium-160-angle-transform-feedback-end-on-destroy.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
