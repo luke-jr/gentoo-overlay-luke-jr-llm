@@ -1,0 +1,83 @@
+Security fix for restricted crbug 598521038 "Fix re-entrantcy in
+ToolbarActionHoverCardController::ShowHoverCard": creating an extension action's hover card
+creates a native bubble widget, which can synchronously pump focus or visibility events that
+re-enter the controller and reset or change its target. ShowHoverCard() then went on with a
+reset target (160 tracks the action's view, not its id: UpdateHoverCardContent() with a null
+view, whose CHECK isn't fatal before M162) or a card that was already gone. It now refuses to
+show a card while one is being created, re-checks the card and its target after creating it
+and after updating its content, and hides the card if the target is no longer valid.
+
+From main 097a65101c532dcbdd3ecde04a4e78c5c80a8ef2 (main@{#1779329}), merged to 161 as
+16d223f7c4e0bec286eb6e5f28feee9f69912663 (8219@{#887}); no M160 cherry-pick. Adapted to 160's
+controller, which tracks the target action's view (target_action_view_,
+TargetActionViewIsValid()) where main's tracks its id and asks the delegate for the anchor,
+without the unit test (and its BUILD.gn line). Drop this patch once 160's branch has the fix.
+
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_action_hover_card_controller.cc b/chrome/browser/ui/views/toolbar/toolbar_action_hover_card_controller.cc
+index e3d02ae..18227c8 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_action_hover_card_controller.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_action_hover_card_controller.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/toolbar/toolbar_action_hover_card_controller.h"
+ 
++#include "base/auto_reset.h"
+ #include "base/callback_list.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -275,6 +276,7 @@ void ToolbarActionHoverCardController::UpdateHoverCardContent(
+ void ToolbarActionHoverCardController::CreateHoverCard(
+     ToolbarActionView* action_view) {
+   CHECK(action_view, base::NotFatalUntil::M162);
++  base::AutoReset<bool> creating_hover_card_reset(&creating_hover_card_, true);
+ 
+   hover_card_ = new ToolbarActionHoverCardBubbleView(
+       action_view, weak_ptr_factory_.GetWeakPtr());
+@@ -303,15 +305,32 @@ void ToolbarActionHoverCardController::CreateHoverCard(
+ void ToolbarActionHoverCardController::ShowHoverCard(
+     bool is_initial,
+     const ToolbarActionView* intended_action_view) {
+-  // Make sure the hover card isn't accidentally shown if it's already visible
+-  // or if the anchor is gone or changed.
+-  if (hover_card_ || target_action_view_ != intended_action_view ||
++  // Make sure the hover card isn't accidentally shown if it's already visible,
++  // being created, or if the anchor is gone or changed.
++  if (hover_card_ || creating_hover_card_ ||
++      target_action_view_ != intended_action_view ||
+       !TargetActionViewIsValid()) {
+     return;
+   }
+ 
++  // Note: `target_action_view_` can be reset or changed via re-entrant
++  // callbacks invoked during hover card creation or content updates (e.g.
++  // native widget creation pumping focus or visibility events). Early-return
++  // and hide the card if the target is no longer valid. See
++  // `TabHoverCardController::ShowHoverCard()`.
+   CreateHoverCard(target_action_view_);
++  if (!hover_card_ || !TargetActionViewIsValid()) {
++    HideHoverCard(/*force=*/true);
++    return;
++  }
++
+   UpdateHoverCardContent(target_action_view_);
++  if (!hover_card_ || !TargetActionViewIsValid()) {
++    HideHoverCard(/*force=*/true);
++    return;
++  }
++
++  delayed_show_timer_.Stop();
+   slide_animator_->UpdateTargetBounds(views::BubbleAnchor(target_action_view_));
+   // TODO(crbug.com/40857356): Do we need to fix widget stack order? Revisit
+   // this, specially after adding IPH.
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_action_hover_card_controller.h b/chrome/browser/ui/views/toolbar/toolbar_action_hover_card_controller.h
+index c6e2fa2..6ea0930 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_action_hover_card_controller.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_action_hover_card_controller.h
+@@ -93,6 +93,7 @@ class ToolbarActionHoverCardController : public views::ViewObserver {
+   raw_ptr<ToolbarActionView> target_action_view_ = nullptr;
+   const raw_ptr<ExtensionsToolbarDesktop> extensions_container_;
+   raw_ptr<ToolbarActionHoverCardBubbleView> hover_card_ = nullptr;
++  bool creating_hover_card_ = false;
+ 
+   base::ScopedObservation<views::View, views::ViewObserver>
+       hover_card_observation_{this};
