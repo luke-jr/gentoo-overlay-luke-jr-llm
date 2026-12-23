@@ -215,8 +215,9 @@ KEYWORDS="~amd64 ~arm64"
 # handler owning its pref observer (b/597559185; on 161), Dawn's Vulkan queue recycling
 # command buffers against the pending serial when a submit fails (crbug 584003902; on 161's
 # Dawn), view transitions proceeding without a snapshot when the old document's renderer is
-# gone (crbug 598307018; on 161) and Autofill keeping the account's name and email profile
-# out of disused profile deletion (crbug 598506699; on 161).
+# gone (crbug 598307018; on 161), Autofill keeping the account's name and email profile
+# out of disused profile deletion (crbug 598506699; on 161) and ANGLE's GL backend dropping
+# Mali readbacks that complete across a device reset (crbug 577365497; on 161's ANGLE).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.83-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -233,6 +234,7 @@ CHROMIUM_FIXES=(
 	chromium-160-dawn-vulkan-recycle-pending-serial.patch
 	chromium-160-view-transition-crashed-document.patch
 	chromium-160-autofill-account-name-email-disused.patch
+	chromium-160-angle-gl-mali-readback-reset.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.

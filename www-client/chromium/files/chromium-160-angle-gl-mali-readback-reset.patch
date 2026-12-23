@@ -1,0 +1,216 @@
+Security fix for restricted crbug 577365497 "[GL] Mark device lost on readPixels reset to
+protect PBO on Mali", with the change it builds on, "GL: Check reset status after readback on
+Mali" (crbugs 558111285/577365497): on Mali drivers, an asynchronous GPU hang or watchdog
+timeout can make a later readback complete across a device reset and return uninitialized,
+recycled memory. ANGLE's GL backend now checks the reset status after readPixels on Mali
+(the checkResetStatusAfterReadback feature), zeroes data read into client memory and reports
+GL_CONTEXT_LOST; for reads into a pixel pack buffer, which it can't clear, it also marks the
+display lost, so that every context on it fails instead of reading the tainted buffer.
+
+From ANGLE main cfa14f6addbbcb0e49d579cc8eedd1773ff1c8b7 and
+c38d8fe1d400167a13a77e4930996f0a392fe579. 161's ANGLE has both (161's DEPS pins
+6df9cd3356cb7f9c7ac7a134f205075bdd376018); 160's pins afee95e898397e701e37e8755c95e57811238477,
+which has neither. The pending M160 cherry-picks are ANGLE CLs 9039212 and 9039710; 9039212's
+patch set has a conflict in gl_features.json (the feature list the autogen files are made
+from), so this is main's first change with that hunk placed after 160's last feature, then
+9039710, both without tests, with paths under third_party/angle/. The resulting files are the
+CLs' (gl_features.json aside). Drop this patch once 160's ANGLE has both fixes.
+
+diff --git a/third_party/angle/include/platform/autogen/FeaturesGL_autogen.h b/third_party/angle/include/platform/autogen/FeaturesGL_autogen.h
+index f021d8b..c5d17ae 100644
+--- a/third_party/angle/include/platform/autogen/FeaturesGL_autogen.h
++++ b/third_party/angle/include/platform/autogen/FeaturesGL_autogen.h
+@@ -908,6 +908,18 @@ struct FeaturesGL : FeatureSetBase
+         &members,
+     };
+ 
++    FeatureInfo checkResetStatusAfterReadback = {
++        "checkResetStatusAfterReadback",
++        FeatureCategory::OpenGLWorkarounds,
++        &members,
++    };
++
++    FeatureInfo loseContextOnReadPixelsForTesting = {
++        "loseContextOnReadPixelsForTesting",
++        FeatureCategory::OpenGLWorkarounds,
++        &members,
++    };
++
+ };
+ 
+ inline FeaturesGL::FeaturesGL()  = default;
+diff --git a/third_party/angle/include/platform/gl_features.json b/third_party/angle/include/platform/gl_features.json
+index 08d1ae1..aef95b1 100644
+--- a/third_party/angle/include/platform/gl_features.json
++++ b/third_party/angle/include/platform/gl_features.json
+@@ -1226,6 +1226,22 @@
+                 "texture or renderbuffer that has been attached to a framebuffer."
+             ],
+             "issue": "https://crbug.com/591789327"
++        },
++        {
++            "name": "check_reset_status_after_readback",
++            "category": "Workarounds",
++            "description": [
++                "Poll the reset status after readbacks and drop the data if the device reset underneath us."
++            ],
++            "issue": "http://crbug.com/558111285"
++        },
++        {
++            "name": "lose_context_on_read_pixels_for_testing",
++            "category": "Workarounds",
++            "description": [
++                "Simulate a device reset during glReadPixels for testing purposes."
++            ],
++            "issue": "http://crbug.com/558111285"
+         }
+     ]
+ }
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/FramebufferGL.cpp b/third_party/angle/src/libANGLE/renderer/gl/FramebufferGL.cpp
+index b0bb75d..7633548 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/FramebufferGL.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/FramebufferGL.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include "common/bitset_utils.h"
+ #include "common/debug.h"
++#include "libANGLE/Display.h"
+ #include "libANGLE/ErrorStrings.h"
+ #include "libANGLE/FramebufferAttachment.h"
+ #include "libANGLE/State.h"
+@@ -1027,29 +1028,64 @@ angle::Result FramebufferGL::readPixelsImpl(const gl::Context *context,
+     bool usePackSkipWorkaround = features.emulatePackSkipRowsAndPackSkipPixels.enabled &&
+                                  (packState.skipRows != 0 || packState.skipPixels != 0);
+ 
++    angle::Result readResult = angle::Result::Continue;
+     if (cannotSetDesiredRowLength || useOverlappingRowsWorkaround || useLargeRowLengthWorkaround ||
+         usePackSkipWorkaround)
+     {
+-        return readPixelsRowByRow(context, clippedArea, originalReadFormat, format, type, packState,
+-                                  outPtr);
++        readResult = readPixelsRowByRow(context, clippedArea, originalReadFormat, format, type,
++                                        packState, outPtr);
+     }
+-
+-    bool readLastRowSeparately = false;
+-    if (features.packLastRowSeparatelyForPaddingInclusion.enabled)
+-    {
+-        ANGLE_TRY(ShouldApplyLastRowPaddingWorkaround(
+-            contextGL, gl::Extents(clippedArea.width, clippedArea.height, 1), packState, packBuffer,
+-            format, type, false, outPtr, &readLastRowSeparately));
+-    }
+-    if (features.packLastRowSeparatelyWhenFillingPackBuffer.enabled && !readLastRowSeparately)
++    else
+     {
+-        ANGLE_TRY(ShouldReadLastRowSeparatelyWhenFillingPackBuffer(
+-            contextGL, gl::Extents(clippedArea.width, clippedArea.height, 1), packState, packBuffer,
+-            format, type, outPtr, &readLastRowSeparately));
++        bool readLastRowSeparately = false;
++        if (features.packLastRowSeparatelyForPaddingInclusion.enabled)
++        {
++            ANGLE_TRY(ShouldApplyLastRowPaddingWorkaround(
++                contextGL, gl::Extents(clippedArea.width, clippedArea.height, 1), packState,
++                packBuffer, format, type, false, outPtr, &readLastRowSeparately));
++        }
++        if (features.packLastRowSeparatelyWhenFillingPackBuffer.enabled && !readLastRowSeparately)
++        {
++            ANGLE_TRY(ShouldReadLastRowSeparatelyWhenFillingPackBuffer(
++                contextGL, gl::Extents(clippedArea.width, clippedArea.height, 1), packState,
++                packBuffer, format, type, outPtr, &readLastRowSeparately));
++        }
++
++        readResult = readPixelsAllAtOnce(context, clippedArea, originalReadFormat, format, type,
++                                         packState, outPtr, readLastRowSeparately);
+     }
+ 
+-    return readPixelsAllAtOnce(context, clippedArea, originalReadFormat, format, type, packState,
+-                               outPtr, readLastRowSeparately);
++    const FunctionsGL *functions = GetFunctionsGL(context);
++    if (features.checkResetStatusAfterReadback.enabled &&
++        (features.loseContextOnReadPixelsForTesting.enabled ||
++         (functions->getGraphicsResetStatus != nullptr &&
++          functions->getGraphicsResetStatus() != GL_NO_ERROR)))
++    {
++        if (packBuffer == nullptr && pixels != nullptr)
++        {
++            const gl::InternalFormat &originalGLFormat =
++                gl::GetInternalFormatInfo(originalReadFormat, type);
++            GLuint totalBytes = 0;
++            if (originalGLFormat.computePackUnpackEndByte(
++                    type, gl::Extents(area.width, area.height, 1), packState, false, &totalBytes))
++            {
++                // SAFETY: The caller provides `pixels` to receive the readback data, and
++                // `totalBytes` is computed by computePackUnpackEndByte to match the exact packed
++                // extent of the readback.
++                ANGLE_UNSAFE_BUFFERS(memset(pixels, 0, totalBytes));
++            }
++        }
++        // A device reset occurred. Explicitly mark the display lost so all contexts on the display,
++        // including non-hardened contexts and shared contexts, fail subsequent calls instead of
++        // continuing on a lost driver or reading a tainted PBO.
++        context->getDisplay()->notifyDeviceLost();
++        // The native read may have blocked across a driver-internal reset; the Mali
++        // UMD swallows the error and satisfies the copy from a published-but-never-
++        // produced instance (uninitialized/recycled memory). Do not hand it out.
++        ANGLE_CHECK(contextGL, false, "readPixels completed across a device reset; dropping data.",
++                    GL_CONTEXT_LOST);
++    }
++    return readResult;
+ }
+ 
+ angle::Result FramebufferGL::blit(const gl::Context *context,
+diff --git a/third_party/angle/src/libANGLE/renderer/gl/renderergl_utils.cpp b/third_party/angle/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index 9795ff0..9ca7767 100644
+--- a/third_party/angle/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/third_party/angle/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -2740,6 +2740,10 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     // http://crbug.com/558870371
+     ANGLE_FEATURE_CONDITION(features, deferGlDeleteBuffers, isMali);
+ 
++    // http://crbug.com/558111285
++    ANGLE_FEATURE_CONDITION(features, checkResetStatusAfterReadback,
++                            isMali && functions->getGraphicsResetStatus != nullptr);
++
+     // https://crbug.com/40264674
+     ANGLE_FEATURE_CONDITION(features, disableClipControl, IsMaliG72OrG76OrG51(functions));
+ 
+diff --git a/third_party/angle/util/autogen/angle_features_autogen.cpp b/third_party/angle/util/autogen/angle_features_autogen.cpp
+index 0d0c84f..e0946ab 100644
+--- a/third_party/angle/util/autogen/angle_features_autogen.cpp
++++ b/third_party/angle/util/autogen/angle_features_autogen.cpp
+@@ -72,6 +72,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::CacheCompiledShader, "cacheCompiledShader"},
+     {Feature::CachePipelineBinariesForLinkedPipelines, "cachePipelineBinariesForLinkedPipelines"},
+     {Feature::CallClearTwice, "callClearTwice"},
++    {Feature::CheckResetStatusAfterReadback, "checkResetStatusAfterReadback"},
+     {Feature::ClampArrayAccess, "clampArrayAccess"},
+     {Feature::ClampFragDepth, "clampFragDepth"},
+     {Feature::ClampMscRate, "clampMscRate"},
+@@ -279,6 +280,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::LogMemoryReportCallbacks, "logMemoryReportCallbacks"},
+     {Feature::LogMemoryReportStats, "logMemoryReportStats"},
+     {Feature::LoseContextOnOutOfMemory, "loseContextOnOutOfMemory"},
++    {Feature::LoseContextOnReadPixelsForTesting, "loseContextOnReadPixelsForTesting"},
+     {Feature::LoseHardenedContextOnBackendError, "loseHardenedContextOnBackendError"},
+     {Feature::MapUnspecifiedColorSpaceToPassThrough, "mapUnspecifiedColorSpaceToPassThrough"},
+     {Feature::MergeProgramPipelineCachesToGlobalCache, "mergeProgramPipelineCachesToGlobalCache"},
+diff --git a/third_party/angle/util/autogen/angle_features_autogen.h b/third_party/angle/util/autogen/angle_features_autogen.h
+index 53401e3..dcdea37 100644
+--- a/third_party/angle/util/autogen/angle_features_autogen.h
++++ b/third_party/angle/util/autogen/angle_features_autogen.h
+@@ -72,6 +72,7 @@ enum class Feature
+     CacheCompiledShader,
+     CachePipelineBinariesForLinkedPipelines,
+     CallClearTwice,
++    CheckResetStatusAfterReadback,
+     ClampArrayAccess,
+     ClampFragDepth,
+     ClampMscRate,
+@@ -279,6 +280,7 @@ enum class Feature
+     LogMemoryReportCallbacks,
+     LogMemoryReportStats,
+     LoseContextOnOutOfMemory,
++    LoseContextOnReadPixelsForTesting,
+     LoseHardenedContextOnBackendError,
+     MapUnspecifiedColorSpaceToPassThrough,
+     MergeProgramPipelineCachesToGlobalCache,
