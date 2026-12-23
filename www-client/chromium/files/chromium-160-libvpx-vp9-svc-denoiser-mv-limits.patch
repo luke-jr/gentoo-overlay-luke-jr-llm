@@ -1,0 +1,130 @@
+Security fixes for restricted crbugs 597803903 "vp9: Fix denoiser buffer sizing in SVC after
+frame drop" and 598034022 "vp9: Clamp base_mv center_mv to mv_limits in NEWMV search", in
+libvpx's VP9 encoder: after a dropped SVC superframe, enabling the denoiser allocated its
+buffers at the base layer's size, too small for the top spatial layer; and with use_base_mv,
+the NEWMV search's center MV wasn't clamped to the MV limits, so the differential MV could
+read out of bounds in mv_cost() (and the lowvar_highsumdiff narrowing could invert the
+limits).
+
+From libvpx main 71832e71a8c783acfda90a51bea5d6c3d5d8e3b3 and
+1e3c3aaa425682f734fb8c4cde3aad168f1a3473, picked to libvpx's m161 branch as
+457b377b2c71f3538141061fcb8176e595b91849 and 98ecb21857dd2d9cc753a5eadd92db401828c0f4,
+which 161 pins since d49c836405344a0daeb8aebc685edd5935a5effd (8219@{#896}). 160 pins
+4996f2c6ba04209d282da47460e244053d55679e, which has neither; no M160 roll yet. The m161
+commits without their unit tests, with paths under third_party/libvpx/source/libvpx/; they
+apply to 160's libvpx unchanged (vp9_encoder.c at an offset). Drop this patch once 160's
+libvpx has both.
+
+diff --git a/third_party/libvpx/source/libvpx/vp9/encoder/vp9_denoiser.c b/third_party/libvpx/source/libvpx/vp9/encoder/vp9_denoiser.c
+index bc9a778..12f88eb 100644
+--- a/third_party/libvpx/source/libvpx/vp9/encoder/vp9_denoiser.c
++++ b/third_party/libvpx/source/libvpx/vp9/encoder/vp9_denoiser.c
+@@ -616,11 +616,6 @@ int vp9_denoiser_alloc(VP9_COMMON *cm, struct SVC *svc, VP9_DENOISER *denoiser,
+   int scaled_width = width;
+   int scaled_height = height;
+   if (use_svc) {
+-    LAYER_CONTEXT *lc = &svc->layer_context[svc->spatial_layer_id *
+-                                                svc->number_temporal_layers +
+-                                            svc->temporal_layer_id];
+-    get_layer_resolution(width, height, lc->scaling_factor_num,
+-                         lc->scaling_factor_den, &scaled_width, &scaled_height);
+     // For SVC: only denoise at most 2 spatial (highest) layers.
+     if (noise_sen >= 2)
+       // Denoise from one spatial layer below the top.
+@@ -629,6 +624,14 @@ int vp9_denoiser_alloc(VP9_COMMON *cm, struct SVC *svc, VP9_DENOISER *denoiser,
+       // Only denoise the top spatial layer.
+       svc->first_layer_denoise = VPXMAX(svc->number_spatial_layers - 1, 0);
+     num_layers = svc->number_spatial_layers - svc->first_layer_denoise;
++    if (num_layers > 1) {
++      const LAYER_CONTEXT *const lc =
++          &svc->layer_context[svc->first_layer_denoise *
++                              svc->number_temporal_layers];
++      get_layer_resolution(width, height, lc->scaling_factor_num,
++                           lc->scaling_factor_den, &scaled_width,
++                           &scaled_height);
++    }
+   }
+   assert(denoiser != NULL);
+   denoiser->num_ref_frames = use_svc ? SVC_REF_FRAMES : NONSVC_REF_FRAMES;
+diff --git a/third_party/libvpx/source/libvpx/vp9/encoder/vp9_encoder.c b/third_party/libvpx/source/libvpx/vp9/encoder/vp9_encoder.c
+index 78719eb..db4250b 100644
+--- a/third_party/libvpx/source/libvpx/vp9/encoder/vp9_encoder.c
++++ b/third_party/libvpx/source/libvpx/vp9/encoder/vp9_encoder.c
+@@ -2100,8 +2100,19 @@ static void setup_denoiser_buffer(VP9_COMP *cpi) {
+   VP9_COMMON *const cm = &cpi->common;
+   if (cpi->oxcf.noise_sensitivity > 0 &&
+       !cpi->denoiser.frame_buffer_initialized) {
++    // For multi-layer SVC, allocate for the top-layer resolution (oxcf) rather
++    // than cm->width/cm->height, which can still hold a lower spatial layer's
++    // size if denoising is enabled dynamically after a frame drop or partial
++    // superframe. Keep cm->width/cm->height for dynamically resized
++    // single_layer_svc, where set_frame_size() reallocates for the shrunk size.
++    const int use_oxcf_size =
++        cpi->use_svc && cpi->svc.number_spatial_layers > 1 &&
++        !(cpi->svc.single_layer_svc &&
++          (cpi->resize_pending != 0 || cpi->resize_state != ORIG));
++    const int width = use_oxcf_size ? cpi->oxcf.width : cm->width;
++    const int height = use_oxcf_size ? cpi->oxcf.height : cm->height;
+     if (vp9_denoiser_alloc(cm, &cpi->svc, &cpi->denoiser, cpi->use_svc,
+-                           cpi->oxcf.noise_sensitivity, cm->width, cm->height,
++                           cpi->oxcf.noise_sensitivity, width, height,
+                            cm->subsampling_x, cm->subsampling_y,
+ #if CONFIG_VP9_HIGHBITDEPTH
+                            cm->use_highbitdepth,
+@@ -6169,6 +6180,13 @@ int vp9_get_compressed_data(VP9_COMP *cpi, unsigned int *frame_flags,
+ #endif
+ 
+   if (is_one_pass_svc(cpi)) {
++    // Avoid starting layer 0 (and overwriting cm->width/cm->height) when the
++    // lookahead is empty, e.g. on an extra loop iteration after a dropped
++    // superframe.
++    if (cpi->lookahead == NULL || vp9_lookahead_depth(cpi->lookahead) == 0) {
++      *size = 0;
++      return -1;
++    }
+     vp9_one_pass_svc_start_layer(cpi);
+   }
+ 
+diff --git a/third_party/libvpx/source/libvpx/vp9/encoder/vp9_pickmode.c b/third_party/libvpx/source/libvpx/vp9/encoder/vp9_pickmode.c
+index 546ee68..f220f29 100644
+--- a/third_party/libvpx/source/libvpx/vp9/encoder/vp9_pickmode.c
++++ b/third_party/libvpx/source/libvpx/vp9/encoder/vp9_pickmode.c
+@@ -199,10 +199,14 @@ static int combined_motion_search(VP9_COMP *cpi, MACROBLOCK *x,
+ 
+   // Limit motion vector for large lightning change.
+   if (cpi->oxcf.speed > 5 && x->lowvar_highsumdiff) {
+-    x->mv_limits.col_min = VPXMAX(x->mv_limits.col_min, -10);
+-    x->mv_limits.row_min = VPXMAX(x->mv_limits.row_min, -10);
+-    x->mv_limits.col_max = VPXMIN(x->mv_limits.col_max, 10);
+-    x->mv_limits.row_max = VPXMIN(x->mv_limits.row_max, 10);
++    if (x->mv_limits.col_min <= 10 && x->mv_limits.col_max >= -10) {
++      x->mv_limits.col_min = VPXMAX(x->mv_limits.col_min, -10);
++      x->mv_limits.col_max = VPXMIN(x->mv_limits.col_max, 10);
++    }
++    if (x->mv_limits.row_min <= 10 && x->mv_limits.row_max >= -10) {
++      x->mv_limits.row_min = VPXMAX(x->mv_limits.row_min, -10);
++      x->mv_limits.row_max = VPXMIN(x->mv_limits.row_max, 10);
++    }
+   }
+ 
+   assert(x->mv_best_ref_index[ref] <= 2);
+@@ -214,10 +218,17 @@ static int combined_motion_search(VP9_COMP *cpi, MACROBLOCK *x,
+   mvp_full.col >>= 3;
+   mvp_full.row >>= 3;
+ 
+-  if (!use_base_mv)
++  if (!use_base_mv) {
+     center_mv = ref_mv;
+-  else
++  } else {
+     center_mv = tmp_mv->as_mv;
++    assert(x->mv_limits.col_min <= x->mv_limits.col_max &&
++           x->mv_limits.row_min <= x->mv_limits.row_max);
++    // Bound center_mv to the full-pel search window so the differential MV
++    // against any searched candidate stays within [-MV_MAX, MV_MAX).
++    clamp_mv(&center_mv, x->mv_limits.col_min * 8, x->mv_limits.col_max * 8,
++             x->mv_limits.row_min * 8, x->mv_limits.row_max * 8);
++  }
+ 
+   {
+     int use_mv_part = 0;
