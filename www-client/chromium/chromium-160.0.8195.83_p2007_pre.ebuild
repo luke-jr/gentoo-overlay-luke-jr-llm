@@ -201,7 +201,7 @@ BDEPEND+=" >=dev-util/chromium-node-modules-160.1-r1:160"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.83 tag, up to #1998 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.83 tag, up to #2007 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), V8's wasm try_table catch depth validation (crbug 595674994; on 161's V8), the context
 # menu's initiator origin from PDF processes (crbug 596489066; on 161), Skia's Fontations sbix
@@ -217,10 +217,9 @@ KEYWORDS="~amd64 ~arm64"
 # Dawn), view transitions proceeding without a snapshot when the old document's renderer is
 # gone (crbug 598307018; on 161), Autofill keeping the account's name and email profile
 # out of disused profile deletion (crbug 598506699; on 161), ANGLE's GL backend dropping
-# Mali readbacks that complete across a device reset (crbug 577365497; on 161's ANGLE), the
+# Mali readbacks that complete across a device reset (crbug 577365497; on 161's ANGLE) and the
 # extension action hover card controller surviving re-entrant calls while it creates a card
-# (crbug 598521038; on 161) and libvpx's VP9 encoder sizing SVC denoiser buffers for the top
-# layer and clamping the NEWMV search's center MV (crbugs 597803903/598034022; on 161's libvpx).
+# (crbug 598521038; on 161).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.83-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -239,7 +238,6 @@ CHROMIUM_FIXES=(
 	chromium-160-autofill-account-name-email-disused.patch
 	chromium-160-angle-gl-mali-readback-reset.patch
 	chromium-160-toolbar-action-hover-card-reentrancy.patch
-	chromium-160-libvpx-vp9-svc-denoiser-mv-limits.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
