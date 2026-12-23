@@ -1,10 +1,10 @@
 Chromium 160.0.8195.83 + the later changes of its release branch, up to
-24c2859bb221912aca98ab6a5ca861a6a4f09bdf (refs/branch-heads/8195@{#1996}), for the
+3d9a7fd4277e3a0dc3173233c9ac9871e8711aa9 (refs/branch-heads/8195@{#1998}), for the
 160.0.8195.83 tree (the chromium-160.0.8195.81-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.81-to-160.0.8195.83.patch). The newest change it carries is
-8195@{#1996}.
+8195@{#1998}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.83..24c2859bb221 and the
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.83..3d9a7fd4277e and the
 dependencies whose DEPS revision changed: Skia 9c501095496d..6a0ecb79bd4a (under
 third_party/skia/), V8 c7f4bef5c8ab..01ea1430edb0 (under v8/), as served by Gitiles, with
 scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.83
@@ -32,6 +32,8 @@ Commits contributing to it (oldest first):
   b66ed35ae42e [M160] Guard MatchedPropertiesCache access with GCForbiddenScope (8195@{#1993})
   3c7f0f793b34 Roll commits from side projects in M160 (V8 d366fbfea6f4..01ea1430edb0, 8195@{#1995})
   24c2859bb221 [M160] Clear cached mouse position when touch gestures update hover state (8195@{#1996})
+  0ae793167813 [M160] [actor] Gate ExecuteJsTool isolated-world Trusted Types behind feature flag (8195@{#1997})
+  3d9a7fd4277e [M160] Add nested declarations held by @scope rules to RuleSetDiff (8195@{#1998})
 Dependency commits of those rolls that touch kept files:
   07a766fdd3cc [M160] [skif] Check domain drift and coerce nearly-integer translations (Skia: src/core/SkImageFilterTypes.cpp)
   6a0ecb79bd4a [M160] [infra] Only trigger Release Perf jobs on main branch (Skia: infra/bots/gen_tasks_logic/job_builder.go, infra/bots/tasks.json)
@@ -41,7 +43,7 @@ Dependency commits of those rolls that touch kept files:
   01ea1430edb0 Version 16.0.141.32 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.83 tree; every patched file is byte-identical to its
-version at 24c2859bb221 (or Skia's 6a0ecb79bd4a) (or V8's 01ea1430edb0).
+version at 3d9a7fd4277e (or Skia's 6a0ecb79bd4a) (or V8's 01ea1430edb0).
 
 Apply with git apply.
 
@@ -587,6 +589,95 @@ index a477b68..22bbe423 100644
  
    static const GURL* GetBookmarkUrl(const actions::BaseAction* action);
  
+diff --git a/chrome/renderer/actor/execute_js_tool.cc b/chrome/renderer/actor/execute_js_tool.cc
+index 96b2653..b6485210 100644
+--- a/chrome/renderer/actor/execute_js_tool.cc
++++ b/chrome/renderer/actor/execute_js_tool.cc
+@@ -459,42 +459,68 @@
+       std::move(receiver));
+ }
+ 
+-// The Content Security Policy of the actor's isolated world. It applies to what
+-// script in the world does directly: the script can't evaluate strings as code,
+-// add scripts, load other resources or make network requests. It doesn't apply
+-// to what runs or loads outside the world later, e.g. workers, navigations of
+-// the page or URLs in styles. It only has directives that isolated worlds at
+-// least partially enforce; add more as isolated worlds support them.
++// The base Content Security Policy of the actor's isolated world, applied when
++// `kActorExecuteJsIsolatedWorldCsp` is enabled. It applies to what script in
++// the world does directly: the script can't evaluate strings as code, add
++// scripts, load other resources or make network requests. It doesn't apply to
++// what runs or loads outside the world later, e.g. workers, navigations of the
++// page or URLs in styles. It only has directives that isolated worlds at least
++// partially enforce; add more as isolated worlds support them.
+ constexpr char kActorIsolatedWorldCsp[] =
+     "default-src 'none'; script-src 'none'; connect-src 'none';";
+ 
+ // The human-readable name of the actor's isolated world, e.g. in DevTools.
+ constexpr char kActorIsolatedWorldName[] = "Chrome Actor";
+ 
+-// Sets up the actor's isolated world if `kActorExecuteJsIsolatedWorldCsp` is
+-// enabled and this renderer process hasn't set it up yet. This must run before
+-// the world's first context is created, since parts of its Content Security
+-// Policy (e.g. whether eval is allowed) are applied then.
++// Sets up the actor's isolated world if `kActorExecuteJsIsolatedWorldCsp` or
++// `kActorExecuteJsIsolatedWorldTrustedTypes` is enabled and this renderer
++// process hasn't set it up yet. This must run before the world's first context
++// is created, since parts of its Content Security Policy (e.g. whether eval is
++// allowed) are applied then.
+ void MaybeSetUpActorIsolatedWorld() {
+   // Only accessed on the render main thread.
+   static bool is_set_up = false;
+-  if (!base::FeatureList::IsEnabled(kActorExecuteJsIsolatedWorldCsp) ||
+-      is_set_up) {
++  if (is_set_up) {
++    return;
++  }
++
++  const bool enable_csp =
++      base::FeatureList::IsEnabled(kActorExecuteJsIsolatedWorldCsp);
++  const bool enable_trusted_types =
++      base::FeatureList::IsEnabled(kActorExecuteJsIsolatedWorldTrustedTypes);
++  if (!enable_csp && !enable_trusted_types) {
+     return;
+   }
+   is_set_up = true;
+ 
++  std::string csp;
++  if (enable_csp) {
++    csp = kActorIsolatedWorldCsp;
++  }
++  if (enable_trusted_types) {
++    // Trusted Types directives for the actor's isolated world. They block raw
++    // string assignments to HTML/script DOM sinks (such as `innerHTML` and
++    // `iframe.srcdoc`) and forbid creating Trusted Types policies.
++    static constexpr char kActorIsolatedWorldTrustedTypesCsp[] =
++        "require-trusted-types-for 'script'; trusted-types 'none';";
++    if (!csp.empty()) {
++      csp.push_back(' ');
++    }
++    csp.append(kActorIsolatedWorldTrustedTypesCsp);
++  }
++
+   blink::WebIsolatedWorldInfo info;
+   // Isolated worlds with a policy need a security origin. This world runs in
+   // whatever page the actor acts on and has no origin of its own, so it gets
+   // an opaque one. 'self' in its policy matches nothing.
+   info.security_origin = blink::WebSecurityOrigin(url::Origin());
+-  info.content_security_policy =
+-      blink::WebString::FromUtf8(kActorIsolatedWorldCsp);
++  info.content_security_policy = blink::WebString::FromUtf8(csp);
+   // The world runs agent-generated script, so it's restricted: the script also
+   // can't add inline event handlers (which would run in the main world) or
+-  // access cookies with document.cookie or the Cookie Store API.
+-  info.is_restricted = true;
++  // access cookies with document.cookie or the Cookie Store API. Keep this
++  // gated on `kActorExecuteJsIsolatedWorldCsp` so the two flags remain
++  // independent kill switches.
++  info.is_restricted = enable_csp;
+   info.human_readable_name =
+       blink::WebString::FromUtf8(kActorIsolatedWorldName);
+   blink::SetIsolatedWorldInfo(ISOLATED_WORLD_ID_ACTOR, info);
 diff --git a/chrome/test/chromedriver/js/call_function.js b/chrome/test/chromedriver/js/call_function.js
 index 95a99468..ec252376 100644
 --- a/chrome/test/chromedriver/js/call_function.js
@@ -657,6 +748,41 @@ index 95a99468..ec252376 100644
  }
  
  /**
+diff --git a/components/actor/core/actor_features.cc b/components/actor/core/actor_features.cc
+index d02c184..4c5ff46f 100644
+--- a/components/actor/core/actor_features.cc
++++ b/components/actor/core/actor_features.cc
+@@ -198,6 +198,8 @@
+ 
+ BASE_FEATURE(kActorExecuteJsIsolatedWorldCsp,
+              base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kActorExecuteJsIsolatedWorldTrustedTypes,
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kActorRecordInvocationSourceCompletionMetrics,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+diff --git a/components/actor/core/actor_features.h b/components/actor/core/actor_features.h
+index 9cb6744..84017a2 100644
+--- a/components/actor/core/actor_features.h
++++ b/components/actor/core/actor_features.h
+@@ -187,6 +187,17 @@
+ // restrictive Content Security Policy. Checked in the renderer.
+ BASE_DECLARE_FEATURE(kActorExecuteJsIsolatedWorldCsp);
+ 
++// When enabled, the isolated world that `ExecuteJsTool` runs scripts in
++// enforces Trusted Types (`require-trusted-types-for 'script';
++// trusted-types 'none';`), blocking raw string assignments to HTML/script DOM
++// sinks (such as `innerHTML` and `iframe.srcdoc`). Checked in the renderer.
++// Independent of `kActorExecuteJsIsolatedWorldCsp` for separate rollout and
++// rollback. Note: enabling `kActorExecuteJsIsolatedWorldCsp` without this flag
++// registers an isolated-world CSP that omits `require-trusted-types-for`, so
++// Blink bypasses host-page Trusted Types in the actor world instead of
++// inheriting them (unlike when both flags are disabled).
++BASE_DECLARE_FEATURE(kActorExecuteJsIsolatedWorldTrustedTypes);
++
+ // Guards the new Actor Task invocation source completion metrics.
+ BASE_DECLARE_FEATURE(kActorRecordInvocationSourceCompletionMetrics);
+ 
 diff --git a/components/history/core/browser/history_service.cc b/components/history/core/browser/history_service.cc
 index c9c9f3b..16c8106 100644
 --- a/components/history/core/browser/history_service.cc
@@ -1646,6 +1772,77 @@ index 5f68d39f..ac3e011 100644
    };
  
    CacheSuccess ApplyMatchedCache(StyleResolverState&,
+diff --git a/third_party/blink/renderer/core/css/rule_set_diff.cc b/third_party/blink/renderer/core/css/rule_set_diff.cc
+index 50fde392..7dc61836 100644
+--- a/third_party/blink/renderer/core/css/rule_set_diff.cc
++++ b/third_party/blink/renderer/core/css/rule_set_diff.cc
+@@ -7,6 +7,7 @@
+ #include "third_party/blink/renderer/core/css/media_query_evaluator.h"
+ #include "third_party/blink/renderer/core/css/rule_set.h"
+ #include "third_party/blink/renderer/core/css/style_rule.h"
++#include "third_party/blink/renderer/core/css/style_rule_nested_declarations.h"
+ #include "v8/include/cppgc/garbage-collected.h"
+ 
+ namespace blink {
+@@ -40,11 +41,20 @@
+     for (StyleRuleBase* child_rule : group_rule->ChildRules()) {
+       AddRules(child_rule);
+     }
++  } else if (auto* nested_declarations =
++                 DynamicTo<StyleRuleNestedDeclarations>(rule)) {
++    // Normally, a `StyleRuleNestedDeclarations`'s selector is effectively
++    // the same as the selector list from the nearest enclosing `StyleRule`,
++    // and so adding it would be redundant. However, `@scope` rules _act_
++    // as this "nearest enclosing style rule" [1], and so directly-held
++    // `StyleRuleNestedDeclarations` [2] do not have a real `StyleRule`
++    // to piggy-back for invalidation purposes. We therefore need to add this
++    // inner rule as well.
++    //
++    // [1] https://drafts.csswg.org/css-cascade-6/#scope-effects
++    // [2] https://drafts.csswg.org/css-cascade-6/#scoped-declarations
++    AddRules(nested_declarations->InnerStyleRule());
+   }
+-  // Note that StyleRuleNestedDeclarations holds an inner StyleRule
+-  // which is not reachable by the two branches above. However, adding
+-  // that rule here would be redundant since its selector list is always
+-  // a copy of the parent rule's selector list.
+ }
+ 
+ RuleSet* RuleSetDiff::CreateDiffRuleset() const {
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index a5cfd77d..850a02f 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -4192,6 +4192,8 @@
+                                              abs_container_writing_direction);
+   }
+ 
++  const EDisplay before_display = element.ComputedStyleRef().Display();
++
+   if (auto* pseudo_element = DynamicTo<PseudoElement>(element)) {
+     RecalcPositionTryStyleForPseudoElement(*pseudo_element, change,
+                                            style_recalc_context);
+@@ -4200,6 +4202,20 @@
+     style_recalc_root_.Update(nullptr, &element);
+     RecalcStyle(change, style_recalc_context);
+   }
++
++  // Verify that the computed display didn't change on the interleaving
++  // root.
++  //
++  // In principle, we could do this on any field which isn't supported [1],
++  // but we only check the display property for now. The display property is
++  // particularly fundamental, and if it changes accidentally, we are very
++  // likely to get a (D)CHECK in layout later, further away from the root
++  // cause.
++  //
++  // [1]
++  // https://drafts.csswg.org/css-anchor-position-1/#accepted-position-try-properties
++  CHECK_EQ(before_display, element.ComputedStyleRef().Display());
++
+   if (NeedsLayoutTreeRebuild()) {
+     if (layout_tree_rebuild_root_.GetRootNode()->IsDocumentNode()) {
+       // Avoid traversing from outside the OOF root. We know none of the
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
 index 007b5ad..7e8f088 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
