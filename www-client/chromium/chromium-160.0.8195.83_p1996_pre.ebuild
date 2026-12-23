@@ -201,7 +201,7 @@ BDEPEND+=" >=dev-util/chromium-node-modules-160.1-r1:160"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.83 tag, up to #1993 (see its header), and the
+# The 160 branch's changes after the 160.0.8195.83 tag, up to #1996 (see its header), and the
 # carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), V8's wasm try_table catch depth validation (crbug 595674994; on 161's V8), the context
 # menu's initiator origin from PDF processes (crbug 596489066; on 161), Skia's Fontations sbix
@@ -215,10 +215,8 @@ KEYWORDS="~amd64 ~arm64"
 # handler owning its pref observer (b/597559185; on 161), Dawn's Vulkan queue recycling
 # command buffers against the pending serial when a submit fails (crbug 584003902; on 161's
 # Dawn), view transitions proceeding without a snapshot when the old document's renderer is
-# gone (crbug 598307018; on 161), Autofill keeping the account's name and email profile
-# out of disused profile deletion (crbug 598506699; on 161) and V8's x64 constant pool keeping
-# relocation modes apart and Wasm serialization keeping external references at full width
-# (crbug 595710793; on 161's V8; M160 pick pending).
+# gone (crbug 598307018; on 161) and Autofill keeping the account's name and email profile
+# out of disused profile deletion (crbug 598506699; on 161).
 CHROMIUM_FIXES=(
 	chromium-160.0.8195.83-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
@@ -235,7 +233,6 @@ CHROMIUM_FIXES=(
 	chromium-160-dawn-vulkan-recycle-pending-serial.patch
 	chromium-160-view-transition-crashed-document.patch
 	chromium-160-autofill-account-name-email-disused.patch
-	chromium-160-v8-x64-const-pool-reloc-modes.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
