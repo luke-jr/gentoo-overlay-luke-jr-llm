@@ -1,17 +1,18 @@
 Chromium 160.0.8195.83 + the later changes of its release branch, up to
-abdf8b9311f135499e812bbeca39fb540752b857 (refs/branch-heads/8195@{#1988}), for the
+b66ed35ae42e0971a45d487c65d5570b5375f85d (refs/branch-heads/8195@{#1993}), for the
 160.0.8195.83 tree (the chromium-160.0.8195.81-lite.tar.xz tarball, upgrade patches:
 chromium-160.0.8195.81-to-160.0.8195.83.patch). The newest change it carries is
-8195@{#1988}.
+8195@{#1993}.
 
-Generated from the upstream diffs chromium/src refs/tags/160.0.8195.83..abdf8b9311f1 and the
-dependency whose DEPS revision changed: Skia 9c501095496d..07a766fdd3cc (under
-third_party/skia/), as served by Gitiles, with scripts/chromium-delta/branch-fixes.py
-(filter.py --branch-fixes, against the 160.0.8195.83 tree's files): left out are files not
-in the release tarball, iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN
-files kept), translations other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer
-updates. chrome/VERSION (the branch's "Incrementing VERSION" commits after the 160.0.8195.83
-tag are not tags yet), the DEPS files and the stamp files stay at 160.0.8195.83.
+Generated from the upstream diffs chromium/src refs/tags/160.0.8195.83..b66ed35ae42e and the
+dependencies whose DEPS revision changed: Skia 9c501095496d..07a766fdd3cc (under
+third_party/skia/), V8 c7f4bef5c8ab..d366fbfea6f4 (under v8/), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 160.0.8195.83
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 160.0.8195.83 tag are not tags yet),
+the DEPS files and the stamp files stay at 160.0.8195.83.
 
 Commits contributing to it (oldest first):
   03800853ddb2 Roll commits from side projects in M160 (Skia 9c501095496d..07a766fdd3cc, 8195@{#1972})
@@ -25,11 +26,17 @@ Commits contributing to it (oldest first):
   567db7413edd [M160] [MessageCenter] Snapshot notification IDs across callbacks (8195@{#1982})
   185f78cc0813 [M160] Guard TabLifecycleUnit lifetime across synchronous discard callbacks (8195@{#1983})
   abdf8b9311f1 [M160] [Extensions] Use worker-safe ScriptContext lookups (8195@{#1988})
+  3e1f3d03b96b Roll commits from side projects in M160 (V8 c7f4bef5c8ab..d366fbfea6f4, 8195@{#1990})
+  c18e3acdfb0b [M160] Check SkippedContainerRecalc for disconnected elements (8195@{#1991})
+  f280cd05b7ae [M160] Don't return "internals" from MatchedPropertiesCache::Find (8195@{#1992})
+  b66ed35ae42e [M160] Guard MatchedPropertiesCache access with GCForbiddenScope (8195@{#1993})
 Dependency commits of those rolls that touch kept files:
   07a766fdd3cc [M160] [skif] Check domain drift and coerce nearly-integer translations (Skia: src/core/SkImageFilterTypes.cpp)
+  3862b51952e9 [M160] [maglev] Preserve per-edge phi input types in KNA processor (V8: src/maglev/maglev-kna-processor.h)
+  d366fbfea6f4 Version 16.0.141.31 (V8: include/v8-version.h)
 
 Checked: applies to the 160.0.8195.83 tree; every patched file is byte-identical to its
-version at abdf8b9311f1 (or Skia's 07a766fdd3cc).
+version at b66ed35ae42e (or Skia's 07a766fdd3cc) (or V8's d366fbfea6f4).
 
 Apply with git apply.
 
@@ -1352,6 +1359,288 @@ index ecffd0e..8f6b0c92 100644
  };
  
  }  // namespace blink
+diff --git a/third_party/blink/renderer/core/css/layout_upgrade.cc b/third_party/blink/renderer/core/css/layout_upgrade.cc
+index 0cb70e8..dcd4278 100644
+--- a/third_party/blink/renderer/core/css/layout_upgrade.cc
++++ b/third_party/blink/renderer/core/css/layout_upgrade.cc
+@@ -30,17 +30,19 @@
+ }
+ 
+ bool ElementLayoutUpgrade::ShouldUpgrade() {
+-  if (!element_.isConnected()) {
+-    return false;
+-  }
+   // We do not allow any elements to remain in a skipped state after a style
+   // update, therefore we always upgrade whenever we've skipped something, even
+-  // if the current ancestors chain does not depend on layout.
++  // if `element_` is disconnected or its ancestors chain does not depend on
++  // layout.
+   StyleEngine& style_engine = element_.GetDocument().GetStyleEngine();
+   if (style_engine.SkippedContainerRecalc()) {
+     return true;
+   }
+ 
++  if (!element_.isConnected()) {
++    return false;
++  }
++
+   bool maybe_affected_by_layout =
+       style_engine.StyleMaybeAffectedByLayout(element_);
+ 
+diff --git a/third_party/blink/renderer/core/css/resolver/matched_properties_cache.cc b/third_party/blink/renderer/core/css/resolver/matched_properties_cache.cc
+index 91309803..18daea66 100644
+--- a/third_party/blink/renderer/core/css/resolver/matched_properties_cache.cc
++++ b/third_party/blink/renderer/core/css/resolver/matched_properties_cache.cc
+@@ -35,6 +35,7 @@
+ #include <ranges>
+ #include <utility>
+ 
++#include "base/check_deref.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/rand_util.h"
+ #include "third_party/blink/renderer/core/css/css_private_bindings.h"
+@@ -43,6 +44,8 @@
+ #include "third_party/blink/renderer/core/css/resolver/style_resolver_state.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/style/computed_style.h"
++#include "third_party/blink/renderer/platform/heap/thread_state.h"
++#include "third_party/blink/renderer/platform/heap/thread_state_scopes.h"
+ #include "third_party/blink/renderer/platform/heap/visitor.h"
+ #include "third_party/blink/renderer/platform/wtf/hash_functions_memory.h"
+ 
+@@ -103,14 +106,19 @@
+ MatchedPropertiesCache::Key::Key(const MatchResult& result, unsigned hash)
+     : result_(result), hash_(hash) {}
+ 
+-const CachedMatchedProperties::Entry* MatchedPropertiesCache::Find(
++MatchedPropertiesCache::FindResult MatchedPropertiesCache::Find(
+     const Key& key,
+     StyleAdjuster::ElementTypeForCache element_type,
+     PseudoId style_type,
+     const StyleResolverState& style_resolver_state) {
++  // GC must not happen while we're holding iterators into the cache,
++  // since our custom weakness callback can rewrite the data we're
++  // looking at.
++  ThreadState::GCForbiddenScope gc_forbidden(ThreadState::Current());
++
+   Cache::iterator it = cache_.find(key.hash_);
+   if (it == cache_.end()) {
+-    return nullptr;
++    return {};
+   }
+   CachedMatchedProperties* cache_item = it->value.Get();
+   if (!cache_item->CorrespondsTo(key.result_.GetMatchedProperties())) {
+@@ -122,7 +130,7 @@
+       cache_entries_ -= it->value->entries.size();
+     }
+     cache_.erase(it);
+-    return nullptr;
++    return {};
+   }
+ 
+   // Scanning backwards to find the most recent entries first
+@@ -251,9 +259,9 @@
+     // live forever in the cache.
+     cache_item->RefreshKey(key.result_.GetMatchedProperties());
+ 
+-    return &entry;
++    return {entry.computed_style, entry.HasRunStyleAdjuster()};
+   }
+-  return nullptr;
++  return {};
+ }
+ 
+ bool CachedMatchedProperties::CorrespondsTo(
+@@ -312,6 +320,9 @@
+     const ComputedStyle* parent_style,
+     const ComputedStyle* layout_parent_style,
+     const ComputedStyle* originating_element_style) {
++  // See comment in `MatchedPropertiesCache::Find()`.
++  ThreadState::GCForbiddenScope gc_forbidden(ThreadState::Current());
++
+   Member<CachedMatchedProperties>& cache_item =
+       cache_.insert(key.hash_, nullptr).stored_value->value;
+ 
+@@ -336,6 +347,11 @@
+ }
+ 
+ void MatchedPropertiesCache::Clear() {
++  // See comment in `MatchedPropertiesCache::Find()`.
++  //
++  // The scope may not be strictly needed here, but it's added defensively
++  // everywhere we access the cache.
++  ThreadState::GCForbiddenScope gc_forbidden(ThreadState::Current());
+   // MatchedPropertiesCache must be cleared promptly because some
+   // destructors in the properties (e.g., ~FontFallbackList) expect that
+   // the destructors are called promptly without relying on a GC timing.
+@@ -349,6 +365,11 @@
+ }
+ 
+ void MatchedPropertiesCache::ClearViewportDependent() {
++  // See comment in `MatchedPropertiesCache::Find()`.
++  //
++  // The scope may not be strictly needed here, but it's added defensively
++  // everywhere we access the cache.
++  ThreadState::GCForbiddenScope gc_forbidden(ThreadState::Current());
+   EraseEntriesIf([](const CachedMatchedProperties::Entry& entry) {
+     return entry.computed_style->HasViewportUnits();
+   });
+@@ -462,11 +483,10 @@
+ void MatchedPropertiesCache::EraseEntriesIf(Predicate&& pred) {
+   cache_.erase_if([inner_pred{std::forward<Predicate>(pred)},
+                    this](const auto& entry_pair) {
+-    if (!entry_pair.value) {
+-      return false;
+-    }
++    // Values start out as `nullptr` in `MatchedPropertiesCache::Add()`,
++    // but we should never observe those due to `GCForbiddenScope`.
+     HeapVector<CachedMatchedProperties::Entry, 4>& entries =
+-        entry_pair.value->entries;
++        CHECK_DEREF(entry_pair.value).entries;
+     auto new_end = std::remove_if(entries.begin(), entries.end(), inner_pred);
+     cache_entries_ -= entries.end() - new_end;
+     if (new_end == entries.begin()) {
+@@ -486,13 +506,9 @@
+   if (cache_entries_ <= kCacheLimit) {
+     // Fast path with no LRU pruning.
+     cache_.erase_if([&info, this](const auto& entry_pair) {
+-      // A nullptr value indicates that the entry is currently being
+-      // created; see |MatchedPropertiesCache::Add|. Keep such entries.
+-      if (!entry_pair.value) {
+-        return false;
+-      }
+-      if (ShouldRemoveMPCEntry(*entry_pair.value, info)) {
+-        cache_entries_ -= entry_pair.value->entries.size();
++      CachedMatchedProperties& value = CHECK_DEREF(entry_pair.value);
++      if (ShouldRemoveMPCEntry(value, info)) {
++        cache_entries_ -= value.entries.size();
+         return true;
+       }
+       return false;
+@@ -515,14 +531,12 @@
+   Vector<unsigned> live_entries;
+   live_entries.ReserveInitialCapacity(cache_entries_);
+   cache_.erase_if([&info, &live_entries, this](const auto& entry_pair) {
+-    if (!entry_pair.value) {
+-      return false;
+-    }
+-    if (ShouldRemoveMPCEntry(*entry_pair.value, info)) {
+-      cache_entries_ -= entry_pair.value->entries.size();
++    CachedMatchedProperties& value = CHECK_DEREF(entry_pair.value);
++    if (ShouldRemoveMPCEntry(value, info)) {
++      cache_entries_ -= value.entries.size();
+       return true;
+     } else {
+-      for (const auto& entry : entry_pair.value->entries) {
++      for (const auto& entry : value.entries) {
+         live_entries.emplace_back(entry.last_used);
+       }
+       return false;
+diff --git a/third_party/blink/renderer/core/css/resolver/matched_properties_cache.h b/third_party/blink/renderer/core/css/resolver/matched_properties_cache.h
+index 30e79325..52fb76d 100644
+--- a/third_party/blink/renderer/core/css/resolver/matched_properties_cache.h
++++ b/third_party/blink/renderer/core/css/resolver/matched_properties_cache.h
+@@ -149,11 +149,20 @@
+     unsigned hash_;
+   };
+ 
+-  const CachedMatchedProperties::Entry* Find(
+-      const Key& key,
+-      StyleAdjuster::ElementTypeForCache element_type,
+-      PseudoId style_type,
+-      const StyleResolverState& state);
++  struct FindResult {
++    STACK_ALLOCATED();
++
++   public:
++    const ComputedStyle* computed_style = nullptr;
++    bool is_style_adjusted = false;
++
++    explicit operator bool() const { return computed_style != nullptr; }
++  };
++
++  FindResult Find(const Key& key,
++                  StyleAdjuster::ElementTypeForCache element_type,
++                  PseudoId style_type,
++                  const StyleResolverState& state);
+   void Add(const Key&,
+            StyleAdjuster::ElementTypeForCache element_type,
+            const ComputedStyle*,
+diff --git a/third_party/blink/renderer/core/css/resolver/style_resolver.cc b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
+index c1d0c73..69cbc035 100644
+--- a/third_party/blink/renderer/core/css/resolver/style_resolver.cc
++++ b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
+@@ -3078,25 +3078,24 @@
+       *state.LayoutParentStyle(), element);
+ 
+   PseudoId style_type = FindStyleType(element, style_request);
+-  const CachedMatchedProperties::Entry* cached_matched_properties =
++  MatchedPropertiesCache::FindResult find_result =
+       can_use_cache
+           ? matched_properties_cache_.Find(key, element_type_for_style_adjuster,
+                                            style_type, state)
+-          : nullptr;
++          : MatchedPropertiesCache::FindResult{};
+ 
+-  if (cached_matched_properties) {
++  if (find_result) {
+     INCREMENT_STYLE_STATS_COUNTER(GetDocument().GetStyleEngine(),
+                                   matched_property_cache_hit, 1);
+ 
+-    const ComputedStyle* style_to_clone =
+-        cached_matched_properties->computed_style.Get();
++    const ComputedStyle* style_to_clone = find_result.computed_style;
+ 
+     InitStyle(element, style_request, *style_to_clone, style_to_clone,
+               style_to_clone, state);
+ 
+     ComputedStyleBuilder& builder = state.StyleBuilder();
+ 
+-    if (cached_matched_properties->computed_style->CanAffectAnimations()) {
++    if (style_to_clone->CanAffectAnimations()) {
+       // Need to set this flag from the cached ComputedStyle to make
+       // ShouldStoreOldStyle() correctly return true. We do not collect matching
+       // rules when the cache is hit, and the flag is set as part of that
+@@ -3166,7 +3165,7 @@
+     }
+   }
+ 
+-  return CacheSuccess(key, cached_matched_properties);
++  return CacheSuccess(key, find_result);
+ }
+ 
+ void StyleResolver::MaybeAddToMatchedPropertiesCache(
+diff --git a/third_party/blink/renderer/core/css/resolver/style_resolver.h b/third_party/blink/renderer/core/css/resolver/style_resolver.h
+index 5f68d39f..ac3e011 100644
+--- a/third_party/blink/renderer/core/css/resolver/style_resolver.h
++++ b/third_party/blink/renderer/core/css/resolver/style_resolver.h
+@@ -346,20 +346,15 @@
+     STACK_ALLOCATED();
+ 
+    public:
+-    bool is_hit;
+     MatchedPropertiesCache::Key key;
+-    const CachedMatchedProperties::Entry* cached_matched_properties;
++    MatchedPropertiesCache::FindResult find_result;
+ 
+-    CacheSuccess(
+-        MatchedPropertiesCache::Key key,
+-        const CachedMatchedProperties::Entry* cached_matched_properties)
+-        : key(key), cached_matched_properties(cached_matched_properties) {}
++    CacheSuccess(MatchedPropertiesCache::Key key,
++                 MatchedPropertiesCache::FindResult find_result)
++        : key(key), find_result(find_result) {}
+ 
+-    bool IsHit() const { return cached_matched_properties; }
+-    bool IsStyleAdjusted() const {
+-      return cached_matched_properties->element_type
+-          .CacheEntryIsStyleAdjusted();
+-    }
++    bool IsHit() const { return static_cast<bool>(find_result); }
++    bool IsStyleAdjusted() const { return find_result.is_style_adjusted; }
+   };
+ 
+   CacheSuccess ApplyMatchedCache(StyleResolverState&,
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.cc b/third_party/blink/renderer/core/execution_context/execution_context.cc
 index d3a879ef..0a71b920 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.cc
@@ -2989,3 +3278,250 @@ index 2a18ca4..a82ff9f 100644
              xtraFlags |= ShaderFlags::kNonTrivialSampling;
          }
      }
+diff --git a/v8/include/v8-version.h b/v8/include/v8-version.h
+index 4f3a195..77b557e 100644
+--- a/v8/include/v8-version.h
++++ b/v8/include/v8-version.h
+@@ -11,7 +11,7 @@
+ #define V8_MAJOR_VERSION 16
+ #define V8_MINOR_VERSION 0
+ #define V8_BUILD_NUMBER 141
+-#define V8_PATCH_LEVEL 30
++#define V8_PATCH_LEVEL 31
+ 
+ // Use 1 for candidates and 0 otherwise.
+ // (Boolean macro values are not supported by all preprocessors.)
+diff --git a/v8/src/maglev/maglev-kna-processor.h b/v8/src/maglev/maglev-kna-processor.h
+index 7ff4dd5..8dd6173 100644
+--- a/v8/src/maglev/maglev-kna-processor.h
++++ b/v8/src/maglev/maglev-kna-processor.h
+@@ -22,6 +22,7 @@
+ #include "src/maglev/maglev-reducer.h"
+ #include "src/maglev/maglev-tracer.h"
+ #include "src/objects/map.h"
++#include "src/zone/zone-containers.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -53,7 +54,9 @@
+         known_node_aspects_(nullptr),
+         tracker_(tracker),
+         tracer_(graph->compilation_info()),
+-        reducer_(this, graph) {}
++        reducer_(this, graph),
++        edge_split_kna_(graph->zone()),
++        incoming_phi_types_(graph->zone()) {}
+ 
+   void PreProcessGraph(Graph* graph) {
+     known_node_aspects_ = KnownNodeAspects::New(graph->kna_pool());
+@@ -63,7 +66,7 @@
+       }
+     }
+   }
+-  void PostProcessGraph(Graph* graph) {}
++  void PostProcessGraph(Graph* graph) { DCHECK(edge_split_kna_.empty()); }
+   BlockProcessResult PostProcessBasicBlock(BasicBlock* block) {
+     return BlockProcessResult::kContinue;
+   }
+@@ -79,13 +82,6 @@
+     return &current_node()->eager_deopt_info()->top_frame();
+   }
+ 
+-  static BasicBlock* SkipEdgeSplits(BasicBlock* block) {
+-    while (block->is_edge_split_block()) {
+-      block = block->control_node()->Cast<Jump>()->target();
+-    }
+-    return block;
+-  }
+-
+   BlockProcessResult PreProcessBasicBlock(BasicBlock* block) {
+     // TODO(victorgomes): Clean up set_current_block usage; now both
+     // MaglevGraphOptimizer and RecomputeKnownNodeAspectsProcessor set it.
+@@ -115,9 +111,10 @@
+     } else if (block->has_state()) {
+       known_node_aspects_ = block->state()->TakeKnownNodeAspects();
+     } else if (block->is_edge_split_block()) {
+-      // Clone the next available KNA.
+-      known_node_aspects_ =
+-          SkipEdgeSplits(block)->state()->CloneKnownNodeAspects();
++      auto it = edge_split_kna_.find(block);
++      CHECK_NE(it, edge_split_kna_.end());
++      known_node_aspects_ = std::move(it->second);
++      edge_split_kna_.erase(it);
+     } else {
+       is_fallthrough = true;
+     }
+@@ -145,6 +142,18 @@
+     if (!block->has_state()) return;
+     if (block->is_exception_handler_block()) return;
+     if (!block->has_phi()) return;
++    if (!block->is_loop() && block->predecessor_count() > 1) {
++      for (Phi* phi : *block->state()->phis()) {
++        auto it = incoming_phi_types_.find(phi);
++        CHECK_NE(it, incoming_phi_types_.end());
++        NodeType new_type = it->second;
++        incoming_phi_types_.erase(it);
++        NodeInfo* info = known_node_aspects_->GetOrCreateInfoFor(broker(), phi);
++        info->IntersectType(new_type);
++        phi->set_type(info->type());
++      }
++      return;
++    }
+     // Loop-header phis can use other phis of the same block
+     // as input, so we iterate until we reach a fixpoint.
+     bool changed;
+@@ -200,7 +209,7 @@
+           }
+         }
+       }
+-      Merge(exception_handler);
++      Merge(/*pred=*/nullptr, exception_handler);
+       if (cached_load) {
+         known_node_aspects().GetContextCachedValue(
+             cached_load->input(0).node(), cached_load->offset(), kNotAssigned) =
+@@ -220,28 +229,30 @@
+   }
+ 
+   ProcessResult Process(Switch* node, const ProcessingState& state) {
++    BasicBlock* pred = state.block();
+     for (int i = 0; i < node->size(); i++) {
+-      Merge(node->targets()[i].block_ptr());
++      Merge(pred, node->targets()[i].block_ptr());
+     }
+     if (node->has_fallthrough()) {
+-      Merge(node->fallthrough());
++      Merge(pred, node->fallthrough());
+     }
+     return ProcessResult::kContinue;
+   }
+ 
+   ProcessResult Process(BranchControlNode* node, const ProcessingState& state) {
+-    Merge(node->if_true());
+-    Merge(node->if_false());
++    BasicBlock* pred = state.block();
++    Merge(pred, node->if_true());
++    Merge(pred, node->if_false());
+     return ProcessResult::kContinue;
+   }
+ 
+   ProcessResult Process(Jump* node, const ProcessingState& state) {
+-    MergeFromDeadSource(node->target());
++    MergeFromDeadSource(state.block(), node->target());
+     return ProcessResult::kContinue;
+   }
+ 
+   ProcessResult Process(CheckpointedJump* node, const ProcessingState& state) {
+-    MergeFromDeadSource(node->target());
++    MergeFromDeadSource(state.block(), node->target());
+     return ProcessResult::kContinue;
+   }
+ 
+@@ -293,6 +304,8 @@
+   Tracer tracer_;
+   MaglevReducer<RecomputeKnownNodeAspectsProcessor> reducer_;
+   NodeBase* current_node_ = nullptr;
++  ZoneAbslFlatHashMap<BasicBlock*, KnownNodeAspects::Ptr> edge_split_kna_;
++  ZoneAbslFlatHashMap<Phi*, NodeType> incoming_phi_types_;
+ 
+   Zone* zone() { return graph_->zone(); }
+   compiler::JSHeapBroker* broker() { return graph_->broker(); }
+@@ -306,19 +319,55 @@
+                                         const compiler::ZoneRefSet<Map>& maps);
+   V8_NODISCARD ProcessResult OnContradiction();
+ 
+-  void Merge(BasicBlock* block) {
+-    block = SkipEdgeSplits(block);
++  // Records each non-loop phi input's type in its predecessor's outgoing KNA
++  // before KnownNodeAspects::Merge destructively intersects node_infos_ across
++  // predecessors.
++  void RecordIncomingPhiTypes(BasicBlock* pred, BasicBlock* block) {
++    if (block->is_loop() || block->is_exception_handler_block() ||
++        !block->has_phi() || block->predecessor_count() <= 1) {
++      return;
++    }
++    DCHECK_NOT_NULL(pred);
++    auto* control = pred->control_node()->TryCast<UnconditionalControlNode>();
++    CHECK_NOT_NULL(control);
++    int pred_id = control->predecessor_id();
++    CHECK_GE(pred_id, 0);
++    CHECK_LT(pred_id, block->predecessor_count());
++    CHECK_EQ(block->predecessor_at(pred_id), pred);
++    for (Phi* phi : *block->state()->phis()) {
++      ValueNode* input = phi->input_node(pred_id)->UnwrapAliases();
++      NodeType input_type =
++          known_node_aspects_->GetTypeUnchecked(broker(), input);
++      auto [it, inserted] = incoming_phi_types_.emplace(phi, input_type);
++      if (!inserted) {
++        it->second = UnionType(it->second, input_type);
++      }
++    }
++  }
++
++  template <bool kFromDeadSource = false>
++  void Merge(BasicBlock* pred, BasicBlock* block) {
++    if (block->is_edge_split_block()) {
++      DCHECK_EQ(block->predecessor(), pred);
++      KnownNodeAspects::Ptr kna = kFromDeadSource
++                                      ? std::move(known_node_aspects_)
++                                      : known_node_aspects_->Clone();
++      CHECK(edge_split_kna_.emplace(block, std::move(kna)).second);
++      return;
++    }
+     // If we don't have state, this must be a fallthrough basic block.
+     if (!block->has_state()) return;
+-    block->state()->MergeNodeAspects(zone(), *known_node_aspects_);
++    RecordIncomingPhiTypes(pred, block);
++    if constexpr (kFromDeadSource) {
++      block->state()->MergeNodeAspects(zone(), std::move(known_node_aspects_));
++    } else {
++      block->state()->MergeNodeAspects(zone(), *known_node_aspects_);
++    }
+   }
+ 
+   // Like Merge, but consume known_node_aspects_ instead of copying it.
+-  void MergeFromDeadSource(BasicBlock* block) {
+-    block = SkipEdgeSplits(block);
+-    // If we don't have state, this must be a fallthrough basic block.
+-    if (!block->has_state()) return;
+-    block->state()->MergeNodeAspects(zone(), std::move(known_node_aspects_));
++  void MergeFromDeadSource(BasicBlock* pred, BasicBlock* block) {
++    Merge</*kFromDeadSource=*/true>(pred, block);
+   }
+ 
+   template <typename NodeT>
+@@ -336,8 +385,35 @@
+   PROCESS_CHECK(StringOrStringWrapper)
+   PROCESS_CHECK(StringOrOddball)
+   PROCESS_CHECK(Symbol)
++  PROCESS_CHECK(JSReceiverOrNullOrUndefined)
+ #undef PROCESS_CHECK
+ 
++  ProcessResult ProcessNode(CheckHeapObject* node) {
++    return RecordType(node->input_node(0), NodeType::kAnyHeapObject);
++  }
++
++  ProcessResult ProcessNode(CheckDetectableCallable* node) {
++    return RecordType(node->input_node(0), NodeType::kCallable);
++  }
++
++  ProcessResult ProcessNode(CheckInstanceType* node) {
++    NodeType type = (node->first_instance_type() == HEAP_NUMBER_TYPE &&
++                     node->last_instance_type() == HEAP_NUMBER_TYPE)
++                        ? NodeType::kHeapNumber
++                        : NodeType::kAnyHeapObject;
++    return RecordType(node->input_node(0), type);
++  }
++
++  ProcessResult ProcessNode(CheckValue* node) {
++    return RecordType(
++        node->input_node(0),
++        graph_->GetConstant(node->value())->GetStaticType(broker()));
++  }
++
++  ProcessResult ProcessNode(CheckValueEqualsString* node) {
++    return RecordType(node->input_node(0), NodeType::kString);
++  }
++
+   ProcessResult ProcessNode(CheckedInternalizedString* node) {
+     // The node deopts unless its input is an internalized string or a
+     // ThinString (which it unwraps), so the input is only known to be a string.
