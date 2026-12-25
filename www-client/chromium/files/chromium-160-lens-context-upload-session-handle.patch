@@ -1,0 +1,191 @@
+Security fix for "[lens] Ensure session handle on context upload" (b/598632853, an internal
+bug, so its restriction can't be checked; its merge bug, crbug 599794733, is restricted):
+LensQueryFlowRouter::UploadContextualInputData() assumed GetContextualSearchSessionHandle()
+was non-null, so when the Contextual Tasks side panel closed or was replaced while the Lens
+overlay stayed open, region search uploads and uploads resumed after granting permissions
+crashed in ContextualSearchSessionHandle::CreateContextToken() (browser process). Uploads and
+interactions are now skipped while the Lens session is closing; otherwise a pending session
+handle is created and started (EnsureContextualSearchSessionHandle()), its controller is
+observed before a context token is created, and SendInteractionToContextualTasks()
+null-checks the session handle. 160 routes Lens queries to Contextual Tasks by default on
+desktop (kContextualTasksSidePanel is enabled there).
+
+From main 9750886248934f3847a41763d5561390e3c65cbe (refs/heads/main@{#1778367}),
+merged to 161 as 5fef7cee774e (8219@{#916}); 160 has no merge of it (no M160 CL as of
+2026-12-25). 161's merge, whose code has 160's indentation, applies to 160's files at
+160.0.8195.85 (line offsets only), without its unit test and test controller; the
+lens_search_controller.h hunk (IsClosing() made virtual, for that test) is kept so the
+header matches upstream's. Drop this patch once 160's branch has the fix.
+
+diff --git a/chrome/browser/ui/lens/lens_query_flow_router.cc b/chrome/browser/ui/lens/lens_query_flow_router.cc
+index 2e14af6..267c790 100644
+--- a/chrome/browser/ui/lens/lens_query_flow_router.cc
++++ b/chrome/browser/ui/lens/lens_query_flow_router.cc
+@@ -243,11 +243,7 @@ void LensQueryFlowRouter::StartQueryFlow(
+         lens_search_controller_->invocation_source() !=
+         lens::LensOverlayInvocationSource::kContextualTasksComposebox;
+ 
+-    if (!GetContextualSearchSessionHandle()) {
+-      pending_session_handle_ = CreateContextualSearchSessionHandle();
+-      pending_session_handle_->NotifySessionStarted();
+-    }
+-    if (auto* session_handle = GetContextualSearchSessionHandle();
++    if (auto* session_handle = EnsureContextualSearchSessionHandle();
+         session_handle && session_handle->GetController()) {
+       // Add observer to listen for context upload status changes.
+       context_upload_status_observation_.Observe(
+@@ -442,6 +438,9 @@ void LensQueryFlowRouter::SendRegionSearch(
+     std::map<std::string, std::string> additional_search_query_params,
+     std::optional<SkBitmap> region_bytes,
+     lens::LensOverlayInvocationSource invocation_source) {
++  if (lens_search_controller_->IsClosing()) {
++    return;
++  }
+   if (!IsActiveTabContextEligible()) {
+     if (ShouldRouteToContextualTasks()) {
+       ShowContextualTasksErrorPage();
+@@ -506,6 +505,9 @@ void LensQueryFlowRouter::SendTextOnlyQuery(
+     lens::LensOverlaySelectionType lens_selection_type,
+     std::map<std::string, std::string> additional_search_query_params,
+     lens::LensOverlayInvocationSource invocation_source) {
++  if (lens_search_controller_->IsClosing()) {
++    return;
++  }
+   if (!IsActiveTabContextEligible()) {
+     if (ShouldRouteToContextualTasks()) {
+       ShowContextualTasksErrorPage();
+@@ -532,6 +534,9 @@ void LensQueryFlowRouter::SendContextualTextQuery(
+     lens::LensOverlaySelectionType lens_selection_type,
+     std::map<std::string, std::string> additional_search_query_params,
+     lens::LensOverlayInvocationSource invocation_source) {
++  if (lens_search_controller_->IsClosing()) {
++    return;
++  }
+   if (!IsActiveTabContextEligible()) {
+     if (ShouldRouteToContextualTasks()) {
+       ShowContextualTasksErrorPage();
+@@ -580,6 +585,9 @@ void LensQueryFlowRouter::SendMultimodalRequest(
+     std::map<std::string, std::string> additional_search_query_params,
+     std::optional<SkBitmap> region_bytes,
+     lens::LensOverlayInvocationSource invocation_source) {
++  if (lens_search_controller_->IsClosing()) {
++    return;
++  }
+   if (!IsActiveTabContextEligible()) {
+     if (ShouldRouteToContextualTasks()) {
+       ShowContextualTasksErrorPage();
+@@ -836,15 +844,17 @@ void LensQueryFlowRouter::OnControllerDestroyed() {
+ 
+ void LensQueryFlowRouter::SendInteractionToContextualTasks(
+     std::unique_ptr<CreateSearchUrlRequestInfo> request_info) {
++  if (lens_search_controller_->IsClosing()) {
++    return;
++  }
+   if (!eligibility_logged_in_session_) {
+     RecordQueryEligibility(request_info->invocation_source);
+     eligibility_logged_in_session_ = true;
+   }
+   // If there is no existing session handle, then the search URL request will
+   // need to wait for the tab context to be added before being sent.
+-  if (!GetContextualSearchSessionHandle()) {
+-    pending_session_handle_ = CreateContextualSearchSessionHandle();
+-    pending_session_handle_->NotifySessionStarted();
++  if (!EnsureContextualSearchSessionHandle()) {
++    return;
+   }
+ 
+   // If we don't have the token yet (e.g., privacy notice pending),
+@@ -874,12 +884,14 @@ void LensQueryFlowRouter::SendInteractionToContextualTasks(
+                   lens::LensOverlayInvocationSource::kAppMenu)));
+     }
+ 
+-    auto lens_selection_type = request_info->lens_overlay_selection_type;
+-    GetContextualSearchSessionHandle()->CreateSearchUrl(
+-        std::move(request_info),
+-        base::BindOnce(&LensQueryFlowRouter::OpenContextualTasksPanel,
+-                       weak_factory_.GetWeakPtr(), lens_selection_type,
+-                       /*is_contextual_text_query=*/false));
++    if (auto* session_handle = GetContextualSearchSessionHandle()) {
++      auto lens_selection_type = request_info->lens_overlay_selection_type;
++      session_handle->CreateSearchUrl(
++          std::move(request_info),
++          base::BindOnce(&LensQueryFlowRouter::OpenContextualTasksPanel,
++                         weak_factory_.GetWeakPtr(), lens_selection_type,
++                         /*is_contextual_text_query=*/false));
++    }
+     return;
+   }
+ 
+@@ -1024,12 +1036,39 @@ void LensQueryFlowRouter::ShowContextualTasksErrorPage() {
+   lens_overlay_controller()->NotifyResultsPanelOpened();
+ }
+ 
++contextual_search::ContextualSearchSessionHandle*
++LensQueryFlowRouter::EnsureContextualSearchSessionHandle() {
++  if (auto* session_handle = GetContextualSearchSessionHandle()) {
++    return session_handle;
++  }
++  pending_session_handle_ = CreateContextualSearchSessionHandle();
++  if (!pending_session_handle_) {
++    return nullptr;
++  }
++  pending_session_handle_->NotifySessionStarted();
++  return pending_session_handle_.get();
++}
++
+ void LensQueryFlowRouter::UploadContextualInputData(
+     ContextUploadMode upload_mode,
+     std::unique_ptr<lens::ContextualInputData> contextual_input_data) {
++  if (lens_search_controller_->IsClosing()) {
++    return;
++  }
++
++  auto* session_handle = EnsureContextualSearchSessionHandle();
++  if (!session_handle) {
++    return;
++  }
++  if (auto* controller = session_handle->GetController();
++      controller &&
++      !context_upload_status_observation_.IsObservingSource(controller)) {
++    context_upload_status_observation_.Reset();
++    context_upload_status_observation_.Observe(controller);
++  }
++
+   context_upload_mode_ = upload_mode;
+-  auto* session_handle = GetContextualSearchSessionHandle();
+-  auto token = GetContextualSearchSessionHandle()->CreateContextToken();
++  auto token = session_handle->CreateContextToken();
+   overlay_tab_context_file_token_ = token;
+   // TODO(crbug.com/463400248): Use contextual tasks image upload config params
+   // for Lens requests.
+diff --git a/chrome/browser/ui/lens/lens_query_flow_router.h b/chrome/browser/ui/lens/lens_query_flow_router.h
+index 877bee2..6c9c3c4 100644
+--- a/chrome/browser/ui/lens/lens_query_flow_router.h
++++ b/chrome/browser/ui/lens/lens_query_flow_router.h
+@@ -267,6 +267,11 @@ class LensQueryFlowRouter
+   // Opens the contextual tasks error page.
+   void ShowContextualTasksErrorPage();
+ 
++  // Returns the active contextual search session handle, creating and starting
++  // `pending_session_handle_` if none exists.
++  contextual_search::ContextualSearchSessionHandle*
++  EnsureContextualSearchSessionHandle();
++
+   // Uploads the viewport and page context using the contextual search session
+   // handle for the query router.
+   void UploadContextualInputData(
+diff --git a/chrome/browser/ui/lens/lens_search_controller.h b/chrome/browser/ui/lens/lens_search_controller.h
+index b0a7ec8..0bca0cd 100644
+--- a/chrome/browser/ui/lens/lens_search_controller.h
++++ b/chrome/browser/ui/lens/lens_search_controller.h
+@@ -215,8 +215,8 @@ class LensSearchController {
+   bool IsOff();
+ 
+   // Returns true if the overlay is in the process of closing. If true, Lens on
+-  // this tab will soon be off.
+-  bool IsClosing();
++  // this tab will soon be off. Virtual for testing.
++  virtual bool IsClosing();
+ 
+   // Returns whether the handshake with the Lens backend is complete.
+   bool IsHandshakeComplete();

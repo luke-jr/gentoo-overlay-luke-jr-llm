@@ -43,9 +43,9 @@ RUST_MIN_VER=1.98.1 # Oldest Rust with a dev-util/crubit build (rustc driver, ti
 CRUBIT_DATE="20261126"
 PPC64_HASH="7aae8a84e327fc2078ce1625c9c70bfda77d626f"
 COPIUM_COMMIT="63d2e88c338291f75ee756f2b1ad2a67e585ba1f"
-# 160.0.8195.83, the 160 branch's newest tag (8195@{#1971}), has no tarball: built from Google's
+# 160.0.8195.85, the 160 branch's newest tag (8195@{#2011}), has no tarball: built from Google's
 # lite tarball of 160.0.8195.81 (8195@{#1931}), the newest of 160, plus
-# files/chromium-160.0.8195.81-to-160.0.8195.83.patch (see its header).
+# files/chromium-160.0.8195.81-to-160.0.8195.85.patch (see its header).
 CHROMIUM_TARBALL_PV="160.0.8195.81"
 # Inputs of ANGLE's code generators that the tarball lacks (files/chromium-angle-regen.py):
 # Khronos' registries at ANGLE's (and, for Vulkan, Chromium's) DEPS revisions; perfect-hash,
@@ -201,8 +201,8 @@ BDEPEND+=" >=dev-util/chromium-node-modules-160.1-r1:160"
 SLOT="stable/fixes"
 KEYWORDS="~amd64 ~arm64"
 
-# The 160 branch's changes after the 160.0.8195.83 tag, up to #2007 (see its header), and the
-# carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
+# No branch fixes: the 160 branch's changes after the 160.0.8195.85 tag, up to #2012, are only a
+# VERSION increment. The carried fixes 160 hasn't merged: ResponseBodyLoader's buffer handling (crbug 590363717; on
 # main), V8's wasm try_table catch depth validation (crbug 595674994; on 161's V8), the context
 # menu's initiator origin from PDF processes (crbug 596489066; on 161), Skia's Fontations sbix
 # flip/dupe glyph handling (crbug 592810715; on 161's Skia), Isolated Mode's extension settings
@@ -219,9 +219,9 @@ KEYWORDS="~amd64 ~arm64"
 # out of disused profile deletion (crbug 598506699; on 161), ANGLE's GL backend dropping
 # Mali readbacks that complete across a device reset (crbug 577365497; on 161's ANGLE) and the
 # extension action hover card controller surviving re-entrant calls while it creates a card
-# (crbug 598521038; on 161).
+# (crbug 598521038; on 161) and Lens' context uploads ensuring a Contextual Tasks session handle
+# (b/598632853; on 161).
 CHROMIUM_FIXES=(
-	chromium-160.0.8195.83-branch-fixes.patch
 	chromium-160-response-body-loader-buffer-hardening.patch
 	chromium-160-v8-wasm-try-table-catch-depth.patch
 	chromium-160-context-menu-pdf-initiator-origin.patch
@@ -238,6 +238,7 @@ CHROMIUM_FIXES=(
 	chromium-160-autofill-account-name-email-disused.patch
 	chromium-160-angle-gl-mali-readback-reset.patch
 	chromium-160-toolbar-action-hover-card-reentrancy.patch
+	chromium-160-lens-context-upload-session-handle.patch
 )
 
 # The overlay's patches, after the Gentoo patchset's common ones.
