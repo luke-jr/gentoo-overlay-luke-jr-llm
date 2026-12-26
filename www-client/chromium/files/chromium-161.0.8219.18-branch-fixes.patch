@@ -1,0 +1,170 @@
+Chromium 161.0.8219.18 + the later changes of its release branch, up to
+8f18d7f8551926abba5cc3d4f778f2b1571ca601 (refs/branch-heads/8219@{#1108}), for the
+161.0.8219.18 tree (the chromium-161.0.8219.10-lite.tar.xz tarball, upgrade patches:
+chromium-161.0.8219.10-to-161.0.8219.18.patch). The newest change it carries is
+8219@{#1108}.
+
+Generated from the upstream diffs chromium/src refs/tags/161.0.8219.18..8f18d7f85519 (no
+dependency's DEPS revision changes with kept files), as served by Gitiles, with
+scripts/chromium-delta/branch-fixes.py (filter.py --branch-fixes, against the 161.0.8219.18
+tree's files): left out are files not in the release tarball,
+iOS/Android/ChromeOS/Mac/Windows-only files, tests and docs (GN files kept), translations
+other than en-GB, PGO/orderfile/AFDO pointers, submodule pointer updates. chrome/VERSION
+(the branch's "Incrementing VERSION" commits after the 161.0.8219.18 tag are not tags yet),
+the DEPS files and the stamp files stay at 161.0.8219.18.
+
+Commits contributing to it (oldest first):
+  1d8f2467ccdd [M161] [TabbedCCT] Reuse a live Custom Tab for Tab Switcher launches (8219@{#1095})
+  8f18d7f85519 [M161] wm: Preserve layer opacity on animated window hide (8219@{#1108})
+
+Checked: applies to the 161.0.8219.18 tree; every patched file is byte-identical to its
+version at 8f18d7f85519.
+
+Apply with git apply.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index adf070d4..cbd378b 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -492,6 +492,7 @@
+   "java/src/org/chromium/chrome/browser/crash/CrashUploadCountStore.java",
+   "java/src/org/chromium/chrome/browser/crash/LogcatExtractionRunnable.java",
+   "java/src/org/chromium/chrome/browser/crash/MinidumpUploadServiceImpl.java",
++  "java/src/org/chromium/chrome/browser/customtabs/AppTabsLaunchRouter.java",
+   "java/src/org/chromium/chrome/browser/customtabs/AuthTabColorProvider.java",
+   "java/src/org/chromium/chrome/browser/customtabs/AuthTabIntentDataProvider.java",
+   "java/src/org/chromium/chrome/browser/customtabs/BaseCustomTabActivity.java",
+diff --git a/chrome/android/junit/BUILD.gn b/chrome/android/junit/BUILD.gn
+index 33fb7e2e..65d955b 100644
+--- a/chrome/android/junit/BUILD.gn
++++ b/chrome/android/junit/BUILD.gn
+@@ -789,6 +789,7 @@
+     resources_package = "org.chromium.chrome"
+ 
+     sources = [
++      "src/org/chromium/chrome/browser/customtabs/AppTabsLaunchRouterUnitTest.java",
+       "src/org/chromium/chrome/browser/customtabs/AuthTabColorProviderUnitTest.java",
+       "src/org/chromium/chrome/browser/customtabs/AuthTabIntentDataProviderUnitTest.java",
+       "src/org/chromium/chrome/browser/customtabs/BaseCustomTabRootUiCoordinatorUnitTest.java",
+diff --git a/ui/wm/core/window_animations.cc b/ui/wm/core/window_animations.cc
+index 1364ecd7..d152c1e8 100644
+--- a/ui/wm/core/window_animations.cc
++++ b/ui/wm/core/window_animations.cc
+@@ -32,6 +32,7 @@
+ #include "ui/compositor/scoped_layer_animation_settings.h"
+ #include "ui/gfx/animation/animation.h"
+ #include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/gfx/geometry/transform.h"
+ #include "ui/gfx/geometry/transform_util.h"
+ #include "ui/gfx/geometry/vector2d.h"
+ #include "ui/gfx/geometry/vector3d_f.h"
+@@ -61,8 +62,9 @@
+ // The subclass will determine when the animation is completed.
+ class HidingWindowAnimationObserverBase : public aura::WindowObserver {
+  public:
+-  explicit HidingWindowAnimationObserverBase(aura::Window* window)
+-      : window_(window) {
++  HidingWindowAnimationObserverBase(aura::Window* window,
++                                    float original_opacity)
++      : window_(window), original_opacity_(original_opacity) {
+     window_->SetProperty(
+         kWindowHidingAnimationCountKey,
+         window_->GetProperty(kWindowHidingAnimationCountKey) + 1);
+@@ -120,11 +122,12 @@
+             layer_owner_->root(), topmost_transient_child->layer());
+       }
+     }
+-    // Reset the transform for the |window_|. Because the animation may have
+-    // changed the transform, when recreating the layers we need to reset the
+-    // transform otherwise the recreated layer has the transform installed
+-    // for the animation.
++    // Reset the transform and restore pre-hide opacity for `window_`. Because
++    // `RecreateLayers()` clones the hiding animation's target properties onto
++    // the new layer, leaving them installed would leave the hidden window
++    // transformed or transparent if it is later shown without an animation.
+     window_->layer()->SetTransform(gfx::Transform());
++    window_->layer()->SetOpacity(original_opacity_);
+   }
+ 
+  protected:
+@@ -152,6 +155,9 @@
+ 
+   raw_ptr<aura::Window> window_;
+ 
++  // The target opacity of `window_->layer()` prior to the hiding animation.
++  const float original_opacity_;
++
+   // The owner of detached layers.
+   std::unique_ptr<ui::LayerTreeOwner> layer_owner_;
+ };
+@@ -432,8 +438,9 @@
+     : public HidingWindowAnimationObserverBase,
+       public ui::LayerAnimationObserver {
+  public:
+-  explicit RotateHidingWindowAnimationObserver(aura::Window* window)
+-      : HidingWindowAnimationObserverBase(window) {}
++  RotateHidingWindowAnimationObserver(aura::Window* window,
++                                      float original_opacity)
++      : HidingWindowAnimationObserverBase(window, original_opacity) {}
+ 
+   RotateHidingWindowAnimationObserver(
+       const RotateHidingWindowAnimationObserver&) = delete;
+@@ -460,6 +467,7 @@
+ };
+ 
+ void AddLayerAnimationsForRotate(aura::Window* window, bool show) {
++  const float original_opacity = window->layer()->GetTargetOpacity();
+   if (show)
+     window->layer()->SetOpacity(kWindowAnimation_HideOpacity);
+ 
+@@ -520,12 +528,20 @@
+   // deleted.
+   last_sequence = nullptr;
+ 
+-  if (!show && weak_last_sequence) {
+-    // RotateHidingWindowAnimationObserver deletes itself when no longer
+-    // needed.
+-    auto* observer = new RotateHidingWindowAnimationObserver(window);
+-    observer->SetLastSequence(weak_last_sequence.get());
+-    observer->DetachAndRecreateLayers();
++  if (!show) {
++    if (weak_last_sequence) {
++      // `RotateHidingWindowAnimationObserver` deletes itself when no longer
++      // needed.
++      auto* observer =
++          new RotateHidingWindowAnimationObserver(window, original_opacity);
++      observer->SetLastSequence(weak_last_sequence.get());
++      observer->DetachAndRecreateLayers();
++    } else {
++      // Immediate hide skips `DetachAndRecreateLayers()`, so reset the
++      // animation transform and restore pre-hide opacity on `window`.
++      window->layer()->SetTransform(gfx::Transform());
++      window->layer()->SetOpacity(original_opacity);
++    }
+   }
+ 
+   window->layer()->SetVisible(show);
+@@ -577,9 +593,10 @@
+ bool AnimateHideWindow(aura::Window* window) {
+   if (!HasWindowVisibilityAnimationTransition(window, ANIMATE_HIDE)) {
+     if (HasWindowVisibilityAnimationTransition(window, ANIMATE_SHOW)) {
+-      // Since show animation may have changed opacity and transform,
+-      // reset them, though the change should be hidden.
+-      window->layer()->SetOpacity(kWindowAnimation_HideOpacity);
++      // Since a show animation may still be in progress, jump to its target
++      // opacity and reset transform rather than leaving the hidden layer
++      // transparent if it is later shown without an animation.
++      window->layer()->SetOpacity(window->layer()->GetTargetOpacity());
+       window->layer()->SetTransform(gfx::Transform());
+     }
+     return false;
+@@ -617,7 +634,8 @@
+ ImplicitHidingWindowAnimationObserver::ImplicitHidingWindowAnimationObserver(
+     aura::Window* window,
+     ui::ScopedLayerAnimationSettings* settings)
+-    : HidingWindowAnimationObserverBase(window) {
++    : HidingWindowAnimationObserverBase(window,
++                                        window->layer()->GetTargetOpacity()) {
+   settings->AddObserver(this);
+ }
+ 
